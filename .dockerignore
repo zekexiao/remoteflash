@@ -7,3 +7,9 @@ relay/master/bin/
 relay/master/obj/
 relay/master/tests/
 __pycache__/
+# Runtime data and environment files never belong in a build context: relay-data
+# holds the account signing key and leftover deployment state, .env* holds
+# deployment secrets.
+relay-data/
+.env
+.env.*

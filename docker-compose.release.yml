@@ -3,85 +3,140 @@
 # main as the rolling "edge" tag), so this file never compiles C++ on the
 # server and every deployment runs the same artifact.
 #
-#   export REMOTEFLASH_PUBLIC_IP='203.0.113.10'
-#   read -rsp '请输入中继注册密钥 ' REMOTEFLASH_FORWARDER_SECRET
-#   docker compose -f docker-compose.release.yml up -d
+# It deploys the same topology as docker-compose.enterprise.yml - one master,
+# two forwarders and PostgreSQL - and differs only in that the relay image is
+# pulled instead of built from source.
+#
+#   umask 077
+#   cp -n .env.enterprise.example "$HOME/.remoteflash-enterprise.env"
+#   chmod 600 "$HOME/.remoteflash-enterprise.env"
+#   # edit the file: deployment id, public IPv4, customer API HTTPS origin
+#   printf '%s' "$(openssl rand -hex 32)" > forwarder_secret
+#   printf '%s' "$(openssl rand -hex 32)" > admin_key
+#   chmod 600 forwarder_secret admin_key
+#   docker compose --env-file "$HOME/.remoteflash-enterprise.env" \
+#     -f docker-compose.release.yml up -d
 #
 # Pin a release rather than tracking latest:
 #   REMOTEFLASH_RELAY_IMAGE=ghcr.io/zekexiao/remoteflash-relay:1.2.3
 #
 # If the GHCR package is private, run `docker login ghcr.io` on the server
-# first. Ports and secrets behave exactly like docker-compose.yml.
+# first.
 
-name: remoteflash
+name: remoteflash-release
 
 x-relay: &relay
   image: ${REMOTEFLASH_RELAY_IMAGE:-ghcr.io/zekexiao/remoteflash-relay:latest}
   restart: unless-stopped
 
+x-forwarder: &forwarder
+  <<: *relay
+  depends_on:
+    master:
+      condition: service_started
+      restart: true
+
 services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: remoteflash
+      POSTGRES_USER: remoteflash
+      POSTGRES_PASSWORD: ${REMOTEFLASH_POSTGRES_PASSWORD:?set REMOTEFLASH_POSTGRES_PASSWORD}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "remoteflash", "-d", "remoteflash"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
   master:
     <<: *relay
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      REMOTEFLASH_POSTGRES: "Host=postgres;Database=remoteflash;Username=remoteflash;Password=${REMOTEFLASH_POSTGRES_PASSWORD:?set REMOTEFLASH_POSTGRES_PASSWORD}"
     command:
       - remoteflash_master
-      - --forwarder-secret
-      - ${REMOTEFLASH_FORWARDER_SECRET:?REMOTEFLASH_FORWARDER_SECRET_required}
-      - --access-key
-      - ${REMOTEFLASH_ACCESS_KEY:-}
-      - --token-secret
-      - ${REMOTEFLASH_FORWARDER_SECRET:?REMOTEFLASH_FORWARDER_SECRET_required}
-      - --state-file
-      - /data/master.state
+      - --deployment-id
+      - ${REMOTEFLASH_DEPLOYMENT_ID:?set REMOTEFLASH_DEPLOYMENT_ID}
       - --account-dir
       - /data/account
+      - --forwarder-secret-file
+      - /run/secrets/forwarder_secret
+      - --public-addr
+      - 0.0.0.0:8080
+      # Optional: what registration links and /v1/meta advertise. Empty keeps the
+      # master running; only issuing a registration link then fails.
+      - --public-origin=${REMOTEFLASH_PUBLIC_ORIGIN:-}
+      - --public-relay=${REMOTEFLASH_PUBLIC_RELAY:-}
+      # Address of the HTTPS reverse proxy as the master sees it. Only then does
+      # the master believe X-Forwarded-For for throttling and audit; empty keeps
+      # every caller in one bucket.
+      - --trusted-proxy=${REMOTEFLASH_TRUSTED_PROXY:-}
       - --admin-addr
       - 0.0.0.0:8081
-      - --admin-key
-      - ${REMOTEFLASH_ADMIN_KEY:?REMOTEFLASH_ADMIN_KEY_required}
+      - --admin-key-file
+      - /run/secrets/admin_key
+    secrets:
+      - forwarder_secret
+      - admin_key
     volumes:
-      - ./relay-data:/data
+      - master-data:/data
     ports:
-      - "127.0.0.1:8081:8081"
       - "47810:47810/udp"
-      # TCP plane: discovery/registration for UDP-blocked endpoints
       - "47810:47810/tcp"
-      # 47812 = master port + 2: NAT behavior probe socket (endpoints derive it)
       - "47812:47812/udp"
+      - "127.0.0.1:8080:8080" # Customer API; upstream for the HTTPS proxy.
+      - "127.0.0.1:8081:8081" # Private admin console.
 
   forwarder1:
-    <<: *relay
+    <<: *forwarder
     command:
       - remoteflash_forwarder
       - --master
-      - master
-      - --master-secret
-      - ${REMOTEFLASH_FORWARDER_SECRET:?REMOTEFLASH_FORWARDER_SECRET_required}
+      - master:47810
+      - --master-secret-file
+      - /run/secrets/forwarder_secret
       - --advertise-ip
-      - ${REMOTEFLASH_PUBLIC_IP:?REMOTEFLASH_PUBLIC_IP_required}
+      - ${REMOTEFLASH_PUBLIC_IP:?set the relay server IPv4 address}
       - --advertise-port
       - "47811"
+    secrets:
+      - forwarder_secret
     ports:
       - "47811:47811/udp"
       - "47811:47811/tcp"
-    depends_on:
-      - master
 
   forwarder2:
-    <<: *relay
+    <<: *forwarder
     command:
       - remoteflash_forwarder
       - --master
-      - master
-      - --master-secret
-      - ${REMOTEFLASH_FORWARDER_SECRET:?REMOTEFLASH_FORWARDER_SECRET_required}
+      - master:47810
+      - --master-secret-file
+      - /run/secrets/forwarder_secret
       - --advertise-ip
-      - ${REMOTEFLASH_PUBLIC_IP:?REMOTEFLASH_PUBLIC_IP_required}
+      - ${REMOTEFLASH_PUBLIC_IP:?set the relay server IPv4 address}
       - --advertise-port
       - "47813"
+    secrets:
+      - forwarder_secret
     ports:
       # The container listens on 47811 internally; the public port differs,
       # hence --advertise-port above. Both planes published.
       - "47813:47811/udp"
       - "47813:47811/tcp"
-    depends_on:
-      - master
+
+volumes:
+  postgres-data:
+  master-data:
+
+secrets:
+  forwarder_secret:
+    file: ${REMOTEFLASH_FORWARDER_SECRET_FILE:?set REMOTEFLASH_FORWARDER_SECRET_FILE}
+  admin_key:
+    file: ${REMOTEFLASH_ADMIN_KEY_FILE:?set REMOTEFLASH_ADMIN_KEY_FILE}

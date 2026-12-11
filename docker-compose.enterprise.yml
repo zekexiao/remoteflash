@@ -39,24 +39,29 @@ services:
       REMOTEFLASH_POSTGRES: "Host=postgres;Database=remoteflash;Username=remoteflash;Password=${REMOTEFLASH_POSTGRES_PASSWORD:?set REMOTEFLASH_POSTGRES_PASSWORD}"
     command:
       - remoteflash_master
-      - --mode
-      - enterprise
       - --deployment-id
       - ${REMOTEFLASH_DEPLOYMENT_ID:?set REMOTEFLASH_DEPLOYMENT_ID}
       - --account-dir
       - /data/account
-      - --forwarder-secret
-      - ${REMOTEFLASH_FORWARDER_SECRET:?set REMOTEFLASH_FORWARDER_SECRET}
+      - --forwarder-secret-file
+      - /run/secrets/forwarder_secret
       - --public-addr
       - 0.0.0.0:8080
       # Optional: what registration links and /v1/meta advertise. Empty keeps the
       # master running; only issuing a registration link then fails.
       - --public-origin=${REMOTEFLASH_PUBLIC_ORIGIN:-}
       - --public-relay=${REMOTEFLASH_PUBLIC_RELAY:-}
+      # Address of the HTTPS reverse proxy as the master sees it. Only then does
+      # the master believe X-Forwarded-For for throttling and audit; empty keeps
+      # every caller in one bucket.
+      - --trusted-proxy=${REMOTEFLASH_TRUSTED_PROXY:-}
       - --admin-addr
       - 0.0.0.0:8081
-      - --admin-key
-      - ${REMOTEFLASH_ADMIN_KEY:?set REMOTEFLASH_ADMIN_KEY}
+      - --admin-key-file
+      - /run/secrets/admin_key
+    secrets:
+      - forwarder_secret
+      - admin_key
     volumes:
       - master-data:/data
     ports:
@@ -72,12 +77,14 @@ services:
       - remoteflash_forwarder
       - --master
       - master:47810
-      - --master-secret
-      - ${REMOTEFLASH_FORWARDER_SECRET:?set REMOTEFLASH_FORWARDER_SECRET}
+      - --master-secret-file
+      - /run/secrets/forwarder_secret
       - --advertise-ip
       - ${REMOTEFLASH_PUBLIC_IP:?set the relay server IPv4 address}
       - --advertise-port
       - "47811"
+    secrets:
+      - forwarder_secret
     ports:
       - "47811:47811/udp"
       - "47811:47811/tcp"
@@ -88,12 +95,14 @@ services:
       - remoteflash_forwarder
       - --master
       - master:47810
-      - --master-secret
-      - ${REMOTEFLASH_FORWARDER_SECRET:?set REMOTEFLASH_FORWARDER_SECRET}
+      - --master-secret-file
+      - /run/secrets/forwarder_secret
       - --advertise-ip
       - ${REMOTEFLASH_PUBLIC_IP:?set the relay server IPv4 address}
       - --advertise-port
       - "47813"
+    secrets:
+      - forwarder_secret
     ports:
       - "47813:47811/udp"
       - "47813:47811/tcp"
@@ -101,3 +110,9 @@ services:
 volumes:
   postgres-data:
   master-data:
+
+secrets:
+  forwarder_secret:
+    file: ${REMOTEFLASH_FORWARDER_SECRET_FILE:?set REMOTEFLASH_FORWARDER_SECRET_FILE}
+  admin_key:
+    file: ${REMOTEFLASH_ADMIN_KEY_FILE:?set REMOTEFLASH_ADMIN_KEY_FILE}

@@ -12,7 +12,7 @@ remoteflash 是远程桌面项目：Windows/Linux（X11）主机 C++20，Windows
 - 协议变更要同时覆盖 Windows 主机、共享会话层、Android FFI、master 和 forwarder。线格式以 `core/include/remoteflash/protocol.h`、`relay_protocol.h` 和固定字节测试为准。
 - 单包上限 1200 字节（IPv6 最小 MTU 和 WireGuard 隧道内都装得下）；带密钥的 `Hello` 和带签名的 `KeyReply` 各切成两片 `HandshakePart`。改动这些长度时同步更新固定字节测试、`relay/master/AccountService.cs` 和 Compose 文档。
 - `Register`/`LookupId` 的认证尾部（`AccessKey` 或 `Account`）长度变化同样要同步这三处。
-- master 和 forwarder 各自发布 UDP/TCP 端口，NAT 探测使用 master 的 UDP 端口加 2；改 [Compose](docker-compose.yml) 时同时检查对外映射和 forwarder 宣告的端口。
+- master 和 forwarder 各自发布 UDP/TCP 端口，NAT 探测使用 master 的 UDP 端口加 2；改 [Compose](docker-compose.enterprise.yml)（独立 Forward 见 [docker-compose.forward.yml](docker-compose.forward.yml)）时同时检查对外映射和 forwarder 宣告的端口。
 - `core/` 和 `session/` 的源文件列表在 `cmake/RemoteflashSources.cmake`，Windows 与 Android 构建共用。
 
 ## 安全与授权边界
