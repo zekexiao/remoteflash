@@ -24,16 +24,17 @@ def main():
         relay, public, admin = relay_ports()
         exe = Path(bin_dir) / "master" / ("remoteflash_master" + EXE)
         log = Path(temp) / "master.log"
-        args = [str(exe), "--mode", "enterprise", "--deployment-id", "enterprise-admission-test",
+        args = [str(exe), "--deployment-id", "enterprise-admission-test",
                 "--port", str(relay), "--public-addr", loopback(public), "--admin-addr", loopback(admin),
                 "--public-origin", "http://" + loopback(public),
                 "--account-dir", str(Path(temp) / "account"), "--forwarder-secret", "test-worker",
                 "--admin-key", "test-admin"]
         env = {**os.environ, "REMOTEFLASH_POSTGRES": postgres}
-        for extra, reason in ((["--access-key", "disallowed"], "does not accept access keys"),
-                              (["--public-addr", loopback(admin)], "separate --public-addr")):
+        for extra, reason in ((["--access-key", "disallowed"], "unknown flag --access-key"),
+                              (["--state-file", "legacy.state"], "unknown flag --state-file"),
+                              (["--public-addr", loopback(admin)], "must both be host:port and use different ports")):
             rejected = subprocess.run(args + extra, env=env, capture_output=True, text=True, timeout=8)
-            assert rejected.returncode == 2 and reason in rejected.stderr
+            assert rejected.returncode == 2 and reason in rejected.stderr, rejected.stderr
         rejected = subprocess.run(args, env={**env, "REMOTEFLASH_POSTGRES": ""}, capture_output=True, text=True, timeout=8)
         assert rejected.returncode == 2 and "requires --account-dir, REMOTEFLASH_POSTGRES" in rejected.stderr
         master = start_process(stack, args, log=log, env=env)
@@ -45,7 +46,7 @@ def main():
             status, meta = http_json(customer + "/v1/meta")
             assert status == 200 and meta["mode"] == "enterprise" and meta["account_required"]
             assert meta["deployment_id"] == "enterprise-admission-test" and len(meta["issuer_key"]) == 64
-            assert not meta["open"] and not meta["access_key"]
+            assert "open" not in meta and "access_key" not in meta
             status, start = http_json(customer + "/v1/signin/start", "POST", {})
             assert status == 200 and start["url"].startswith("/v1/signin?state=")
             assert len(start["poll"]) == 43 and len(start["confirmation"]) == 12
@@ -53,10 +54,9 @@ def main():
             for path in ("/", "/api/status", "/api/audit", "/v1/admin/stats"):
                 assert http_json(customer + path, accept_error=True)[0] == 404
             assert http_json(customer + "/v1/signup", "POST", {}, accept_error=True)[0] == 404
-            for path in ("/v1/login", "/v1/oidc/start", "/v1/oidc/poll"):
+            for path in ("/v1/login", "/v1/oidc/start", "/v1/oidc/poll", "/v1/enrollments", "/v1/claim"):
                 assert http_json(customer + path, "POST", {}, accept_error=True)[0] == 404
             assert http_json(customer + "/v1/devices", accept_error=True)[0] == 401
-            assert http_json(customer + "/v1/enrollments", "POST", {}, accept_error=True)[0] == 401
             assert http_json(private + "/v1/devices", accept_error=True)[0] == 404
             assert http_json(private + "/api/audit", accept_error=True)[0] == 401
             admin_headers = {"X-Admin-Key": "test-admin"}
@@ -119,7 +119,7 @@ def main():
             status, info = http_json(customer + "/v1/join", "POST", {"token": link["token"]})
             assert status == 200 and info["deployment_id"] == "enterprise-admission-test"
             assert len(info["issuer_key"]) == 64 and info["relay"] == f"127.0.0.1:{relay}"
-            assert info["account_origin"] == customer and not info["allow_control"]
+            assert info["account_origin"] == customer and info["organization"]
 
             host_key = base64.b64encode(bytes(range(32))).decode()
             status, claim = http_json(customer + "/v1/join/claim", "POST",

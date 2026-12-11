@@ -72,21 +72,20 @@ if(Python3_Interpreter_FOUND AND TARGET remoteflash_avalonia_ffi)
   set_tests_properties(relay_proxy_retry PROPERTIES TIMEOUT 15)
 endif()
 
-# Relay TCP end-to-end: starts master and forwarder on their default ports
-# (47810/47811), so it holds the "relay_ports" resource and needs them free.
+# Relay end-to-end: every master deployment is an organization now, so these
+# tests need the account database and skip without one. They share the
+# enterprise_test_database resource lock because they share the database.
 if(Python3_Interpreter_FOUND AND TARGET remoteflash_master AND TARGET remoteflash_forwarder)
   add_test(NAME relay_tcp_e2e
     COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/relay_tcp_e2e.py
             $<TARGET_FILE_DIR:remoteflash_forwarder>)
-  set_tests_properties(relay_tcp_e2e PROPERTIES RESOURCE_LOCK relay_ports TIMEOUT 60)
+  set_tests_properties(relay_tcp_e2e PROPERTIES RESOURCE_LOCK enterprise_test_database
+    SKIP_RETURN_CODE 77 TIMEOUT 90)
   add_test(NAME forwarder_scheduling_e2e
     COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/forwarder_scheduling_e2e.py
             $<TARGET_FILE_DIR:remoteflash_forwarder>)
-  set_tests_properties(forwarder_scheduling_e2e PROPERTIES TIMEOUT 60)
-  add_test(NAME account_e2e
-    COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/account_e2e.py
-            $<TARGET_FILE_DIR:remoteflash_forwarder>)
-  set_tests_properties(account_e2e PROPERTIES RESOURCE_LOCK relay_ports_account TIMEOUT 90)
+  set_tests_properties(forwarder_scheduling_e2e PROPERTIES RESOURCE_LOCK enterprise_test_database
+    SKIP_RETURN_CODE 77 TIMEOUT 90)
   add_test(NAME enterprise_admission_e2e
     COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/enterprise_admission_e2e.py
             $<TARGET_FILE_DIR:remoteflash_forwarder>)
@@ -102,19 +101,16 @@ if(Python3_Interpreter_FOUND AND TARGET remoteflash_master AND TARGET remoteflas
     set_tests_properties(enterprise_session_grant_e2e PROPERTIES RESOURCE_LOCK enterprise_test_database
       SKIP_RETURN_CODE 77 TIMEOUT 80)
   endif()
-  add_test(NAME relay_access_key_e2e
-    COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/relay_access_key_e2e.py
-            $<TARGET_FILE_DIR:remoteflash_forwarder>)
-  set_tests_properties(relay_access_key_e2e PROPERTIES RESOURCE_LOCK relay_ports_access TIMEOUT 60)
   add_test(NAME admin_e2e
     COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/admin_e2e.py
             $<TARGET_FILE_DIR:remoteflash_forwarder>)
-  set_tests_properties(admin_e2e PROPERTIES RESOURCE_LOCK relay_ports_admin TIMEOUT 90)
+  set_tests_properties(admin_e2e PROPERTIES RESOURCE_LOCK enterprise_test_database SKIP_RETURN_CODE 77 TIMEOUT 90)
   if(TARGET remoteflash_avalonia_ffi)
     add_test(NAME relay_host_unavailable
       COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/relay_host_unavailable.py
               $<TARGET_FILE_DIR:remoteflash_forwarder> $<TARGET_FILE:remoteflash_avalonia_ffi>)
-    set_tests_properties(relay_host_unavailable PROPERTIES TIMEOUT 20)
+    set_tests_properties(relay_host_unavailable PROPERTIES RESOURCE_LOCK enterprise_test_database
+      SKIP_RETURN_CODE 77 TIMEOUT 60)
   endif()
 endif()
 
@@ -128,7 +124,7 @@ if(DOTNET_EXECUTABLE)
                   ERROR_QUIET OUTPUT_STRIP_TRAILING_WHITESPACE)
   if(REMOTEFLASH_DOTNET_RUNTIMES MATCHES "\\[([^]]+)[/\\\\]shared[/\\\\]")
     set(REMOTEFLASH_DOTNET_ROOT "${CMAKE_MATCH_1}")
-    foreach(_test relay_tcp_e2e forwarder_scheduling_e2e account_e2e enterprise_admission_e2e enterprise_oidc_e2e enterprise_session_grant_e2e relay_access_key_e2e admin_e2e relay_host_unavailable)
+    foreach(_test relay_tcp_e2e forwarder_scheduling_e2e enterprise_admission_e2e enterprise_oidc_e2e enterprise_session_grant_e2e admin_e2e relay_host_unavailable)
       if(TEST ${_test})
         set_tests_properties(${_test} PROPERTIES
           ENVIRONMENT "DOTNET_ROOT=${REMOTEFLASH_DOTNET_ROOT}")

@@ -91,9 +91,10 @@ def managed_session(api, root, stack, bin_dir, relay, host, claim, org, admin, v
 
     try:
         wait_for(lambda: host_log_has("@event relay registered"), "Enterprise host registration")
-        # The old TCP/UDP discovery ticket and v5 direct connection must not bypass v6.
-        status, old = api(f"/v1/devices/{device}/ticket", "POST", {}, token=admin, admin=False)
-        assert status == 200 and lookup(base64.b64decode(old["ticket"])) == 4
+        # The discovery ticket of the self-service flow is gone: only a session
+        # grant opens a lookup, and the v5 direct connection must not bypass v6.
+        assert api(f"/v1/devices/{device}/ticket", "POST", {}, token=admin, admin=False)[0] == 404
+        assert lookup(bytes(271)) == 4
         assert ffi.rf_start_v2(handle, b"127.0.0.1", host_port, b"test42", b"", b"", b"",
                                None, 0, 0, 0, 0, None, 0, 0, None, 1, None)
         wait_for(lambda: ffi.rf_state(handle) >> 8, "v5 direct rejection")
@@ -223,8 +224,9 @@ def main():
         redirect = customer + "/v1/oidc/callback"
         exe = Path(bin_dir) / "master" / ("remoteflash_master" + EXE)
         log = Path(temp) / "master.log"
-        master = start_process(stack, [str(exe), "--mode", "enterprise", "--deployment-id", "enterprise-oidc-test",
+        master = start_process(stack, [str(exe), "--deployment-id", "enterprise-oidc-test",
             "--port", str(relay), "--public-addr", loopback(public_port), "--admin-addr", loopback(admin_port),
+            "--public-origin", customer,
             "--account-dir", str(Path(temp) / "account"), "--forwarder-secret", "test-worker",
             "--admin-key", "test-admin", "--oidc-issuer", issuer, "--oidc-client", "rf-client",
             "--oidc-redirect", redirect, "--oidc-admin-origin", private],
@@ -308,13 +310,16 @@ def main():
             assert status == 201, member
             member_token = login(viewer)
             assert api(mine + "/members", token=member_token)[0] == 403
-            assert api("/v1/enrollments", "POST", {}, token=member_token, admin=False)[0] == 403
-            status, enrollment = api("/v1/enrollments", "POST", {"name": "Lab host"}, token=token, admin=False)
-            assert status == 201
+            assert api("/v1/enrollments", "POST", {}, token=member_token, admin=False)[0] == 404
+            # A registration link enrolls the computer; the enrollment codes
+            # and the claim route of the self-service flow are gone.
+            status, link = api(mine + "/join-links", "POST",
+                                {"name": "Lab host", "max_uses": 1, "expires_in": 3600}, token=token)
+            assert status == 201, link
             host = HostIdentity(bin_dir)
-            status, claim = api("/v1/claim", "POST",
-                {"code": enrollment["code"], "host_key": base64.b64encode(host.public).decode()},
-                admin=False)
+            status, claim = api("/v1/join/claim", "POST",
+                {"token": link["token"], "host_key": base64.b64encode(host.public).decode(),
+                 "name": "Lab host"}, admin=False)
             assert status == 201
             device_id = claim["device_id"]
             device_path = mine + "/devices/" + device_id
@@ -332,7 +337,7 @@ def main():
                 assert api(device_path + "/policy", "PUT", {"group": group["id"], "permission": permission},
                            token=token)[0] == 200
                 assert api(devices, token=member_token, admin=False)[1]["devices"][0]["permission"] == permission
-                assert api(ticket, "POST", {}, token=member_token, admin=False)[0] == (200 if permission == "control" else 403)
+                assert api(ticket, "POST", {}, token=member_token, admin=False)[0] == 404
                 status, result = api(grant_path, "POST", grant_request, token=member_token, admin=False)
                 assert status == 201, result
                 grant = base64.b64decode(result["grant"])
@@ -347,12 +352,13 @@ def main():
                 managed_session(api, Path(temp), stack, bin_dir, relay, host, claim, mine, token, member_token,
                                 device_path + "/policy", group["id"])
             assert api(group_path, "PUT", {"state": "remove"}, token=token)[0] == 200
-            assert api(ticket, "POST", {}, token=member_token, admin=False)[0] == 403
+            assert api(ticket, "POST", {}, token=member_token, admin=False)[0] == 404
             assert api(grant_path, "POST", grant_request, token=member_token, admin=False)[0] == 403
             assert api(device_path + "/revoke", "POST", {}, token=token)[0] == 200
             assert api(grant_path, "POST", grant_request, token=token, admin=False)[0] == 403
             status, audit = api(mine + "/audit", token=token)
-            assert status == 200 and {"oidc_login", "group_create", "enrollment_create"} <= {row["action"] for row in audit}
+            assert status == 200 and {"oidc_login", "group_create", "join_link_create", "join_link_claim"} <= {
+                row["action"] for row in audit}
             for invalid in ({"nonce": "wrong"}, {"iss": "https://other.example.com"}, {"aud": "wrong"}):
                 _, params, code = begin(alice, **invalid)
                 status, _ = http_json(redirect + "?" + urlencode({"state": params["state"][0], "code": code}),

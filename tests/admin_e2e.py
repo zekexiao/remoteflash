@@ -1,25 +1,51 @@
 #!/usr/bin/env python3
-"""Admin console API test: status, forget-id and the built-in account panel."""
+"""The deployment console API: status, device bindings, user policy and audit.
 
-import base64
+The master is enterprise-only, so the console no longer manages signups,
+enrollment codes or device shares: it manages one organization, its members,
+the devices they enrolled through a registration link and the sessions the
+control plane issued.
+"""
+
 import json
-import os
 import socket
 import time
+import urllib.error
 import urllib.request
-from functools import partial
+from urllib.parse import urlencode
 
 from relay_test_identity import HostIdentity
-from relay_test_support import frame, http_json, loopback, read_record, relay_fixture, relay_ports, start_master
+from relay_test_support import (
+    SKIP_RETURN_CODE, EnterpriseAccount, frame, http_json, loopback, read_record, relay_fixture,
+    relay_ports_n, require_postgres, start_master,
+)
 
 MAGIC = b"TFR3"
 REGISTER, REGISTER_ACK = 1, 2
 ID_COLLISION = 2
-ID = b"123456789"
+ADMIN_KEY = "admin-test"
+DEPLOYMENT_ID = "rf-admin-e2e"
 
 
-def request(url: str, method: str = "GET", body=None, header=None):
+def request(url, method="GET", body=None, header=None):
     return http_json(url, method, body, header, accept_error=True)
+
+
+def sign_in_attempt(customer, email, password):
+    """One password sign-in attempt through the browser flow."""
+    status, start = http_json(customer + "/v1/signin/start", "POST", {}, accept_error=True)
+    assert status == 200, start
+    state = start["url"].split("state=", 1)[1]
+    fields = {"state": state, "email": email, "password": password, "confirmation": start["confirmation"]}
+    req = urllib.request.Request(customer + "/v1/signin", data=urlencode(fields).encode(),
+                                 headers={"Content-Type": "application/x-www-form-urlencoded"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as response:
+            return response.status
+    except urllib.error.HTTPError as error:
+        with error:
+            error.read()
+        return error.code
 
 
 def check_http_contract(admin, auth, user_id):
@@ -52,13 +78,15 @@ def check_http_contract(admin, auth, user_id):
     check("/api/forget-id", "POST", 400, bad_body, b" " * 4097, auth)
     check("/api/forget-id", "POST", 400, b"bad request\n", b'{"ID":"123456789","id":123456789}', auth)
     check("/api/forget-id", "POST", 404, b"id is not bound\n", b'{"id":"123456789"}', auth)
-    check("/v1/admin/users", "POST", 405, unsupported)
-    for path in ("/Healthz", "/healthz/", "/v1/Devices", "/v1/devices/", "/v1/devices/invalid/ticket",
-                 "/v1/devices/123456789/Ticket", "/v1/devices/123456789/ticket/"):
+    check("/v1/admin/users", "PUT", 405, unsupported, headers=auth)
+    check("/v1/admin/users", "POST", 403, {"error": "forbidden", "message": "管理员密钥无效"}, b"{}")
+    # The self-service signup, enrollment, ticket and share routes are gone.
+    for path in ("/Healthz", "/healthz/", "/v1/Devices", "/v1/devices/", "/v1/signup", "/v1/login",
+                 "/v1/enrollments", "/v1/claim", "/v1/addressbook", "/v1/devices/123456789/ticket",
+                 "/v1/devices/123456789/Ticket", "/v1/devices/123456789/ticket/",
+                 "/v1/devices/123456789/share", "/v1/admin/shares/123456789/abcdef"):
         check(path, "GET", 404, b"")
-    check("/v1/devices/123456789/ticket", "GET", 405, unsupported)
-    check("/v1/devices/123456789", "POST", 404, b"")
-    check("/v1/enrollments", "POST", 401, {"error": "unauthorized", "message": "请先登录"}, b"[]")
+    check("/v1/devices/123456789/ticket", "POST", 404, b"", b"{}")
     for action in ("UNKNOWN", ""):
         path = f"/v1/admin/users/{user_id}/{action}"
         check(path, "POST", 403, {"error": "forbidden", "message": "管理员密钥无效"})
@@ -67,14 +95,19 @@ def check_http_contract(admin, auth, user_id):
 
 
 def main() -> int:
+    postgres = require_postgres()
+    if not postgres:
+        return SKIP_RETURN_CODE
     with relay_fixture("admin") as (bin_dir, temp, stack):
-        master_port, admin_port = relay_ports(with_forwarder=False)
-        launch_master = partial(start_master, stack, bin_dir, temp, "--account-dir", os.path.join(temp, "account"),
-                                "--admin-key", "admin-test", port=master_port, admin_port=admin_port)
+        relay_port, public_port, admin_port = relay_ports_n(3)
+        launch_master = lambda: start_master(stack, bin_dir, temp, port=relay_port, admin_port=admin_port,
+                                              public_port=public_port, postgres=postgres,
+                                              deployment_id=DEPLOYMENT_ID, admin_key=ADMIN_KEY)
         master = launch_master()
 
         admin = "http://" + loopback(admin_port)
-        auth = {"Authorization": "Bearer admin-test"}
+        customer = "http://" + loopback(public_port)
+        auth = {"X-Admin-Key": ADMIN_KEY}
         with urllib.request.urlopen(admin + "/", timeout=10) as response:
             page = response.read().decode("utf-8")
             csp = response.headers.get("Content-Security-Policy", "")
@@ -91,38 +124,32 @@ def main() -> int:
         assert body["hostsUdp"] == [] and body["hostsTcp"] == [], body
         assert body["forwardersUdp"] == [] and body["forwardersTcp"] == [], body
         assert body["accountConfigured"] is True, body
+        assert body["createUsers"] is True, body
+        assert body["enterpriseSessions"] is True, body
         status, _ = request(admin + "/api/status")
         assert status == 401, status
 
-        # Create an account and register a host with its device certificate.
-        email = "admin-e2e@example.com"
+        # The console creates the organization's administrator.
+        email = f"admin-e2e-{int(time.time())}@example.com"
+        account = EnterpriseAccount(customer, admin, ADMIN_KEY, email, "password123")
+        created = account.create_user()
+        user_id = created["user"]["id"]
+        org = created["org"]
+        assert created["role"] == "admin" and len(org) == 32, created
+        account.sign_in()
         identity = HostIdentity(bin_dir)
-        host_key = identity.public
-        status, body = request(admin + "/v1/signup", "POST",
-                               {"email": email, "password": "password123"})
-        assert status == 201, (status, body)
-        token = body["token"]
-        status, body = request(admin + "/v1/enrollments", "POST", {"name": "pc"},
-                               {"Authorization": "Bearer " + token})
-        assert status == 201, (status, body)
-        status, body = request(admin + "/v1/claim", "POST", {
-            "code": body["code"], "host_key": base64.b64encode(host_key).decode(), "device_id": ID.decode()
-        })
-        assert status == 201, (status, body)
-        user_id = body["user_id"]
-        cert = base64.b64decode(body["cert"])
-        assert len(cert) == 140, len(cert)
+        device_id, cert, _ = account.enroll(identity.public)
         check_http_contract(admin, auth, user_id)
 
-        base = MAGIC + bytes([REGISTER]) + ID + host_key
+        base = MAGIC + bytes([REGISTER]) + device_id.encode() + identity.public
         ack_header = MAGIC + bytes([REGISTER_ACK])
-        with socket.create_connection(("127.0.0.1", master_port), timeout=5) as host:
+        with socket.create_connection(("127.0.0.1", relay_port), timeout=5) as host:
             host.sendall(frame(identity.registration(base, cert)))
             ack = read_record(host)
             assert ack[:5] == ack_header and ack[5] == 0, ack.hex()
             status, body = request(admin + "/api/status", header=auth)
             assert status == 200 and body["bindings"] == 1, (status, body)
-            status, _ = request(admin + "/api/forget-id", "POST", {"id": ID.decode()}, auth)
+            status, _ = request(admin + "/api/forget-id", "POST", {"id": device_id}, auth)
             assert status == 200, status
             status, body = request(admin + "/api/status", header=auth)
             assert status == 200 and body["bindings"] == 0, (status, body)
@@ -130,7 +157,7 @@ def main() -> int:
         # The same certificate re-establishes the binding on a new connection.
         # The master may still be removing the old TCP registration.
         deadline = time.monotonic() + 5
-        with socket.create_connection(("127.0.0.1", master_port), timeout=5) as host:
+        with socket.create_connection(("127.0.0.1", relay_port), timeout=5) as host:
             while True:
                 host.sendall(frame(identity.registration(base, cert)))
                 ack = read_record(host)
@@ -142,47 +169,27 @@ def main() -> int:
             status, body = request(admin + "/api/status", header=auth)
             assert status == 200 and body["bindings"] == 1, (status, body)
 
-        # Account admin endpoints are served by the master itself.
+        # The console lists the members and the devices they enrolled.
         status, body = request(admin + "/v1/admin/users", header=auth)
         assert status == 200 and any(u["email"] == email for u in body["users"]), (status, body)
-        assert any(d["device_id"] == ID.decode() for d in body["devices"]), body
+        assert any(d["device_id"] == device_id for d in body["devices"]), body
         status, _ = request(admin + f"/v1/admin/users/{user_id}/plan", "POST", {"plan": "pro"}, auth)
         assert status == 200, status
         status, body = request(admin + "/v1/admin/users", header=auth)
         assert next(u for u in body["users"] if u["id"] == user_id)["plan"] == "pro", body
 
-        # Shares can be listed and revoked from the admin console.
-        status, body = request(admin + "/v1/signup", "POST",
-                               {"email": "grantee@example.com", "password": "password123"})
-        assert status == 201, (status, body)
-        grantee_id = body["user"]["id"]
-        status, _ = request(admin + f"/v1/devices/{ID.decode()}/share", "POST",
-                            {"email": "grantee@example.com", "permission": "view"},
-                            {"Authorization": "Bearer " + token})
-        assert status == 200, status
-        status, body = request(admin + "/v1/admin/users", header=auth)
-        share = next(s for s in body["shares"] if s["device_id"] == ID.decode())
-        assert share["user_id"] == grantee_id and share["permission"] == "view", share
-        assert share["email"] == "grantee@example.com", share
-        status, _ = request(admin + f"/v1/admin/shares/{ID.decode()}/{grantee_id}", "DELETE", header=auth)
-        assert status == 200, status
-        status, body = request(admin + "/v1/admin/users", header=auth)
-        assert not body["shares"], body
-
-        # An admin password reset succeeds; the old session is revoked.
+        # A password reset revokes the session the console handed out.
         status, _ = request(admin + f"/v1/admin/users/{user_id}/password", "POST",
                             {"password": "new-password-123"}, auth)
         assert status == 200, status
-        status, _ = request(admin + "/v1/me", header={"Authorization": "Bearer " + token})
+        status, _ = request(customer + "/v1/me", header={"Authorization": "Bearer " + account.token})
         assert status == 401, status
 
         # Wrong passwords are throttled by the master, not left to a proxy.
         for _ in range(5):
-            status, _ = request(admin + "/v1/login", "POST",
-                                {"email": email, "password": "wrong-password"})
+            status = sign_in_attempt(customer, email, "wrong-password")
         assert status == 429, status
-        status, _ = request(admin + "/v1/login", "POST",
-                            {"email": email, "password": "password123"})
+        status = sign_in_attempt(customer, email, "password123")
         assert status == 429, status
 
         status, _ = request(admin + f"/v1/admin/users/{user_id}/status", "POST",
@@ -190,20 +197,20 @@ def main() -> int:
         assert status == 200, status
         status, body = request(admin + "/v1/admin/users", header=auth)
         assert next(u for u in body["users"] if u["id"] == user_id)["status"] == "disabled", body
-        status, _ = request(admin + f"/v1/admin/devices/{ID.decode()}", "DELETE", header=auth)
+        status, _ = request(admin + f"/v1/admin/devices/{device_id}", "DELETE", header=auth)
         assert status == 200, status
         status, body = request(admin + "/v1/admin/users", header=auth)
-        assert not any(d["device_id"] == ID.decode() for d in body["devices"]), body
+        assert not any(d["device_id"] == device_id for d in body["devices"]), body
 
         # A deleted device's certificate is rejected even though its signature
         # still verifies: the master consults the account revocation cutoff.
-        host = socket.create_connection(("127.0.0.1", master_port), timeout=5)
+        host = socket.create_connection(("127.0.0.1", relay_port), timeout=5)
         host.sendall(frame(identity.registration(base, cert)))
         assert read_record(host)[5] == 4, "deleted device certificate accepted"
         host.close()
 
-        # The audit trail records login blocks and admin mutations, and is
-        # protected by the same admin key.
+        # The audit trail records the admin mutations and is protected by the
+        # same admin key.
         status, body = request(admin + "/api/audit", header=auth)
         assert status == 200, status
         kinds = {event["kind"] for event in body["events"]}
@@ -216,7 +223,7 @@ def main() -> int:
         status, _ = request(admin + "/api/audit")
         assert status == 401, status
 
-        # Account rows and audit events live in SQLite and survive a restart.
+        # Account rows and audit events live in PostgreSQL and survive a restart.
         master.terminate()
         master.wait(timeout=10)
         launch_master()
@@ -229,7 +236,7 @@ def main() -> int:
         details = " ".join(event["detail"] for event in body["events"])
         assert f"plan {user_id}=pro" in details, details
         print("ADMIN E2E PASS")
-        return 0
+    return 0
 
 
 if __name__ == "__main__":
