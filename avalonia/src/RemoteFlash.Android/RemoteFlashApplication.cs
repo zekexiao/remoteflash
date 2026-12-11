@@ -31,6 +31,7 @@ public class RemoteFlashApplication : AvaloniaAndroidApplication<RfApp>
         // the ciphertext overwritten with empty strings on the next save.
         SecretStore.Current = new AndroidSecretStore();
         VideoHostFactory.Create = session => new AndroidVideoHost(session);
+        SessionViewFactory.Create = session => new RemoteFlash.App.Views.SessionView { DataContext = session };
         return base.CustomizeAppBuilder(builder);
     }
 }

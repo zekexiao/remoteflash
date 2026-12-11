@@ -66,6 +66,7 @@ internal static class Program
             OperatingSystem.IsMacOS() ? new MacVideoHost(session)
             : OperatingSystem.IsLinux() ? new LinuxVideoHost(session)
             : new DesktopVideoHost(session);
+        SessionViewFactory.Create = session => new SessionView { DataContext = session };
         SingleInstance.StartServer(() => Dispatcher.UIThread.Post(() =>
         {
             if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime

@@ -45,7 +45,10 @@
                   <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="vm:SessionViewModel">
                       <Border Classes="sessionTab" Classes.active="{Binding IsActiveTab}"
-                              PointerPressed="SessionTab_PointerPressed" ToolTip.Tip="{Binding HudState.StatusText}"
+                              PointerPressed="SessionTab_PointerPressed"
+                              PointerMoved="SessionTab_PointerMoved"
+                              PointerReleased="SessionTab_PointerReleased"
+                              ToolTip.Tip="{Binding HudState.StatusText}"
                               WindowDecorationProperties.ElementRole="User">
                         <StackPanel Orientation="Horizontal" Spacing="7">
                           <Ellipse Classes="connectionDot"
@@ -85,7 +88,10 @@
         </ItemsControl.ItemsPanel>
         <ItemsControl.ItemTemplate>
           <DataTemplate x:DataType="vm:SessionViewModel">
-            <views:SessionView IsVisible="{Binding IsActiveTab}" />
+            <!-- HostedView is the single SessionView instance; it reads as null
+                 while the session is detached into its own window. -->
+            <ContentControl Content="{Binding HostedView}" IsVisible="{Binding IsActiveTab}"
+                            HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
           </DataTemplate>
         </ItemsControl.ItemTemplate>
       </ItemsControl>

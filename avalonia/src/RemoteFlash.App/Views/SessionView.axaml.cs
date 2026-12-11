@@ -106,6 +106,17 @@ public partial class SessionView : UserControl
             model.Main.PropertyChanged += OnMainPropertyChanged;
             model.SendFileRequested += OnSendFileRequested;
             RequestVideoHost();
+            // A view re-hosted into a detached window starts unfocused; give the
+            // picture initial focus so keyboard capture works without a click.
+            if (model.IsPresented && !model.WatchMode)
+                Dispatcher.UIThread.Post(() => VideoArea.Focus(), DispatcherPriority.Loaded);
+            // While detached the chrome title doubles as the drag handle that
+            // drops the session back onto the main window's tab strip.
+            if (model.IsDetached)
+            {
+                SessionDragTab.Cursor = new Cursor(StandardCursorType.SizeAll);
+                ToolTip.SetTip(SessionDragTab, Strings.DockByDraggingTitle);
+            }
         }
         RemoteCursor.SizeChanged += OnCursorSizeChanged;
         VideoArea.SizeChanged += OnVideoAreaSizeChanged;
@@ -160,7 +171,8 @@ public partial class SessionView : UserControl
     {
         if (VideoSlot.Content is not Control host)
             return;
-        host.IsVisible = Vm is not { } vm || (vm.IsActiveTab && !vm.Main.SheetVisible && !vm.PromptVisible);
+        host.IsVisible = Vm is not { } vm || (vm.IsPresented && !vm.PromptVisible &&
+            (vm.IsDetached || !vm.Main.SheetVisible));
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
@@ -245,6 +257,14 @@ public partial class SessionView : UserControl
             OnActiveTabChanged();
             return;
         }
+        if (e.PropertyName == nameof(SessionViewModel.IsDetached))
+        {
+            // The chrome title is the drag-back handle only while detached.
+            var detached = Vm?.IsDetached == true;
+            SessionDragTab.Cursor = detached ? new Cursor(StandardCursorType.SizeAll) : null;
+            ToolTip.SetTip(SessionDragTab, detached ? Strings.DockByDraggingTitle : null);
+            return;
+        }
         if (e.PropertyName == nameof(SessionViewModel.WatchMode))
         {
             // Leaving watch mode should put the keyboard and pointer back on the
@@ -293,7 +313,7 @@ public partial class SessionView : UserControl
     {
         UpdateSessionTransparency();
         UpdateVideoHostVisibility();
-        if (Vm is not { IsActiveTab: true } vm)
+        if (Vm is not { IsPresented: true } vm)
         {
             if (_fullScreen)
             {
@@ -312,7 +332,8 @@ public partial class SessionView : UserControl
             FloatingHud.IsVisible = false;
             return;
         }
-        vm.Main.TabStripHidden = _chromeHidden;
+        if (!vm.IsDetached)
+            vm.Main.TabStripHidden = _chromeHidden;
         RequestVideoHost();
         Dispatcher.UIThread.Post(() =>
         {
@@ -349,7 +370,7 @@ public partial class SessionView : UserControl
         }
 
         var wantHud = vm.InSession && (vm.ShowHud || !vm.SessionConnected || vm.Error.Length > 0);
-        var blocked = !vm.IsActiveTab || vm.Main.SheetVisible || vm.PromptVisible;
+        var blocked = !vm.IsPresented || vm.PromptVisible || (!vm.IsDetached && vm.Main.SheetVisible);
         var useNativeOverlay = _hudOverlay is not null && !OperatingSystem.IsAndroid() &&
                                VideoSlot.Content is NativeControlHost;
 
@@ -384,8 +405,8 @@ public partial class SessionView : UserControl
     private void UpdateCursor()
     {
         var vm = Vm;
-        var pointer = vm is { SessionConnected: true, IsActiveTab: true, PromptVisible: false } &&
-            !vm.Main.SheetVisible &&
+        var pointer = vm is { SessionConnected: true, IsPresented: true, PromptVisible: false } &&
+            (vm.IsDetached || !vm.Main.SheetVisible) &&
             (_window is null || (_windowActive && _window.IsVisible && _window.WindowState != WindowState.Minimized))
             ? vm.RemotePointer
             : null;
@@ -493,6 +514,8 @@ public partial class SessionView : UserControl
     private void OnWindowDeactivated(object? sender, EventArgs e)
     {
         _windowActive = false;
+        if (Vm is { } vm && ReferenceEquals(vm.Main.ClipboardOwner, vm))
+            vm.Main.ClipboardOwner = null;
         _heldUsages.Clear();
         SetKeyboardCapture(false);
         Vm?.Session.ReleaseAll();
@@ -502,6 +525,10 @@ public partial class SessionView : UserControl
     private void OnWindowActivated(object? sender, EventArgs e)
     {
         _windowActive = true;
+        // Several session views share the main window; only the presented one
+        // may own clipboard sync. A focused detached window claims it instead.
+        if (Vm is { IsPresented: true } vm)
+            vm.Main.ClipboardOwner = vm;
         UpdateKeyboardCapture();
         UpdateCursor();
     }
@@ -524,7 +551,9 @@ public partial class SessionView : UserControl
             _clipboardEcho.Reset();
             _wasInSession = true;
         }
-        if (!vm.IsActiveTab)
+        var ownsClipboard = ReferenceEquals(vm.Main.ClipboardOwner, vm) ||
+            (vm.Main.ClipboardOwner is null && vm.IsActiveTab);
+        if (!ownsClipboard)
         {
             // Only the selected session shares the local clipboard. Drop what a
             // background host copies so switching tabs never overwrites the
@@ -806,6 +835,20 @@ public partial class SessionView : UserControl
         Vm?.Session.ReleaseAll();
     }
 
+    // Dragging the detached window's title back onto the main window's tab
+    // strip docks the session, like dragging a browser tab back into the bar.
+    private async void SessionDragTab_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (Vm is not { IsDetached: true } vm ||
+            e.GetCurrentPoint(this).Properties.PointerUpdateKind != PointerUpdateKind.LeftButtonPressed)
+            return;
+        var item = new DataTransferItem();
+        item.Set(SessionViewModel.DockDragFormat, vm);
+        var transfer = new DataTransfer();
+        transfer.Add(item);
+        await DragDrop.DoDragDropAsync(e, transfer, DragDropEffects.Move);
+    }
+
     private void RequestKeyFrame_Click(object? sender, RoutedEventArgs e)
     {
         Vm?.Session.RequestKeyFrame();
@@ -1028,6 +1071,23 @@ public partial class SessionView : UserControl
 
         items.Add(new Separator());
 
+        if (!vm.Main.IsAndroid)
+        {
+            var windowItem = new MenuItem
+            {
+                Header = vm.IsDetached ? Strings.DockWindow : Strings.DetachWindow,
+            };
+            windowItem.Click += (_, _) =>
+            {
+                CloseMenus();
+                if (vm.IsDetached)
+                    vm.Main.DockSession(vm);
+                else
+                    vm.Main.DetachSession(vm);
+            };
+            items.Add(windowItem);
+        }
+
         var hideBar = new MenuItem { Header = Strings.HideToolbar };
         hideBar.Click += HideChrome_Click;
         items.Add(hideBar);
@@ -1092,7 +1152,7 @@ public partial class SessionView : UserControl
         _chromeHidden = hidden;
         ChromeBar.IsVisible = !hidden;
         ChromeHandle.IsVisible = hidden;
-        if (Vm is { IsActiveTab: true } vm)
+        if (Vm is { IsActiveTab: true, IsDetached: false } vm)
             vm.Main.TabStripHidden = hidden;
     }
 

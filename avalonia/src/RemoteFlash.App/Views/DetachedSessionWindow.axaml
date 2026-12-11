@@ -1,0 +1,36 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:loc="using:RemoteFlash.App"
+        x:Class="RemoteFlash.App.Views.DetachedSessionWindow"
+        x:DataType="vm:SessionViewModel"
+        xmlns:vm="using:RemoteFlash.App.ViewModels"
+        Title="{Binding TabTitle}"
+        Icon="avares://RemoteFlash.App/Assets/appicon.png"
+        Width="1280" Height="800"
+        MinWidth="480" MinHeight="360"
+        Background="{DynamicResource SessionBackgroundBrush}"
+        WindowStartupLocation="CenterScreen">
+  <!-- A popped-out session keeps its SessionView; closing the window docks the
+       session back into the main window's tab area instead of ending it. -->
+  <Grid>
+    <ContentControl Name="SessionSlot"
+                    HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+
+    <!-- Local disconnect confirmation: the shared in-app sheet lives in the
+         main window, which may be hidden in the tray while this window is
+         the one the user is looking at. -->
+    <Border Name="ConfirmOverlay" IsVisible="False" Background="{DynamicResource ScrimBrush}">
+      <Border Classes="sheet" MaxWidth="440" VerticalAlignment="Center" HorizontalAlignment="Center"
+              Margin="24">
+        <StackPanel Spacing="12">
+          <TextBlock Text="{x:Static loc:Strings.ConfirmDisconnect}" Classes="sheetTitle" />
+          <TextBlock Text="{x:Static loc:Strings.DisconnectHelp}" Classes="secondary" TextWrapping="Wrap" />
+          <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" Margin="0,6,0,0">
+            <Button Content="{x:Static loc:Strings.Cancel}" Click="ConfirmCancel_Click" />
+            <Button Content="{x:Static loc:Strings.Disconnect}" Classes="danger" Click="ConfirmDisconnect_Click" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </Border>
+  </Grid>
+</Window>

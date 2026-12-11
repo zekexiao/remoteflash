@@ -1,8 +1,11 @@
 using System.Globalization;
+using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using RemoteFlash.App.Services;
+using RemoteFlash.App.Views;
 using RemoteFlash.Native;
 
 namespace RemoteFlash.App.ViewModels;
@@ -102,7 +105,7 @@ public sealed partial class SessionViewModel : ObservableObject
     }
 
     private string DescribeSessionTimeout(int stage) => SessionMessages.DescribeTimeout(stage, ManagedAttempt is not null);
-    internal bool CanCaptureKeyboard => InSession && SessionConnected && !WatchMode && !_closing && IsActiveTab;
+    internal bool CanCaptureKeyboard => InSession && SessionConnected && !WatchMode && !_closing && IsPresented;
     internal ConnectionProfile? ActiveProfile => _activeProfile;
 
     internal void SetConnectMode(DeviceConnectMode mode) => _pendingConnectMode = mode;
@@ -142,7 +145,44 @@ public sealed partial class SessionViewModel : ObservableObject
 
     // The tab this session is shown in is the selected one. Only that tab owns
     // the keyboard, the overlays and full media quality.
-    [ObservableProperty] private bool _isActiveTab;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsPresented))]
+    private bool _isActiveTab;
+
+    // A desktop session can move its view into its own window. While detached
+    // it stays "presented" — full quality, input and overlays — regardless of
+    // which tab is selected in the main window.
+    public bool IsDetached => _detachedWindow is not null;
+    public bool IsPresented => IsActiveTab || IsDetached;
+
+    private DetachedSessionWindow? _detachedWindow;
+    public DetachedSessionWindow? DetachedWindow
+    {
+        get => _detachedWindow;
+        internal set
+        {
+            if (SetProperty(ref _detachedWindow, value))
+            {
+                OnPropertyChanged(nameof(IsDetached));
+                OnPropertyChanged(nameof(IsPresented));
+                OnPropertyChanged(nameof(HostedView));
+            }
+        }
+    }
+
+    private Control? _sessionView;
+    // In-process drag payload for dragging a detached session back onto the
+    // main window's tab strip (see SessionView and MainView).
+    internal static readonly DataFormat<SessionViewModel> DockDragFormat =
+        DataFormat.CreateInProcessFormat<SessionViewModel>("RemoteFlash.DockSession");
+    // The single SessionView for this session, hosted either by the main
+    // window's tab area or by DetachedWindow. It reads as null while detached
+    // so the main window's ContentControl releases it; the detached window
+    // holds the same instance, so the native video surface is rebuilt in the
+    // new top level instead of duplicated.
+    public Control? HostedView => _detachedWindow is null
+        ? _sessionView ??= SessionViewFactory.Create?.Invoke(this)
+        : null;
 
     // The device name the tab was opened from; empty for quick connect.
     [ObservableProperty, NotifyPropertyChangedFor(nameof(TabTitle))]
@@ -153,7 +193,7 @@ public sealed partial class SessionViewModel : ObservableObject
 
     // Inactive tabs and a backgrounded app keep the session alive on a low
     // media profile; the picture comes back with a key frame.
-    private bool Throttled => _appBackground || !IsActiveTab;
+    private bool Throttled => _appBackground || !IsPresented;
 
     partial void OnIsActiveTabChanged(bool value)
     {

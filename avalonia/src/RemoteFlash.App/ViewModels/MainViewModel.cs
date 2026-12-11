@@ -4,6 +4,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.Input;
 using RemoteFlash.App.Services;
+using RemoteFlash.App.Views;
 using RemoteFlash.Native;
 
 namespace RemoteFlash.App.ViewModels;
@@ -44,6 +45,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public bool IsControlCenterActive => ActiveSession is null;
     public bool HasSessions => Sessions.Count > 0;
+
+    // The session whose window currently owns clipboard sync: the focused
+    // detached window wins over the selected tab; null falls back to the
+    // selected tab (and to the old behavior where no window focus is tracked,
+    // e.g. Android).
+    internal SessionViewModel? ClipboardOwner { get; set; }
 
     // The selected session hid its chrome (full screen or on request).
     [ObservableProperty, NotifyPropertyChangedFor(nameof(ShowTabStrip), nameof(ShowTopBar))]
@@ -146,8 +153,51 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     internal void ActivateSession(SessionViewModel session)
     {
-        if (Sessions.Contains(session))
-            ActiveSession = session;
+        if (!Sessions.Contains(session))
+            return;
+        // Clicking a detached session's tab brings its window back.
+        if (session.IsDetached)
+        {
+            DockSession(session);
+            return;
+        }
+        ActiveSession = session;
+    }
+
+    // Moves the session's view into its own window. HostedView reads as null
+    // while detached, so the main window releases the view and the detached
+    // window re-hosts the same instance; the native video surface is rebuilt
+    // in the new top level rather than duplicated.
+    internal void DetachSession(SessionViewModel session)
+    {
+        if (IsAndroid || session.IsDetached || !Sessions.Contains(session))
+            return;
+        if (session.HostedView is not { } view)
+            return;
+        var window = new DetachedSessionWindow();
+        // DetachedWindow releases HostedView first so the main window's
+        // ContentControl lets go of the view before the detached window claims
+        // the same instance.
+        session.DetachedWindow = window;
+        window.Attach(session, view);
+        window.Show();
+        if (ReferenceEquals(ActiveSession, session))
+            ActiveSession = null;
+    }
+
+    internal void DockSession(SessionViewModel session)
+    {
+        if (session.DetachedWindow is not { } window)
+        {
+            ActivateSession(session);
+            return;
+        }
+        // Release the view before HostedView comes back so it is never claimed
+        // by two parents at once; the main window's ContentControl picks it up.
+        window.ReleaseView();
+        session.DetachedWindow = null;
+        window.Close();
+        ActivateSession(session);
     }
 
     // A second connect to a target that already has a tab selects that tab.
@@ -209,6 +259,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             ActiveSession = failed || Sessions.Count == 1 ? null : Sessions[index > 0 ? index - 1 : 1];
         DismissDisconnectConfirmation(session);
         Sessions.RemoveAt(index);
+        if (session.DetachedWindow is { } detachedWindow)
+        {
+            detachedWindow.ReleaseView();
+            session.DetachedWindow = null;
+            detachedWindow.ForceClose();
+        }
+        if (ReferenceEquals(ClipboardOwner, session))
+            ClipboardOwner = null;
         session.StopPolling();
         if (!Sessions.Any(other => other.UsesAccountTicket))
             Preferences.StopAccountRefresh();
@@ -425,6 +483,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             // Still before rf_start: nothing to confirm.
             session.CancelPendingConnect();
+            return;
+        }
+        if (session.IsDetached)
+        {
+            // The shared sheet lives in the main window, which may be hidden
+            // in the tray; the detached window shows its own confirmation.
+            session.DetachedWindow?.RequestDisconnect();
             return;
         }
         SheetIsDanger = true;

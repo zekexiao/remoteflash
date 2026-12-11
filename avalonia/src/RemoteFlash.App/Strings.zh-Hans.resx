@@ -399,6 +399,9 @@
   <data name="DefaultRotationHelp" xml:space="preserve">
     <value>默认在首次被使用后轮换</value>
   </data>
+  <data name="DetachWindow" xml:space="preserve">
+    <value>分离为独立窗口</value>
+  </data>
   <data name="Details" xml:space="preserve">
     <value>详情</value>
   </data>
@@ -464,6 +467,12 @@
   </data>
   <data name="DisplayIndex" xml:space="preserve">
     <value>显示器序号</value>
+  </data>
+  <data name="DockByDraggingTitle" xml:space="preserve">
+    <value>拖回主窗口可重新停靠</value>
+  </data>
+  <data name="DockWindow" xml:space="preserve">
+    <value>回到主窗口</value>
   </data>
   <data name="DownloadAndInstall" xml:space="preserve">
     <value>下载并安装</value>

@@ -16,10 +16,18 @@ public partial class MainView : UserControl
 {
     private MainViewModel? _vm;
     private Window? _window;
+    private SessionViewModel? _tabDragSession;
+    private Point _tabDragStart;
+    private bool _tabDragging;
 
     public MainView()
     {
         InitializeComponent();
+        // Dropping a detached session's drag anywhere on the main window docks
+        // it; the tab strip is just the most obvious target.
+        DragDrop.SetAllowDrop(this, true);
+        AddHandler(DragDrop.DragOverEvent, SessionDrag_DragOver);
+        AddHandler(DragDrop.DropEvent, SessionDrag_Drop);
     }
 
     protected override void OnDataContextChanged(EventArgs e)
@@ -143,10 +151,89 @@ public partial class MainView : UserControl
             return;
         var kind = e.GetCurrentPoint(tab).Properties.PointerUpdateKind;
         if (kind == PointerUpdateKind.MiddleButtonPressed)
+        {
             vm.ConfirmDisconnect(session);
+        }
         else if (kind == PointerUpdateKind.LeftButtonPressed)
+        {
             vm.ActivateSession(session);
+            // Press-and-drag tears the session off into its own window, like
+            // dragging a browser tab out of the strip. Presses on the close
+            // button keep their normal click behaviour (no capture).
+            if (e.Source is Visual source && source.FindAncestorOfType<Button>() is null)
+            {
+                _tabDragSession = session;
+                _tabDragStart = e.GetPosition(null);
+                _tabDragging = false;
+                e.Pointer.Capture(tab);
+            }
+        }
+        else if (kind == PointerUpdateKind.RightButtonPressed)
+        {
+            ShowSessionTabMenu(tab, session);
+        }
         e.Handled = true;
+    }
+
+    private void SessionTab_PointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (_tabDragSession is not { } session)
+            return;
+        var position = e.GetPosition(null);
+        if (_tabDragging ||
+            (Math.Abs(position.X - _tabDragStart.X) <= 10 && Math.Abs(position.Y - _tabDragStart.Y) <= 10))
+            return;
+        _tabDragging = true;
+        _tabDragSession = null;
+        e.Pointer.Capture(null);
+        _vm?.DetachSession(session);
+    }
+
+    private void SessionTab_PointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        _tabDragSession = null;
+        _tabDragging = false;
+        if (e.Pointer.Captured == sender as Control)
+            e.Pointer.Capture(null);
+    }
+
+    private void ShowSessionTabMenu(Control placement, SessionViewModel session)
+    {
+        if (_vm is not { } vm)
+            return;
+        var menu = new ContextMenu();
+        var windowItem = new MenuItem
+        {
+            Header = session.IsDetached ? Strings.DockWindow : Strings.DetachWindow,
+        };
+        windowItem.Click += (_, _) =>
+        {
+            if (session.IsDetached)
+                vm.DockSession(session);
+            else
+                vm.DetachSession(session);
+        };
+        menu.Items.Add(windowItem);
+        menu.Items.Add(new Separator());
+        var disconnect = new MenuItem { Header = Strings.Disconnect };
+        disconnect.Click += (_, _) => vm.ConfirmDisconnect(session);
+        menu.Items.Add(disconnect);
+        menu.Open(placement);
+    }
+
+    private void SessionDrag_DragOver(object? sender, DragEventArgs e)
+    {
+        if (e.DataTransfer.Contains(SessionViewModel.DockDragFormat))
+            e.DragEffects = DragDropEffects.Move;
+    }
+
+    private void SessionDrag_Drop(object? sender, DragEventArgs e)
+    {
+        if (_vm is null || !e.DataTransfer.Contains(SessionViewModel.DockDragFormat))
+            return;
+        e.Handled = true;
+        if (e.DataTransfer.TryGetValue(SessionViewModel.DockDragFormat) is { } session)
+            _vm.DockSession(session);
     }
 
     private void SessionTabClose_Click(object? sender, RoutedEventArgs e)
