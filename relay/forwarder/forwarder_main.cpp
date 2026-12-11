@@ -611,7 +611,7 @@ bool parsePort(std::string_view value, uint16_t& port) {
     return error == std::errc{} && end == value.data() + value.size() && port != 0;
 }
 
-bool readAccessKey(const std::string& path, std::string& key) {
+bool readSecretFile(const std::string& path, std::string& key) {
     char buffer[4097];
     std::ifstream file(path, std::ios::binary);
     file.read(buffer, sizeof(buffer));
@@ -631,7 +631,7 @@ bool readAccessKey(const std::string& path, std::string& key) {
 int usage() {
     std::fprintf(stderr,
                  "usage: remoteflash_forwarder --master HOST[:PORT] [--master-secret SECRET] "
-                 "[--port N] [--advertise-ip IPv4] [--advertise-port N] [--region NAME]\n"
+                 "[--master-secret-file FILE] [--port N] [--advertise-ip IPv4] [--advertise-port N] [--region NAME]\n"
                  "       remoteflash_forwarder --standalone --access-key-file FILE --state-file FILE "
                  "--advertise-ip IPv4 [--port N] [--advertise-port N] [--relay-only]\n"
                  "       remoteflash_forwarder --standalone --state-file FILE --forget-id ID\n");
@@ -644,7 +644,7 @@ int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     Server srv;
     std::string masterSpec;
-    std::string accessKeyFile, accessKey, stateFile, forgetId;
+    std::string accessKeyFile, accessKey, stateFile, forgetId, masterSecretFile;
     bool standalone = false, relayOnly = false, masterOption = false;
     for (int i = 1; i < argc; ++i) {
         const std::string_view option = argv[i];
@@ -681,6 +681,9 @@ int main(int argc, char** argv) {
         } else if (option == "--master-secret") {
             srv.masterSecret = value;
             masterOption = true;
+        } else if (option == "--master-secret-file") {
+            masterSecretFile = value;
+            masterOption = true;
         } else if (option == "--access-key-file") {
             accessKeyFile = value;
         } else if (option == "--access-key") {
@@ -710,7 +713,7 @@ int main(int argc, char** argv) {
         const auto ip = ntohl(srv.advertiseNbo);
         if (ip == 0 || ip >= 0xe0000000u || srv.listenPort > 65533 || advertisedPort > 65533)
             return usage();
-        if (!accessKeyFile.empty() && !readAccessKey(accessKeyFile, accessKey)) {
+        if (!accessKeyFile.empty() && !readSecretFile(accessKeyFile, accessKey)) {
             std::fprintf(stderr, "cannot read a nonempty access key file\n");
             return 1;
         }
@@ -724,6 +727,14 @@ int main(int argc, char** argv) {
         if (masterSpec.empty() || relayOnly || !stateFile.empty() || !accessKeyFile.empty() || !accessKey.empty() ||
             !forgetId.empty())
             return usage();
+        // The secret may come from a file so it stays out of the process command
+        // line; giving both forms is ambiguous and rejected.
+        if (!masterSecretFile.empty() && !srv.masterSecret.empty())
+            return usage();
+        if (!masterSecretFile.empty() && !readSecretFile(masterSecretFile, srv.masterSecret)) {
+            std::fprintf(stderr, "cannot read a nonempty master secret file\n");
+            return 1;
+        }
         if (!relayd::resolveEndpoint(masterSpec.c_str(), wire::kDefaultPort, &srv.master)) {
             std::fprintf(stderr, "cannot resolve master %s\n", masterSpec.c_str());
             return 1;
