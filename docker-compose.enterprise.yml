@@ -49,6 +49,10 @@ services:
       - ${REMOTEFLASH_FORWARDER_SECRET:?set REMOTEFLASH_FORWARDER_SECRET}
       - --public-addr
       - 0.0.0.0:8080
+      # Optional: what registration links and /v1/meta advertise. Empty keeps the
+      # master running; only issuing a registration link then fails.
+      - --public-origin=${REMOTEFLASH_PUBLIC_ORIGIN:-}
+      - --public-relay=${REMOTEFLASH_PUBLIC_RELAY:-}
       - --admin-addr
       - 0.0.0.0:8081
       - --admin-key

@@ -6,11 +6,35 @@ namespace Remoteflash.Master;
 public sealed record Organization(string Id, string Name);
 public sealed record OrganizationMember(string Id, string Email, string Role);
 public sealed record OrganizationGroup(string Id, string Name);
-public sealed record OrganizationDevice(string Id, string Name, string Owner, string Permission);
+public sealed record OrganizationDevice(string Id, string Name, string Owner, string Permission)
+{
+    /// <summary>
+    /// Whether the computer behind this device may control other computers.
+    /// Devices enrolled before join links existed have no policy row and keep
+    /// the historical default of being allowed to control.
+    /// </summary>
+    public bool AllowControl { get; init; } = true;
+}
 public sealed record OrganizationAudit(long Id, long Time, string Actor, string Action, string Target);
 public sealed record SessionLease(string Id, string Organization, string Email, string Device, string DeviceName,
     string Permission, long Issued, long Expires, bool Revoked);
 internal sealed record ManagedTarget(string Organization, byte[] HostKey, GrantPermission Permissions);
+
+/// <summary>A registration link an organization administrator hands to a computer.</summary>
+public sealed record JoinLink(string Id, string Organization, string Name, string CreatedBy, long Created,
+    long Expires, int MaxUses, int Uses, bool AllowControl, bool Revoked);
+
+/// <summary>The one time the token itself is revealed.</summary>
+public sealed record JoinLinkIssue(JoinLink Link, string Token);
+
+/// <summary>What a valid, still usable link authorizes.</summary>
+public sealed record JoinTarget(string Id, string Organization, string OrganizationName, string CreatedBy, string Name,
+    bool AllowControl, long Expires);
+
+public sealed record JoinClaim(AccountClaim Claim, bool AllowControl, string OrganizationName);
+
+/// <summary>Whether the computer behind a device may control other computers.</summary>
+public sealed record DevicePolicy(bool AllowControl, string Organization);
 
 public sealed class EnterpriseDirectory(Store store)
 {
@@ -111,6 +135,26 @@ public sealed class EnterpriseDirectory(Store store)
             """, org, actor);
         if (command.ExecuteScalar() is not true)
             throw Forbidden();
+    }
+
+    private static void RequireOrganization(DbTransaction tx, string org)
+    {
+        using var command = Command(tx, "SELECT EXISTS(SELECT 1 FROM enterprise_organizations WHERE id = @p0)", org);
+        if (command.ExecuteScalar() is not true)
+            throw Missing();
+    }
+
+    /// <summary>
+    /// An organization administrator acts on their own organization; the
+    /// deployment administrator holds the master key and names the organization
+    /// explicitly, so only the organization itself has to exist.
+    /// </summary>
+    private static void RequireIssuer(DbTransaction tx, string org, string actor, bool adminKey)
+    {
+        if (adminKey)
+            RequireOrganization(tx, org);
+        else
+            RequireAdmin(tx, org, actor);
     }
 
     public Organization? OrganizationFor(string actor) => store.EnterpriseTransaction(tx => Query(tx, """
@@ -306,11 +350,15 @@ public sealed class EnterpriseDirectory(Store store)
         {
             RequireAdmin(tx, org, actor);
             return Query(tx, """
-                SELECT d.device_id, d.name, d.user_id FROM account_devices d
+                SELECT d.device_id, d.name, d.user_id, COALESCE(c.allow_control, TRUE)
+                FROM account_devices d
                 JOIN enterprise_members m ON m.member = d.user_id
+                LEFT JOIN enterprise_device_control c ON c.device = d.device_id
                 WHERE m.org = @p0 ORDER BY d.device_id LIMIT @p1 OFFSET @p2
-                """, r => new OrganizationDevice(r.GetString(0), r.GetString(1), r.GetString(2), "control"),
-                org, limit, offset);
+                """, r => new OrganizationDevice(r.GetString(0), r.GetString(1), r.GetString(2), "control")
+                {
+                    AllowControl = r.GetBoolean(3),
+                }, org, limit, offset);
         });
 
     private const string DeviceAccessQuery = """
@@ -460,7 +508,14 @@ public sealed class EnterpriseDirectory(Store store)
         return true;
     });
 
-    public void RequireDeviceAdmin(string org, string actor, string device) => store.EnterpriseTransaction(tx =>
+    public void RequireDeviceAdmin(string org, string actor, string device) =>
+        store.EnterpriseTransaction(tx =>
+        {
+            RequireDeviceAdmin(tx, org, actor, device);
+            return true;
+        });
+
+    private static void RequireDeviceAdmin(DbTransaction tx, string org, string actor, string device)
     {
         RequireAdmin(tx, org, actor);
         using var command = Command(tx, """
@@ -469,8 +524,7 @@ public sealed class EnterpriseDirectory(Store store)
             """, org, device);
         if (command.ExecuteScalar() is not true)
             throw Missing();
-        return true;
-    });
+    }
 
     public bool RegisteredDevice(string device, byte[]? hostKey = null) => store.EnterpriseTransaction(tx =>
     {
@@ -481,6 +535,203 @@ public sealed class EnterpriseDirectory(Store store)
             """, device, hostKey ?? []);
         return command.ExecuteScalar() is true;
     });
+
+    // ------------------------------------------------------------ join links
+
+    public const long DefaultJoinLinkTtl = 7L * 24 * 3600;
+    public const long MaxJoinLinkTtl = 90L * 24 * 3600;
+    public const int MaxJoinLinkUses = 10_000;
+
+    /// <summary>
+    /// Issues a registration link. The token is only returned here; the database
+    /// keeps its SHA-256 so a leaked backup cannot be replayed as a link.
+    /// </summary>
+    public JoinLinkIssue CreateJoinLink(string org, string actor, string name, int maxUses, long ttlSeconds,
+        bool allowControl, bool adminKey = false) => store.EnterpriseTransaction(tx =>
+    {
+        RequireIssuer(tx, org, actor, adminKey);
+        name = name.Trim();
+        if (name.Length > AccountService.MaxNameLength)
+            throw new AccountException(400, "bad_name", "Invalid name");
+        maxUses = Math.Clamp(maxUses, 1, MaxJoinLinkUses);
+        long now = (long)Protocol.NowSeconds();
+        long ttl = Math.Clamp(ttlSeconds <= 0 ? DefaultJoinLinkTtl : ttlSeconds, 60, MaxJoinLinkTtl);
+        string id = Guid.NewGuid().ToString("N");
+        string token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).TrimEnd('=')
+            .Replace('+', '-').Replace('/', '_');
+        Execute(tx, """
+            INSERT INTO enterprise_join_links(id, org, token_hash, name, created_by, created, expires, max_uses,
+                uses, allow_control, revoked)
+            VALUES (@p0,@p1,@p2,@p3,@p4,@p5,@p6,@p7,0,@p8,FALSE)
+            """, id, org, AccountService.Sha256Hex(token), name, actor, now, now + ttl, maxUses, allowControl);
+        Record(tx, org, actor, "join_link_create", id);
+        return new JoinLinkIssue(
+            new JoinLink(id, org, name, actor, now, now + ttl, maxUses, 0, allowControl, false), token);
+    });
+
+    public List<JoinLink> JoinLinks(string org, string actor, int limit, int offset) =>
+        store.EnterpriseTransaction(tx =>
+        {
+            RequireAdmin(tx, org, actor);
+            return Query(tx, """
+                SELECT id, org, name, created_by, created, expires, max_uses, uses, allow_control, revoked
+                FROM enterprise_join_links WHERE org = @p0 ORDER BY created DESC, id LIMIT @p1 OFFSET @p2
+                """, r => new JoinLink(r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetInt64(4),
+                    r.GetInt64(5), r.GetInt32(6), r.GetInt32(7), r.GetBoolean(8), r.GetBoolean(9)), org, limit, offset);
+        });
+
+    public void RevokeJoinLink(string org, string actor, string id, bool adminKey = false) =>
+        store.EnterpriseTransaction(tx =>
+        {
+            RequireIssuer(tx, org, actor, adminKey);
+            if (Execute(tx,
+                    "UPDATE enterprise_join_links SET revoked = TRUE WHERE org = @p0 AND id = @p1 AND NOT revoked",
+                    org, id) != 1)
+                throw Missing();
+            Record(tx, org, actor, "join_link_revoke", id);
+            return true;
+        });
+
+    /// <summary>Every link of one organization for the deployment console.</summary>
+    public List<JoinLink> JoinLinksFor(string org, int limit) => store.EnterpriseTransaction(tx =>
+        Query(tx, """
+            SELECT id, org, name, created_by, created, expires, max_uses, uses, allow_control, revoked
+            FROM enterprise_join_links WHERE org = @p0 ORDER BY created DESC, id LIMIT @p1
+            """, r => new JoinLink(r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetInt64(4),
+            r.GetInt64(5), r.GetInt32(6), r.GetInt32(7), r.GetBoolean(8), r.GetBoolean(9)), org, limit));
+
+    /// <summary>
+    /// Looks a token up without consuming it, so a computer can show what it is
+    /// about to join before it commits. A link whose owner left the organization
+    /// or was disabled no longer resolves.
+    /// </summary>
+    public JoinTarget ResolveJoinLink(string token)
+    {
+        if (!ValidJoinToken(token))
+            throw InvalidLink();
+        return store.EnterpriseTransaction(tx => Query(tx, """
+            SELECT l.id, l.org, o.name, l.created_by, l.name, l.allow_control, l.expires
+            FROM enterprise_join_links l
+            JOIN enterprise_organizations o ON o.id = l.org
+            JOIN enterprise_members m ON m.org = l.org AND m.member = l.created_by
+            JOIN account_users u ON u.id = m.member AND u.status = 'active'
+            WHERE l.token_hash = @p0 AND NOT l.revoked AND l.uses < l.max_uses AND l.expires > @p1
+            """, r => new JoinTarget(r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetString(4),
+                r.GetBoolean(5), r.GetInt64(6)), AccountService.Sha256Hex(token), (long)Protocol.NowSeconds())
+            .SingleOrDefault() ?? throw InvalidLink());
+    }
+
+    /// <summary>
+    /// Enrolls the calling computer through a link. The link's owner becomes the
+    /// device owner, and the device takes the link's control policy. Plan device
+    /// quotas belong to a personal account and do not apply to organization
+    /// fleets enrolled this way.
+    /// </summary>
+    public JoinClaim ClaimJoinLink(AccountService account, string token, byte[] hostKey, string name)
+    {
+        JoinTarget target = ResolveJoinLink(token);
+        ReserveJoinUse(target.Id);
+        AccountClaim claim;
+        try
+        {
+            string deviceName = name.Trim();
+            string code = account.CreateEnrollment(target.CreatedBy,
+                deviceName.Length > 0 ? deviceName : target.Name);
+            claim = account.Claim(code, hostKey, "", this, enforcePlanLimit: false);
+        }
+        catch
+        {
+            ReleaseJoinUse(target.Id);
+            throw;
+        }
+        store.EnterpriseTransaction(tx =>
+        {
+            Execute(tx, """
+                INSERT INTO enterprise_device_control(device, org, allow_control, updated)
+                VALUES (@p0,@p1,@p2,@p3)
+                ON CONFLICT (device) DO UPDATE SET allow_control = EXCLUDED.allow_control, updated = EXCLUDED.updated
+                """, claim.DeviceId, target.Organization, target.AllowControl, (long)Protocol.NowSeconds());
+            Record(tx, target.Organization, target.CreatedBy, "join_link_claim", $"{target.Id}/{claim.DeviceId}");
+            return true;
+        });
+        return new JoinClaim(claim, target.AllowControl, target.OrganizationName);
+    }
+
+    public void SetDeviceControl(string org, string actor, string device, bool allow, bool adminKey = false) =>
+        store.EnterpriseTransaction(tx =>
+        {
+            if (adminKey)
+            {
+                RequireOrganization(tx, org);
+                using var command = Command(tx, """
+                    SELECT EXISTS(SELECT 1 FROM account_devices d JOIN enterprise_members m ON m.member = d.user_id
+                      WHERE m.org = @p0 AND d.device_id = @p1)
+                    """, org, device);
+                if (command.ExecuteScalar() is not true)
+                    throw Missing();
+            }
+            else
+            {
+                RequireDeviceAdmin(tx, org, actor, device);
+            }
+            Execute(tx, """
+                INSERT INTO enterprise_device_control(device, org, allow_control, updated)
+                VALUES (@p0,@p1,@p2,@p3)
+                ON CONFLICT (device) DO UPDATE SET allow_control = EXCLUDED.allow_control, updated = EXCLUDED.updated
+                """, device, org, allow, (long)Protocol.NowSeconds());
+            Record(tx, org, actor, allow ? "device_control_allow" : "device_control_deny", device);
+            return true;
+        });
+
+    /// <summary>
+    /// The control policy of one device. Devices without a policy row were
+    /// enrolled before join links existed and keep being allowed to control.
+    /// </summary>
+    public DevicePolicy PolicyFor(string device) => store.EnterpriseTransaction(tx =>
+    {
+        using var command = Command(tx, """
+            SELECT COALESCE(c.allow_control, TRUE),
+                   COALESCE((SELECT o.name FROM enterprise_organizations o
+                             JOIN enterprise_members m ON m.org = o.id
+                             JOIN account_devices d ON d.user_id = m.member
+                             WHERE d.device_id = @p0 LIMIT 1), '')
+            FROM (SELECT 1) AS one
+            LEFT JOIN enterprise_device_control c ON c.device = @p0
+            """, device);
+        using var reader = command.ExecuteReader();
+        return reader.Read() ? new DevicePolicy(reader.GetBoolean(0), reader.GetString(1)) : new DevicePolicy(true, "");
+    });
+
+    private void ReserveJoinUse(string id) => store.EnterpriseTransaction(tx =>
+    {
+        if (Execute(tx, """
+                UPDATE enterprise_join_links SET uses = uses + 1
+                WHERE id = @p0 AND NOT revoked AND uses < max_uses AND expires > @p1
+                """, id, (long)Protocol.NowSeconds()) != 1)
+            throw InvalidLink();
+        return true;
+    });
+
+    private void ReleaseJoinUse(string id)
+    {
+        try
+        {
+            store.EnterpriseTransaction(tx =>
+                Execute(tx, "UPDATE enterprise_join_links SET uses = uses - 1 WHERE id = @p0 AND uses > 0", id));
+        }
+        catch (Exception error)
+        {
+            // The caller is already reporting the claim failure; losing one use
+            // of the link is better than replacing that error with this one.
+            Log.Warn("join link use could not be released", ("link", id), ("error", error.Message));
+        }
+    }
+
+    private static bool ValidJoinToken(string token) => token.Length == 43 &&
+        token.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
+
+    private static AccountException InvalidLink() =>
+        new(404, "bad_join_link", "注册链接无效、已过期或已被撤销");
 
     public void RecordActor(string actor, string action, string target, bool admin = false) =>
         store.EnterpriseTransaction(tx =>

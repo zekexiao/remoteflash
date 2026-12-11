@@ -59,6 +59,12 @@ public sealed class ControlSettings : IJsonOnDeserialized
     public Dictionary<string, string> ServerKeyBlobs { get; set; } = [];
     public string AccountDeploymentId { get; set; } = "";
     public string HostEnrollmentDeploymentId { get; set; } = "";
+    // Registration link state. The server decides whether this computer may
+    // control others; the value is refreshed with the device's own credentials,
+    // so it stays authoritative while nobody is signed in. Devices enrolled
+    // before join links existed default to allowed.
+    public bool ServerAllowControl { get; set; } = true;
+    public string JoinOrganization { get; set; } = "";
     public bool ForceRelay { get; set; }
     public int TempPasswordMode { get; set; }
 

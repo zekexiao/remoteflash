@@ -38,6 +38,14 @@ curl --fail --retry 10 --retry-connrefused http://127.0.0.1:8080/healthz
 - 导入账号并不会自动加入组织。部署管理员可用 `X-Admin-Key` 向 `POST /admin/v1/orgs/{orgId}/members/import` 提交现有账号的 `member` ID 与经过核验的 OIDC `subject`；旧密码会话在首次启用 OIDC 时失效。
 - 在专用测试数据库上设置 `REMOTEFLASH_TEST_POSTGRES`，运行 CTest 的 `enterprise_admission_e2e` 与 `relay_master_unit`。另用不同数据库或 schema 设置 `REMOTEFLASH_TEST_POSTGRES_OIDC`，运行 `enterprise_oidc_e2e`（需要 OpenSSL 及本地端口 47826）和 Linux 的 `enterprise_session_grant_e2e`（另需 Xvfb 和 xauth）。
 
+## Enterprise 注册链接与设备控制策略
+
+- 注册链接由组织管理员签发，形如 `https://<public-origin>/join#<token>`。token 在 URL fragment 里，反向代理和服务器日志都看不到；数据库只存它的 SHA-256，链接本身只在签发时返回一次。链接可限制使用次数和有效期，随时可撤销；创建者离开组织或被停用后链接不再解析。
+- `--public-origin` 是控制端调用的客户 API HTTPS origin（不带路径，回环允许 http），`--public-relay` 是主机和控制端登记、查找用的中继端点（默认取 origin 主机加 `--port`）。两者都是可选启动参数：升级的部署照常启动，只在签发注册链接时返回 `409 public_origin_missing`。`/v1/meta` 同时下发 `relay` 和 `account_origin`。
+- 公开端点（客户 API 监听器）：`GET /join` 是不含 token 的说明页；`POST /v1/join` 读链接授权的内容而不消耗次数；`POST /v1/join/claim` 用 `token` 加主机公钥登记本机，返回设备 ID、设备证书、刷新凭据和控制策略；`POST /v1/device/policy` 用设备自身凭据（`device_id`、`refresh_token`、主机公钥）读策略，凭据无效返回 `401 bad_device_credential`。claim 复用 enrollment code 与 `AccountService.Claim`，但跳过个人套餐的设备数上限，因为企业机群归组织所有。
+- 管理端点：组织管理员用私网 `POST|GET /admin/v1/orgs/{orgId}/join-links`、`POST /admin/v1/orgs/{orgId}/join-links/{linkId}/revoke`、`PUT /admin/v1/orgs/{orgId}/devices/{deviceId}/control`；未配置 OIDC 的部署由部署管理员用 `X-Admin-Key` 调 `GET /api/orgs`、`GET|POST /api/join-links`、`POST /api/join-links/revoke`、`POST /api/devices/control`。控制台的「注册链接」页签和 Enterprise 控制台的 Registration links 面板走同一组接口。
+- 设备控制策略按设备存储在 `enterprise_device_control`，决定这台电脑能不能远程别的电脑；远程他人仍然必须登录。没有策略行的旧设备默认允许，升级不会静默锁死现有部署。控制端在会话期间每分钟用设备凭据重读策略，撤销后会结束正在进行的出站会话。
+
 ## 多转发服务调度
 
 - 单个 master 管理多台 forwarder，不做多 master 高可用。forwarder 每 5 秒向 master 发送 Hello，并在原 51 字节报文后追加带 HMAC 的扩展字段（版本、活跃配对数、区域）；旧 master 只读前 51 字节，旧 forwarder 不带扩展时按最近 90 秒分配数估算负载。

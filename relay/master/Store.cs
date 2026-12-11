@@ -18,7 +18,7 @@ namespace Remoteflash.Master;
 public sealed class Store : IDisposable
 {
     public const int SchemaVersion = 2;
-    private const int PostgresSchemaVersion = 7;
+    private const int PostgresSchemaVersion = 8;
     private const string PostgresLockSql = "SELECT pg_try_advisory_lock(1380338764, hashtext(current_schema()))";
 
     private readonly DbConnection _connection;
@@ -206,6 +206,34 @@ public sealed class Store : IDisposable
                     """;
                 command.ExecuteNonQuery();
                 version = 7;
+            }
+            if (version == 7)
+            {
+                command.CommandText = """
+                    CREATE TABLE enterprise_join_links (
+                        id TEXT PRIMARY KEY,
+                        org TEXT NOT NULL REFERENCES enterprise_organizations(id),
+                        token_hash TEXT NOT NULL UNIQUE,
+                        name TEXT NOT NULL DEFAULT '',
+                        created_by TEXT NOT NULL,
+                        created BIGINT NOT NULL,
+                        expires BIGINT NOT NULL,
+                        max_uses INTEGER NOT NULL,
+                        uses INTEGER NOT NULL DEFAULT 0,
+                        allow_control BOOLEAN NOT NULL DEFAULT FALSE,
+                        revoked BOOLEAN NOT NULL DEFAULT FALSE
+                    );
+                    CREATE INDEX enterprise_join_links_org ON enterprise_join_links(org, created DESC);
+                    CREATE TABLE enterprise_device_control (
+                        device TEXT PRIMARY KEY,
+                        org TEXT NOT NULL REFERENCES enterprise_organizations(id),
+                        allow_control BOOLEAN NOT NULL DEFAULT FALSE,
+                        updated BIGINT NOT NULL
+                    );
+                    UPDATE remoteflash_schema SET version = 8 WHERE singleton;
+                    """;
+                command.ExecuteNonQuery();
+                version = 8;
             }
             if (version != PostgresSchemaVersion)
             {

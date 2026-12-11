@@ -28,6 +28,8 @@
 | **会话票据** SessionTicket | 控制端为某次连接申请的一次性授权，签名可离线验证 | 只读缓存，可重新申请 | `MakeTicket`、`AccountApi.TicketAsync` |
 | **设备 ID** DeviceId | master 分配的 9 位数字，中继模式的会合句柄 | 账号库（登记时）或本机生成（非账号模式） | `NewDeviceIdLocked`、`loadOrCreateDeviceId` |
 | **中继绑定** RelayBinding | `deviceId -> hostKey`，运行时 `Register` 维护，供 `LookupId` 发现 | master `_bindings` / SQLite binding 表 | `UpdateBinding`、`ForgetId` |
+| **注册链接** JoinLink | 企业部署里组织管理员签发的 `https://<origin>/join#<token>`。它只承载一次性 token；中继端点、账号 origin、部署 ID、issuer key 和设备控制策略都由服务器下发 | master `enterprise_join_links`（只存 token 的 SHA-256） | `EnterpriseDirectory.CreateJoinLink`、控制端 `JoinLink` |
+| **设备控制策略** DevicePolicy | 服务器按设备决定这台电脑能不能远程别的电脑；登录是必要条件但不是充分条件 | master `enterprise_device_control` | `EnterpriseDirectory.PolicyFor`、`SettingsViewModel.RefreshDevicePolicyAsync` |
 | **直连** Direct | 控制端直接向 `host:port` 建 UDP，不需要 master | `known_hosts` 指纹 pin | `stream_client.cpp`、`net_session.cpp` |
 
 **不要再这样叫：**
@@ -37,6 +39,7 @@
 - 「离线模式」→ **局域网连接**。它与是否加入服务器无关。
 - 「服务器注册」→ 说清楚是 **中继部署**、**中继绑定** 还是 **账号**。
 - 只有 `/v1/signup`（创建用户）继续叫「注册」。
+- 「注册链接」登记的是一台电脑（enrollment + claim），不创建用户，也不等于「注册账号」。
 
 ## 3. 三个维度
 
@@ -123,6 +126,21 @@ master 启动时的配置决定唯一授权模式，优先级是固定的：
 - 确认后写入 `known_hosts`，之后未签名或指纹变化的 `KeyReply` 一律拒绝。
 - 直连是降级路径，不是「离线模式」的开关状态：即使配置了中继，用户仍可以直连。
 
+### 4.6 企业接入（注册链接）
+
+1. 组织管理员在企业控制台签发注册链接，可限制使用次数和有效期，并决定登记后的电脑是否允许远程他人。
+2. 用户在控制端「设置 → 加入服务器 → 企业服务」粘贴整条链接。控制端先 `POST /v1/join` 读链接授权的内容（不消耗次数），再 `POST /v1/join/claim` 提交 token 和主机公钥。
+3. 服务器返回设备 ID、设备证书、刷新凭据和控制策略。控制端把证书写入主机状态目录，应用服务器下发的中继端点与账号 origin，然后重启共享。
+4. 之后控制端用设备自身凭据调 `POST /v1/device/policy` 重读策略：启动时一次，会话期间每分钟一次；策略撤销时结束正在进行的出站会话。
+
+不能共享本机的客户端（macOS、Android）没有主机身份可登记，同一条链接只用来配置服务器，不消耗链接次数；这类客户端没有设备策略行，远程他人只受「必须登录」约束。
+
+**不变量**
+
+- 企业模式的服务器配置只能来自注册链接或已保存的设置：不接受 `remoteflash://enterprise?` 连接串，也不允许把非企业档案切换成企业。
+- 「能不能远程别的电脑」以服务器策略为准；登录是必要条件，但不是充分条件。
+- 链接 token 不进日志：它放在 URL fragment，客户端用 POST body 提交，数据库只存哈希。
+
 ## 5. 目标契约
 
 ### 5.1 不变量
@@ -134,6 +152,7 @@ master 启动时的配置决定唯一授权模式，优先级是固定的：
 5. 设备 ID 只在 Relay 下出现；Direct 不依赖 master。
 6. 敏感凭据（账号 token、票据、刷新凭据、访问密钥）只进平台密钥库或环境变量，不进命令行、不进明文日志。
 7. 协议变更同时覆盖 Windows 主机、共享会话层、Android FFI、master 和 forwarder，并以固定字节测试为准。
+8. 企业模式的服务器配置只能来自注册链接；「能否远程他人」以服务器下发的设备控制策略为准。
 
 ### 5.2 能力发现
 
@@ -180,6 +199,7 @@ master 提供一个无鉴权的 `GET /v1/meta`（或扩展现有 `/healthz`）�
 | 单一真相源 | 已实现 | 主机 `account.cert` / `account.id` / `account.refresh`；控制端启动时读取，不再写 `control.json` |
 | 显式连接目标 | 已实现 | `ConnectionTarget`；添加设备和快速连接都先选「局域网连接」或通过已加入的服务连接 |
 | 统一注册表 | 已实现 | 账号设备删除、管理台删除和 `--forget-id` 都会同步中继绑定 |
+| 注册链接接入 | 已实现 | master `POST /v1/join`、`/v1/join/claim`、`/v1/device/policy` 与控制台签发；控制端 `SettingsViewModel.JoinServerAsync`、`RefreshDevicePolicyAsync` |
 
 仍保留的边界：
 

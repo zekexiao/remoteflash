@@ -85,7 +85,18 @@ public sealed record AccountCertRefresh(string DeviceId, byte[] Cert, string Pla
 // presence of an address whether account login or an access key applies.
 public sealed record MasterCapabilities(bool Account, bool AccessKey, int TicketTtl, int EnrollmentTtl,
                                         string? Mode = null, string? DeploymentId = null, bool AccountRequired = false,
-                                        string? IssuerKey = null, bool Oidc = false);
+                                        string? IssuerKey = null, bool Oidc = false, string? Relay = null,
+                                        string? AccountOrigin = null);
+
+/// <summary>Everything a registration link hands out, read from the server.</summary>
+public sealed record JoinInfo(string Mode, string DeploymentId, string IssuerKey, string Relay, string AccountOrigin,
+                              string Organization, string Name, bool AllowControl, long ExpiresIn);
+
+public sealed record JoinClaim(string DeviceId, byte[] Cert, string RefreshToken, string Plan, long CertExpiresAt,
+                              bool AllowControl, string Organization);
+
+/// <summary>Whether this computer may control other computers, as the server decides.</summary>
+public sealed record DevicePolicy(bool AllowControl, string Organization);
 
 // Minimal client for the master's account control plane. The same endpoints
 // are documented in relay/master/README.md; requests are intentionally plain
@@ -430,6 +441,72 @@ internal sealed partial class AccountApi(Func<HttpProxyOptions> getProxy)
         return new AccountClaim(response.DeviceId!, cert, refreshToken, response.Plan ?? "", CertExpiresAt(cert));
     }
 
+    /// <summary>
+    /// Reads what a registration link authorizes without consuming it, so the
+    /// computer can show the organization before it commits.
+    /// </summary>
+    internal async Task<JoinInfo> JoinInfoAsync(
+        string server,
+        string token,
+        CancellationToken cancellationToken = default)
+    {
+        var response = await RequestAsync(AccountJson.Default.JoinInfoResponse, server, HttpMethod.Post, "/v1/join",
+            JsonSerializer.Serialize(new JoinRequest(token), AccountJson.Default.JoinRequest),
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+        if (response.Mode != "enterprise" || response.DeploymentId is not { Length: > 0 } deployment ||
+            response.IssuerKey is not { Length: 64 } issuer || response.Relay is not { Length: > 0 } relay ||
+            response.AccountOrigin is not { Length: > 0 } origin)
+        {
+            throw new AccountException(Strings.ServerProfileMismatch);
+        }
+        return new JoinInfo("enterprise", deployment, issuer, relay, origin, response.Organization ?? "",
+            response.Name ?? "", response.AllowControl, response.ExpiresIn);
+    }
+
+    /// <summary>
+    /// Enrolls this computer through a registration link. The server returns the
+    /// device certificate together with the control policy it grants.
+    /// </summary>
+    internal async Task<JoinClaim> JoinClaimAsync(
+        string server,
+        string token,
+        byte[] hostKey,
+        string name,
+        CancellationToken cancellationToken = default)
+    {
+        var response = await RequestAsync(AccountJson.Default.JoinClaimResponse, server, HttpMethod.Post,
+            "/v1/join/claim",
+            JsonSerializer.Serialize(new JoinClaimRequest(token, Convert.ToBase64String(hostKey), name.Trim()),
+                AccountJson.Default.JoinClaimRequest),
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+        if (!ValidDeviceId(response.DeviceId))
+            throw new AccountException(Strings.InvalidAccountDeviceId);
+        var cert = DecodeCert(response.Cert);
+        if (response.RefreshToken is not { Length: > 0 } refreshToken)
+            throw new AccountException(Strings.MissingRefreshCredential);
+        return new JoinClaim(response.DeviceId!, cert, refreshToken, response.Plan ?? "", CertExpiresAt(cert),
+            response.AllowControl, response.Organization ?? "");
+    }
+
+    /// <summary>
+    /// Reads this computer's control policy with its own device credentials, so
+    /// the policy stays authoritative while nobody is signed in.
+    /// </summary>
+    internal async Task<DevicePolicy> DevicePolicyAsync(
+        string server,
+        string deviceId,
+        string refreshToken,
+        byte[] hostKey,
+        CancellationToken cancellationToken = default)
+    {
+        var response = await RequestAsync(AccountJson.Default.DevicePolicyResponse, server, HttpMethod.Post,
+            "/v1/device/policy",
+            JsonSerializer.Serialize(new DevicePolicyRequest(deviceId, refreshToken, Convert.ToBase64String(hostKey)),
+                AccountJson.Default.DevicePolicyRequest),
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+        return new DevicePolicy(response.AllowControl, response.Organization ?? "");
+    }
+
     internal async Task<AccountCertRefresh> RefreshCertAsync(
         string server,
         string deviceId,
@@ -509,6 +586,9 @@ internal sealed partial class AccountApi(Func<HttpProxyOptions> getProxy)
     private sealed record ClaimRequest(string Code, string HostKey, string DeviceId);
     private sealed record RefreshRequest(string DeviceId, string RefreshToken, string HostKey);
     private sealed record ShareRequest(string Email, string Permission);
+    private sealed record JoinRequest(string Token);
+    private sealed record JoinClaimRequest(string Token, string HostKey, string Name);
+    private sealed record DevicePolicyRequest(string DeviceId, string RefreshToken, string HostKey);
 
     private sealed record ErrorResponse(string? Error, string? Message);
     private sealed record UserResponse(string? Email, string? Plan);
@@ -524,6 +604,11 @@ internal sealed partial class AccountApi(Func<HttpProxyOptions> getProxy)
     private sealed record GrantResponse(string? Grant);
     private sealed record EnrollmentResponse(string? Code, int ExpiresIn);
     private sealed record CertificateResponse(string? DeviceId, string? Cert, string? RefreshToken, string? Plan);
+    private sealed record JoinInfoResponse(string? Mode, string? DeploymentId, string? IssuerKey, string? Relay,
+        string? AccountOrigin, string? Organization, string? Name, bool AllowControl, long ExpiresIn);
+    private sealed record JoinClaimResponse(string? DeviceId, string? Cert, string? RefreshToken, string? Plan,
+        bool AllowControl, string? Organization);
+    private sealed record DevicePolicyResponse(bool AllowControl, string? Organization);
 
     private static T Skip<T>(ref Utf8JsonReader reader, T fallback)
     {
@@ -595,6 +680,12 @@ internal sealed partial class AccountApi(Func<HttpProxyOptions> getProxy)
     [JsonSerializable(typeof(ClaimRequest))]
     [JsonSerializable(typeof(RefreshRequest))]
     [JsonSerializable(typeof(ShareRequest))]
+    [JsonSerializable(typeof(JoinRequest))]
+    [JsonSerializable(typeof(JoinClaimRequest))]
+    [JsonSerializable(typeof(DevicePolicyRequest))]
+    [JsonSerializable(typeof(JoinInfoResponse))]
+    [JsonSerializable(typeof(JoinClaimResponse))]
+    [JsonSerializable(typeof(DevicePolicyResponse))]
     [JsonSerializable(typeof(ErrorResponse))]
     [JsonSerializable(typeof(MasterCapabilities))]
     [JsonSerializable(typeof(LoginResponse))]

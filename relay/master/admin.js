@@ -25,7 +25,7 @@ const lists = {
   audit: { query: '', kind: '', page: 0, size: 20 },
 };
 const fresh = () => ({ key: '', tab: 'overview', status: null, accounts: null, stats: null, audit: null, sessions: null,
-  modalUser: null, onlineIds: new Set(), busy: new Set(), timer: null, tick: 0 });
+  orgs: null, joinLinks: null, modalUser: null, onlineIds: new Set(), busy: new Set(), timer: null, tick: 0 });
 let state = fresh();
 
 // --------------------------------------------------------------- utilities
@@ -45,6 +45,7 @@ const groupBy = items => {
   return map;
 };
 const accountsOn = () => !!(state.status && state.status.accountConfigured);
+const enterpriseOn = () => !!(state.status && state.status.enterpriseSessions);
 const isOnline = device => state.onlineIds.has(device.device_id);
 
 function ago(s) {
@@ -196,6 +197,11 @@ function setTab(name, force) {
     }
   }
   if (name === 'relay') loadSessions();
+  if (name === 'join') {
+    $('joinRows').innerHTML = emptyRow(7, '加载中…');
+    loadOrgs();
+    loadJoinLinks();
+  }
   if (name === 'audit' && !state.audit) {
     $('auditRows').innerHTML = emptyRow(5, '加载中…');
     loadAudit();
@@ -227,6 +233,21 @@ const loadSessions = () => sessionsOn() &&
   load('/api/sessions', data => { state.sessions = data.sessions || []; renderSessions(); }, { rows: 'sessionRows' });
 const loadAudit = () =>
   load('/api/audit?limit=500', data => { state.audit = data.events || []; renderAudit(); }, { rows: 'auditRows' });
+
+async function loadOrgs() {
+  if (!enterpriseOn() || state.orgs) return;
+  const ok = await load('/api/orgs', orgs => {
+    state.orgs = orgs;
+    $('joinOrg').replaceChildren(...orgs.map(org => new Option(org.name, org.id)));
+  }, { prefix: '读取组织失败：' });
+  if (ok) await loadJoinLinks();
+}
+
+const loadJoinLinks = () => enterpriseOn() &&
+  load('/api/join-links?limit=100&org=' + enc($('joinOrg').value || ''), links => {
+    state.joinLinks = links;
+    renderJoinLinks();
+  }, { rows: 'joinRows', prefix: '读取注册链接失败：' });
 
 async function refreshAll() {
   if (!await loadStatus()) return;
@@ -339,6 +360,8 @@ function renderStatus() {
   counts.relaySummary = `${counts.hostsUdp + counts.hostsTcp} 台主机 · ${counts.forwarders} 个转发服务`;
   $('createUserBtn').hidden = !data.createUsers;
   $$('[data-sessions]').forEach(el => { el.hidden = !sessionsOn(); });
+  $$('[data-enterprise]').forEach(el => { el.hidden = !enterpriseOn(); });
+  $('joinOriginHint').hidden = !enterpriseOn() || !!data.publicOrigin;
   renderHealth(data.health);
   fill(counts);
   $$('[data-account]').forEach(el => { el.hidden = (el.dataset.account === 'off') === accountsOn(); });
@@ -389,6 +412,22 @@ function renderAccounts() {
   }), 5, (state.accounts || EMPTY).users.length ? '没有匹配的账号' : '暂无账号');
   fill({ accountSummary: all.length ? `显示 ${page.start + 1}–${page.end} / ${all.length} 个账号` : '共 0 个账号' });
   renderStats();
+}
+
+function renderJoinLinks() {
+  const links = state.joinLinks || [];
+  const names = new Map((state.orgs || []).map(org => [org.id, org.name]));
+  const expired = link => link.expires * 1000 <= Date.now();
+  tbody('joinRows', links.map(link => `<tr><td>${esc(link.name || '—')}</td>
+    <td>${esc(names.get(link.organization) || link.organization)}</td>
+    <td>${link.uses} / ${link.maxUses}</td>
+    <td>${link.allowControl ? pill('可远程他人', 'account') : pill('仅被控', '')}</td>
+    <td class="muted">${fmtTime(link.expires)}</td>
+    <td>${link.revoked ? pill('已撤销', 'bad') : expired(link) ? pill('已过期', 'warn') : pill('有效', 'ok')}</td>
+    <td class="actions">${link.revoked ? '' : button('撤销',
+      { action: 'join-revoke', org: link.organization, id: link.id, busy: 'join-' + link.id }, 'danger')}</td></tr>`),
+  7, '还没有签发过注册链接');
+  fill({ joinLinks: links.filter(link => !link.revoked && !expired(link)).length });
 }
 
 const auditKinds = {
@@ -538,6 +577,27 @@ const actions = {
     path: '/v1/admin/devices/' + enc(d.id), method: 'DELETE', ok: '设备已删除' }),
   'share-delete': d => act({ ask: '撤销该共享授权？', path: `/v1/admin/shares/${enc(d.device)}/${enc(d.id)}`,
     method: 'DELETE', ok: '共享已撤销' }),
+  'join-create': async () => {
+    const org = $('joinOrg').value;
+    if (!org) return toast('请先选择组织', true);
+    setBusy('join-create', true);
+    try {
+      const created = await api('/api/join-links', { method: 'POST', body: JSON.stringify({
+        org, name: $('joinName').value, max_uses: Number($('joinUses').value) || 1,
+        expires_in: (Number($('joinDays').value) || 7) * 86400, allow_control: $('joinAllowControl').checked,
+      }) });
+      $('joinResult').textContent = created.url;
+      $('joinResult').hidden = false;
+      toast('注册链接已生成');
+      await loadJoinLinks();
+    } catch (error) {
+      if (!error.silent) toast(error.message, true);
+    } finally {
+      setBusy('join-create', false);
+    }
+  },
+  'join-revoke': d => act({ ask: '撤销该注册链接？已经用它登记的电脑不受影响。', path: '/api/join-links/revoke',
+    body: { org: d.org, id: d.id }, ok: '链接已撤销', busy: d.busy, after: loadJoinLinks }),
 };
 
 // ------------------------------------------------------------------- boot
@@ -557,6 +617,7 @@ $('adminKey').addEventListener('keydown', updateCapsHint);
 $('adminKey').addEventListener('keyup', updateCapsHint);
 $('adminKey').addEventListener('blur', () => { $('capsHint').hidden = true; });
 $('logoutBtn').addEventListener('click', logout);
+$('joinOrg').addEventListener('change', () => { if (state.tab === 'join') loadJoinLinks(); });
 $('refreshBtn').addEventListener('click', async ({ currentTarget: btn }) => {
   btn.disabled = true;
   $('refreshLabel').textContent = '刷新中…';

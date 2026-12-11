@@ -286,6 +286,65 @@ public sealed class StoreTests : IDisposable
         });
     }
 
+    [PostgresFact]
+    public void JoinLinksEnrollDevicesAndCarryTheControlPolicy()
+    {
+        WithPostgresSchema(options =>
+        {
+            string root = TempDirectory();
+            using Store store = Store.OpenPostgres(options.ConnectionString, "join-links-test");
+            var directory = new EnterpriseDirectory(store);
+            var account = new AccountService(root, 3600, store) { Iterations = 1000 };
+            var admin = AdminServer.ProvisionEnterpriseUser(account, "join-links-test",
+                "admin@example.com", "password123", "member", "", "");
+            var member = AdminServer.ProvisionEnterpriseUser(account, "join-links-test",
+                "member@example.com", "password123", "member", admin.Org, "");
+
+            // Only an organization administrator may hand out a link.
+            Assert.Throws<AccountException>(() =>
+                directory.CreateJoinLink(admin.Org, member.User.Id, "lab", 1, 3600, false));
+
+            JoinLinkIssue issue = directory.CreateJoinLink(admin.Org, admin.User.Id, "lab", 2, 3600, false);
+            Assert.Equal(43, issue.Token.Length);
+            Assert.DoesNotContain(issue.Token, directory.JoinLinks(admin.Org, admin.User.Id, 10, 0)
+                .Select(link => link.Id));
+
+            JoinTarget target = directory.ResolveJoinLink(issue.Token);
+            Assert.Equal(admin.Org, target.Organization);
+            Assert.False(target.AllowControl);
+
+            JoinClaim first = directory.ClaimJoinLink(account, issue.Token, Binding("123456789"), "pc-1");
+            Assert.False(first.AllowControl);
+            Assert.True(Protocol.ValidId(first.Claim.DeviceId));
+            Assert.True(account.DeviceCredentialValid(first.Claim.DeviceId, first.Claim.RefreshToken,
+                Binding("123456789")));
+            Assert.False(account.DeviceCredentialValid(first.Claim.DeviceId, first.Claim.RefreshToken,
+                Binding("223456789")));
+            Assert.False(directory.PolicyFor(first.Claim.DeviceId).AllowControl);
+
+            // The plan quota of a personal account does not cap the fleet, but
+            // the link's own use count does.
+            JoinClaim second = directory.ClaimJoinLink(account, issue.Token, Binding("223456789"), "pc-2");
+            Assert.NotEqual(first.Claim.DeviceId, second.Claim.DeviceId);
+            var exhausted = Assert.Throws<AccountException>(() =>
+                directory.ClaimJoinLink(account, issue.Token, Binding("323456789"), "pc-3"));
+            Assert.Equal(404, exhausted.Status);
+
+            // An administrator can let one of them control other computers.
+            directory.SetDeviceControl(admin.Org, admin.User.Id, first.Claim.DeviceId, true);
+            Assert.True(directory.PolicyFor(first.Claim.DeviceId).AllowControl);
+            Assert.False(directory.PolicyFor(second.Claim.DeviceId).AllowControl);
+            Assert.Contains(directory.Devices(admin.Org, admin.User.Id, 10, 0),
+                device => device.Id == first.Claim.DeviceId && device.AllowControl);
+            Assert.Throws<AccountException>(() =>
+                directory.SetDeviceControl(admin.Org, member.User.Id, first.Claim.DeviceId, false));
+
+            directory.RevokeJoinLink(admin.Org, admin.User.Id, issue.Link.Id);
+            Assert.Throws<AccountException>(() => directory.ResolveJoinLink(issue.Token));
+            Assert.Equal(2, Assert.Single(directory.JoinLinks(admin.Org, admin.User.Id, 10, 0)).Uses);
+        });
+    }
+
     private static void WithPostgresSchema(Action<NpgsqlConnectionStringBuilder> body)
     {
         string connectionString = Environment.GetEnvironmentVariable("REMOTEFLASH_TEST_POSTGRES")!;

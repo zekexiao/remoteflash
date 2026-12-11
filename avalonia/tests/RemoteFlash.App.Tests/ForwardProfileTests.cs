@@ -116,7 +116,12 @@ public sealed class ForwardProfileTests
         var share = new ShareLink(expected, "", 47800, "123456789", relay);
         var encoded = share.Format();
         Assert.Contains("mode=" + mode, encoded);
-        Assert.Equal(share, ShareLink.Parse(encoded, new(ServerMode.DirectIp, ""), _ => false));
+        // An enterprise link only resolves on a computer that already joined
+        // that deployment.
+        var current = expected == ServerMode.Enterprise
+            ? new ServerProfile(ServerMode.Enterprise, relay)
+            : new ServerProfile(ServerMode.DirectIp, "");
+        Assert.Equal(share, ShareLink.Parse(encoded, current, _ => false));
     }
 
     [Theory]
@@ -165,22 +170,20 @@ public sealed class ForwardProfileTests
             "https://accounts.example:8443");
         var encoded = share.Format();
         Assert.Contains("account_origin=https%3A%2F%2Faccounts.example%3A8443", encoded);
-        var parsed = ShareLink.Parse(encoded, new(ServerMode.DirectIp, ""), _ => false);
+        var parsed = ShareLink.Parse(encoded,
+            new(ServerMode.Enterprise, "relay.example:47810", "https://accounts.example:8443"), _ => false);
         Assert.Equal(share, parsed);
         Assert.Equal(share.AccountOrigin, new ServerProfile(parsed!.Mode, parsed.Relay, parsed.AccountOrigin).AccountServer);
     }
 
     [Fact]
-    public void NewEnterpriseAccountOriginRequiresApprovalButAnExistingOriginDoesNot()
+    public void EnterpriseShareLinksCannotMoveAComputerOntoAServerItHasNotJoined()
     {
-        const string link = "remoteflash://connect?mode=enterprise&relay=relay.example";
-        const string origin = "https://accounts.example:8443";
-        var direct = new ServerProfile(ServerMode.DirectIp, "");
-        var configured = new ServerProfile(ServerMode.Enterprise, "relay.example", origin);
-        var customLink = link + "&account_origin=" + Uri.EscapeDataString(origin);
-        Assert.True(ShareLink.Parse(customLink, direct, _ => false)!.RequiresAccountOriginApproval(direct));
-        Assert.False(ShareLink.Parse(customLink, configured, _ => false)!.RequiresAccountOriginApproval(configured));
-        Assert.False(ShareLink.Parse(link, direct, _ => false)!.RequiresAccountOriginApproval(direct));
+        const string link = "remoteflash://connect?mode=enterprise&relay=relay.example&device_id=123456789";
+        Assert.Null(ShareLink.Parse(link, new(ServerMode.DirectIp, ""), _ => false));
+        Assert.Null(ShareLink.Parse(link + "&account_origin=" + Uri.EscapeDataString("https://accounts.example:8443"),
+            new(ServerMode.Legacy, "relay.example"), _ => false));
+        Assert.NotNull(ShareLink.Parse(link, new(ServerMode.Enterprise, "relay.example"), _ => false));
     }
 
     [Theory]

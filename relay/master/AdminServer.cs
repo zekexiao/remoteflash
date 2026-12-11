@@ -135,6 +135,43 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
                 legacyAdmin: true);
             Map("/api/forget-id", post, ForgetIdAsync, legacyAdmin: true);
             Map("/api/forwarders/drain", post, ForwarderDrainAsync, legacyAdmin: true);
+            if (master.Organizations is EnterpriseDirectory joinDirectory)
+            {
+                Map("/api/orgs", get, c => Json(c, joinDirectory.Organizations()), legacyAdmin: true);
+                Map("/api/join-links", null, async c =>
+                {
+                    if (HttpMethods.IsGet(c.Request.Method))
+                    {
+                        int limit = int.TryParse(c.Request.Query["limit"], out int parsed) ? Math.Clamp(parsed, 1, 100) : 50;
+                        await Json(c, joinDirectory.JoinLinksFor(c.Request.Query["org"].ToString(), limit))
+                            .ConfigureAwait(false);
+                        return;
+                    }
+                    if (!HttpMethods.IsPost(c.Request.Method))
+                    {
+                        await NotFound(c).ConfigureAwait(false);
+                        return;
+                    }
+                    using JsonDocument body = await ReadBodyAsync(c).ConfigureAwait(false);
+                    await CreateJoinLinkAsync(c, joinDirectory, Field(body, "org"), "deployment-admin", adminKey: true)
+                        .ConfigureAwait(false);
+                }, legacyAdmin: true);
+                Map("/api/join-links/revoke", post, async c =>
+                {
+                    using var body = await ReadBodyAsync(c, limit: 4096).ConfigureAwait(false);
+                    string org = Field(body, "org"), id = Field(body, "id");
+                    joinDirectory.RevokeJoinLink(org, "deployment-admin", id, adminKey: true);
+                    await AdminOk(c, "join-link-revoke " + id).ConfigureAwait(false);
+                }, legacyAdmin: true);
+                Map("/api/devices/control", post, async c =>
+                {
+                    using var body = await ReadBodyAsync(c, limit: 4096).ConfigureAwait(false);
+                    string device = Field(body, "device");
+                    joinDirectory.SetDeviceControl(Field(body, "org"), "deployment-admin", device,
+                        BoolField(body, "allow_control"), adminKey: true);
+                    await AdminOk(c, "device-control " + device).ConfigureAwait(false);
+                }, legacyAdmin: true);
+            }
             if (master.Organizations is EnterpriseDirectory leases)
             {
                 Map("/api/sessions", get, c => Json(c, new SessionsResponse(leases.ListAllSessions(
@@ -208,7 +245,9 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
                 _config.Enterprise ? "enterprise" : null, _config.Enterprise ? _config.DeploymentId : null,
                 _config.Enterprise ? true : null,
                 _config.Enterprise ? Convert.ToHexString(_config.AccountPublicKey).ToLowerInvariant() : null,
-                _config.Enterprise ? oidc is not null : null));
+                _config.Enterprise ? oidc is not null : null,
+                _config.Enterprise ? _config.PublicRelay : null,
+                _config.Enterprise ? _config.PublicOrigin : null));
         });
 
         if (master.Account is not AccountService account)
@@ -238,6 +277,7 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
             });
             if (oidc is null && password is not null)
                 Map("/v1/signin", null, c => SignInPageAsync(c, account, password));
+            MapJoin(account, master.Organizations!);
         }
         if (!_config.Enterprise)
         {
@@ -408,6 +448,44 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
         if (!publicListener)
             MapLegacyAdmin(account);
 
+        void MapJoin(AccountService account, EnterpriseDirectory orgs)
+        {
+            // The token lives in the URL fragment, so it never reaches a proxy
+            // log; the two POST endpoints carry it in the body instead.
+            Map("/join", get, JoinPage);
+            Map("/v1/join", post, async c =>
+            {
+                using var body = await ReadBodyAsync(c, limit: 4096).ConfigureAwait(false);
+                JoinTarget target = orgs.ResolveJoinLink(Field(body, "token"));
+                await Json(c, new JoinResponse("enterprise", _config.DeploymentId,
+                    Convert.ToHexString(_config.AccountPublicKey).ToLowerInvariant(), _config.PublicRelay,
+                    _config.PublicOrigin, target.OrganizationName, target.Name, target.AllowControl,
+                    Math.Max(0, target.Expires - (long)Protocol.NowSeconds()))).ConfigureAwait(false);
+            });
+            Map("/v1/join/claim", post, async c =>
+            {
+                using var body = await ReadBodyAsync(c, limit: 4096).ConfigureAwait(false);
+                byte[] hostKey = HostKey(body);
+                if (hostKey.Length != Wire.IdentityKeySize)
+                    throw new AccountException(400, "bad_host_key", "主机公钥长度不正确");
+                JoinClaim claim = orgs.ClaimJoinLink(account, Field(body, "token"), hostKey, Field(body, "name"));
+                Record(c, "join_claim", claim.Claim.UserId, "device " + claim.Claim.DeviceId);
+                await Json(c, new JoinClaimResponse(claim.Claim.DeviceId, claim.Claim.Cert, claim.Claim.RefreshToken,
+                    claim.Claim.UserId, claim.Claim.TenantId, claim.Claim.Plan, claim.AllowControl,
+                    claim.OrganizationName), 201).ConfigureAwait(false);
+            });
+            Map("/v1/device/policy", post, async c =>
+            {
+                using var body = await ReadBodyAsync(c, limit: 4096).ConfigureAwait(false);
+                byte[] hostKey = HostKey(body);
+                string device = Field(body, "device_id"), refresh = Field(body, "refresh_token");
+                if (!Protocol.ValidId(device) || !account.DeviceCredentialValid(device, refresh, hostKey))
+                    throw new AccountException(401, "bad_device_credential", "设备凭据无效");
+                DevicePolicy policy = orgs.PolicyFor(device);
+                await Json(c, new DevicePolicyResponse(policy.AllowControl, policy.Organization)).ConfigureAwait(false);
+            });
+        }
+
         void MapOrganizations(AccountService account, EnterpriseDirectory orgs)
         {
             const string root = "/admin/v1/orgs/{orgId}";
@@ -488,6 +566,23 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
                 using var body = await ReadBodyAsync(c).ConfigureAwait(false);
                 orgs.SetDeviceAccess(Org(c), Actor(c), Field(body, "group"), Route(c, "deviceId"),
                     Field(body, "permission"));
+                await Ok(c).ConfigureAwait(false);
+            });
+            Map(root + "/join-links", null, c => c.Request.Method switch
+            {
+                "GET" => Json(c, orgs.JoinLinks(Org(c), Actor(c), Limit(c), Offset(c))),
+                "POST" => CreateJoinLinkAsync(c, orgs, Org(c), Actor(c)),
+                _ => NotFound(c),
+            });
+            Map(root + "/join-links/{linkId}/revoke", post, c =>
+            {
+                orgs.RevokeJoinLink(Org(c), Actor(c), Route(c, "linkId"));
+                return Ok(c);
+            });
+            Map(root + "/devices/{deviceId}/control", put, async c =>
+            {
+                using var body = await ReadBodyAsync(c).ConfigureAwait(false);
+                orgs.SetDeviceControl(Org(c), Actor(c), Route(c, "deviceId"), BoolField(body, "allow_control"));
                 await Ok(c).ConfigureAwait(false);
             });
             Map(root + "/sessions", get, c => Json(c, orgs.ListSessions(Org(c), Actor(c), Limit(c), Offset(c))));
@@ -575,7 +670,7 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
             {
                 "{deviceId}" => Protocol.ValidId(actual[i]),
                 "{userId}" or "{sessionId}" => AccountService.ValidUserId(actual[i]),
-                "{orgId}" or "{groupId}" => Guid.TryParseExact(actual[i], "N", out _),
+                "{orgId}" or "{groupId}" or "{linkId}" => Guid.TryParseExact(actual[i], "N", out _),
                 "{action?}" => true,
                 _ => actual[i] == template[i],
             };
@@ -948,6 +1043,48 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
         }
     }
 
+    private async Task CreateJoinLinkAsync(HttpContext context, EnterpriseDirectory orgs, string org, string actor,
+        bool adminKey = false)
+    {
+        if (_config.PublicOrigin.Length == 0)
+        {
+            throw new AccountException(409, "public_origin_missing",
+                "Set --public-origin on the master before issuing registration links");
+        }
+        using JsonDocument body = await ReadBodyAsync(context).ConfigureAwait(false);
+        JoinLinkIssue issue = orgs.CreateJoinLink(org, actor, Field(body, "name"), IntField(body, "max_uses", 1),
+            IntField(body, "expires_in", 0), BoolField(body, "allow_control"), adminKey);
+        await Json(context, new JoinLinkResponse(issue.Link.Id, $"{_config.PublicOrigin}/join#{issue.Token}",
+            issue.Token, issue.Link.Name, Math.Max(0, issue.Link.Expires - (long)Protocol.NowSeconds()),
+            issue.Link.MaxUses, issue.Link.AllowControl), 201).ConfigureAwait(false);
+    }
+
+    // Opened in a browser by someone who clicked the link instead of pasting
+    // it. The token stays in the fragment, so this page never sees it.
+    private static Task JoinPage(HttpContext context)
+    {
+        context.Response.ContentType = "text/html; charset=utf-8";
+        context.Response.Headers.CacheControl = "no-store";
+        return context.Response.WriteAsync("""
+            <!doctype html><html lang="en"><meta charset="utf-8"><title>Join this remoteflash server</title>
+            <h1>Join this remoteflash server</h1>
+            <p>This link registers a computer with its organization. It is not a web page.</p>
+            <ol>
+              <li>Open remoteflash on the computer you want to register.</li>
+              <li>Go to Settings, choose the enterprise server and paste the whole link you were given.</li>
+            </ol>
+            <p>The application reads everything else from the server; nothing else has to be typed.</p>
+            </html>
+            """, context.RequestAborted);
+    }
+
+    private static int IntField(JsonDocument body, string key, int fallback) =>
+        body.RootElement.TryGetProperty(key, out JsonElement value) && value.ValueKind == JsonValueKind.Number &&
+        value.TryGetInt32(out int number) ? number : fallback;
+
+    private static bool BoolField(JsonDocument body, string key) =>
+        body.RootElement.TryGetProperty(key, out JsonElement value) && value.ValueKind == JsonValueKind.True;
+
     private static string Route(HttpContext context, string key) => context.Request.RouteValues[key] as string ?? "";
 
     private static string Field(JsonDocument body, string key) =>
@@ -1046,7 +1183,28 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
             bool? AccountRequired,
         [property: JsonPropertyName("issuer_key"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
             string? IssuerKey,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Oidc);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Oidc,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Relay,
+        [property: JsonPropertyName("account_origin"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+            string? AccountOrigin);
+    private sealed record JoinResponse(string Mode,
+        [property: JsonPropertyName("deployment_id")] string DeploymentId,
+        [property: JsonPropertyName("issuer_key")] string IssuerKey, string Relay,
+        [property: JsonPropertyName("account_origin")] string AccountOrigin, string Organization, string Name,
+        [property: JsonPropertyName("allow_control")] bool AllowControl,
+        [property: JsonPropertyName("expires_in")] long ExpiresIn);
+    private sealed record JoinClaimResponse(
+        [property: JsonPropertyName("device_id")] string DeviceId, string Cert,
+        [property: JsonPropertyName("refresh_token")] string RefreshToken,
+        [property: JsonPropertyName("user_id")] string UserId,
+        [property: JsonPropertyName("tenant_id")] string TenantId, string Plan,
+        [property: JsonPropertyName("allow_control")] bool AllowControl, string Organization);
+    private sealed record JoinLinkResponse(string Id, string Url, string Token, string Name,
+        [property: JsonPropertyName("expires_in")] long ExpiresIn,
+        [property: JsonPropertyName("max_uses")] int MaxUses,
+        [property: JsonPropertyName("allow_control")] bool AllowControl);
+    private sealed record DevicePolicyResponse(
+        [property: JsonPropertyName("allow_control")] bool AllowControl, string Organization);
     private sealed record OkResponse(bool Ok);
     private sealed record SessionsResponse(List<SessionLease> Sessions);
     private sealed record ErrorResponse(string Error, string Message);

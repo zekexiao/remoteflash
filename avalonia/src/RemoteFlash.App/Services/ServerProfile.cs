@@ -35,9 +35,13 @@ public sealed record ServerProfile(ServerMode Mode, string Address, string Accou
         }
     }
 
+    // The account origin comes from the server (registration link or /v1/meta).
+    // Plain http is tolerated for loopback so a local test deployment works
+    // without a proxy.
     internal static string NormalizeEnterpriseAccountOrigin(string value) =>
         Uri.TryCreate(value.Trim(), UriKind.Absolute, out var origin) &&
-        origin.Scheme == Uri.UriSchemeHttps && origin.Host.Length > 0 && origin.UserInfo.Length == 0 &&
+        (origin.Scheme == Uri.UriSchemeHttps || origin.Scheme == Uri.UriSchemeHttp && origin.IsLoopback) &&
+        origin.Host.Length > 0 && origin.UserInfo.Length == 0 &&
         origin.AbsolutePath == "/" && origin.Query.Length == 0 && origin.Fragment.Length == 0
             ? origin.GetLeftPart(UriPartial.Authority)
             : "";

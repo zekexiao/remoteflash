@@ -34,6 +34,18 @@
         <label>Member <select name="member" required></select></label>
         <label>Action <select name="state"><option>add</option><option>remove</option></select></label>
         <button class="btn">Update membership</button></form></section>
+    <section class="panel"><h3>Registration links</h3>
+      <p class="muted">One link registers a computer: the server hands out its address and deployment identity and
+        enrolls the device, so nothing else has to be typed. Computers that join this way can be controlled; allow
+        control only for the ones that should remote other computers after signing in.</p>
+      <ul id="join-links"></ul>
+      <form id="join-link"><label>Label <input name="name" maxlength="64"></label>
+        <label>Uses <input name="max_uses" type="number" min="1" max="10000" value="1"></label>
+        <label>Valid for (days) <input name="days" type="number" min="1" max="90" value="7"></label>
+        <label><input name="allow_control" type="checkbox"> May control other computers</label>
+        <button class="btn">Create link</button></form>
+      <p class="muted">The link is shown once. Copy it before leaving this page.</p>
+      <output id="join-link-url" class="mono"></output></section>
     <section class="panel"><h3>Devices</h3><ul id="devices"></ul>
       <button id="devices-previous" class="btn">Previous devices</button><span id="devices-page"></span>
       <button id="devices-next" class="btn">Next devices</button>
@@ -41,6 +53,9 @@
         <label>Group <select name="group" required></select></label>
         <label>Permission <select name="permission"><option>view</option><option>control</option><option>none</option></select></label>
         <button class="btn">Set access</button></form>
+      <form id="control-policy"><label>Device <select name="device" required></select></label>
+        <label><input name="allow_control" type="checkbox"> May control other computers</label>
+        <button class="btn">Set control policy</button></form>
       <form id="revoke"><label>Device <select name="device" required></select></label>
         <button class="btn">Revoke device</button></form></section>
     <section class="panel"><h3>Active sessions</h3><ul id="sessions"></ul></section>

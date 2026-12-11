@@ -32,6 +32,17 @@ public sealed partial class DevicesViewModel : ObservableObject
 
     internal void NotifyRelayChanged() => OnPropertyChanged(nameof(DeviceFilterPlaceholder));
 
+    internal void NotifyControlPolicyChanged()
+    {
+        OnPropertyChanged(nameof(CanControlOthers));
+        OnPropertyChanged(nameof(ControlPolicyNotice));
+    }
+
+    /// <summary>Whether this computer may remote others; the server decides for enterprise servers.</summary>
+    public bool CanControlOthers => Main.Preferences.CanControlOthers;
+
+    public string ControlPolicyNotice => Main.Preferences.ControlPolicyText;
+
     public ObservableCollection<ManagedDevice> Devices { get; } = [];
     public ObservableCollection<RecentConnection> Recents { get; } = [];
     public ObservableCollection<AccountDevice> AccountDevices { get; } = [];

@@ -55,6 +55,7 @@
       <button class="tab active" data-tab="overview" role="tab" aria-selected="true">概览</button>
       <button class="tab" data-tab="relay" role="tab" aria-selected="false">中继</button>
       <button class="tab" data-tab="accounts" role="tab" aria-selected="false">账号</button>
+      <button class="tab" data-tab="join" role="tab" aria-selected="false" data-enterprise hidden>注册链接</button>
       <button class="tab" data-tab="audit" role="tab" aria-selected="false">审计</button>
     </nav>
 
@@ -127,6 +128,27 @@
             <button class="btn small" type="button" data-dir="-1">上一页</button><span></span><button class="btn small" type="button" data-dir="1">下一页</button>
           </div>
         </div>
+      </div>
+    </section>
+
+    <section id="view-join" class="view" role="tabpanel" hidden>
+      <div class="panel">
+        <h2>注册链接</h2>
+        <p class="muted">把一条链接交给要加入的电脑：它粘贴后，服务器下发中继地址、账号地址和部署身份并登记这台电脑，不需要再填中继。默认只允许被控；勾选后，这台电脑登录账号后可以远程其他电脑。</p>
+        <p id="joinOriginHint" class="bad" hidden>master 没有配置 <code>--public-origin</code>，无法签发注册链接。</p>
+        <div class="form-row">
+          <label class="field"><span>组织</span><select id="joinOrg" data-busy="join-create"></select></label>
+          <label class="field"><span>备注</span><input id="joinName" maxlength="64" data-busy="join-create"></label>
+          <label class="field"><span>可用次数</span><input id="joinUses" type="number" min="1" max="10000" value="1" data-busy="join-create"></label>
+          <label class="field"><span>有效天数</span><input id="joinDays" type="number" min="1" max="90" value="7" data-busy="join-create"></label>
+          <label class="check"><input id="joinAllowControl" type="checkbox"><span>允许该电脑远程其他电脑</span></label>
+          <button class="btn primary" type="button" data-action="join-create" data-busy="join-create">生成链接</button>
+        </div>
+        <p class="muted">链接只在生成时显示一次，请立即复制。</p>
+        <p id="joinResult" class="mono" hidden></p>
+      </div>
+      <div class="panel"><h2>已签发的链接 <span class="count" data-stat="joinLinks">0</span></h2>
+        <table><thead><tr><th>备注</th><th>组织</th><th>使用</th><th>策略</th><th>到期</th><th>状态</th><th class="right">操作</th></tr></thead><tbody id="joinRows"></tbody></table>
       </div>
     </section>
 

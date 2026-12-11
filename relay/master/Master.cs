@@ -60,6 +60,8 @@ public sealed class StatusResponse
     public bool AccountConfigured { get; set; }
     public bool CreateUsers { get; set; }
     public bool EnterpriseSessions { get; set; }
+    /// <summary>Where join links point; empty means registration links are unavailable.</summary>
+    public string PublicOrigin { get; set; } = "";
     public HealthReport? Health { get; set; }
 }
 
@@ -1256,6 +1258,7 @@ public sealed class Master
                 ForwardersTcp = ForwarderStatuses(_fwdTcp, nowMs),
                 DrainingForwarders = _drainingForwarders.Order(StringComparer.Ordinal).ToList(),
                 EnterpriseSessions = Organizations is not null,
+                PublicOrigin = _config.PublicOrigin,
             };
         }
         status.Health = Health();

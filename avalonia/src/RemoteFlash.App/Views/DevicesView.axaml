@@ -20,7 +20,7 @@
           <!-- The design keeps both actions in the header in every state, including
                the first-run empty state, so the page reads the same throughout. -->
           <Button Grid.Column="1" Content="{x:Static loc:Strings.QuickConnect}" Classes="ghost" VerticalAlignment="Center"
-                  Command="{Binding Main.OpenQuickConnectCommand}" />
+                  Command="{Binding Main.OpenQuickConnectCommand}" IsEnabled="{Binding CanControlOthers}" />
           <Button Grid.Column="2" Content="{x:Static loc:Strings.AddDevice}" Classes="primary" VerticalAlignment="Center"
                   Click="ToggleAddPanel_Click" />
         </Grid>
@@ -75,6 +75,9 @@
                   IsVisible="{Binding Main.Preferences.ShowAccountDevices}" IsEnabled="{Binding !Main.Preferences.AccountBusy}" />
         </Grid>
 
+        <TextBlock Text="{Binding ControlPolicyNotice}" Classes="secondary" TextWrapping="Wrap"
+                   IsVisible="{Binding !CanControlOthers}" />
+
         <TextBlock Text="{Binding Notice}" Classes="secondary" TextWrapping="Wrap"
                    IsVisible="{Binding Notice, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
 
@@ -92,7 +95,8 @@
                      HorizontalAlignment="Center" />
           <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center" Margin="0,10,0,0">
             <Button Content="{x:Static loc:Strings.AddDevice}" Classes="primary" Click="ToggleAddPanel_Click" />
-            <Button Content="{x:Static loc:Strings.QuickConnect}" Command="{Binding Main.OpenQuickConnectCommand}" />
+            <Button Content="{x:Static loc:Strings.QuickConnect}" Command="{Binding Main.OpenQuickConnectCommand}"
+                    IsEnabled="{Binding CanControlOthers}" />
           </StackPanel>
         </StackPanel>
 
@@ -215,7 +219,7 @@
 
           <TextBlock Text="{x:Static loc:Strings.ConnectionMethod}" Classes="section" Margin="2,4,0,0" />
 
-          <Button Classes="actionRow" Click="DetailConnect_Click">
+          <Button Classes="actionRow" Click="DetailConnect_Click" IsEnabled="{Binding CanControlOthers}">
             <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
               <Border Grid.Column="0" Classes="tile" Width="34" Height="34" VerticalAlignment="Center">
                 <Path Classes="icon" Width="17" Height="17" Stretch="Uniform" HorizontalAlignment="Center"
@@ -232,7 +236,7 @@
             </Grid>
           </Button>
 
-          <Button Classes="actionRow" Click="DetailWatch_Click">
+          <Button Classes="actionRow" Click="DetailWatch_Click" IsEnabled="{Binding CanControlOthers}">
             <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
               <Border Grid.Column="0" Classes="tile" Width="34" Height="34" VerticalAlignment="Center">
                 <Path Classes="icon" Width="17" Height="17" Stretch="Uniform" HorizontalAlignment="Center"
@@ -249,7 +253,7 @@
             </Grid>
           </Button>
 
-          <Button Classes="actionRow" Click="DetailFiles_Click">
+          <Button Classes="actionRow" Click="DetailFiles_Click" IsEnabled="{Binding CanControlOthers}">
             <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
               <Border Grid.Column="0" Classes="tile" Width="34" Height="34" VerticalAlignment="Center">
                 <Path Classes="icon" Width="17" Height="17" Stretch="Uniform" HorizontalAlignment="Center"
@@ -269,7 +273,7 @@
           <TextBlock Text="{x:Static loc:Strings.ConnectionModesHelp}"
                      Classes="muted" FontSize="11" TextWrapping="Wrap" Margin="2,0,0,0" />
           <Button Content="{x:Static loc:Strings.ConnectOptions}" Classes="ghost" HorizontalAlignment="Left"
-                  Command="{Binding Main.OpenConnectOptionsCommand}" CommandParameter="{Binding SelectedDevice}" />
+                  Command="{Binding Main.OpenConnectOptionsCommand}" CommandParameter="{Binding SelectedDevice}" IsEnabled="{Binding CanControlOthers}" />
 
           <StackPanel Spacing="8" Margin="0,4,0,0"
                       IsVisible="{Binding SelectedDevice.HasActions}">

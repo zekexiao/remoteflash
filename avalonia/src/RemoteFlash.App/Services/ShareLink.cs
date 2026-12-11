@@ -8,9 +8,6 @@ internal sealed record ShareLink(ServerMode Mode, string Host, int Port, string 
 {
     private const string Prefix = "remoteflash://connect?";
 
-    internal bool RequiresAccountOriginApproval(ServerProfile current) =>
-        Mode == ServerMode.Enterprise && AccountOrigin.Length > 0 && AccountOrigin != current.AccountServer;
-
     internal string Format()
     {
         var mode = Mode switch
@@ -74,6 +71,12 @@ internal sealed record ShareLink(ServerMode Mode, string Host, int Port, string 
                 current.Mode == ServerMode.Enterprise && accountOrigin != current.AccountServer)
                 return null;
         }
+        // An enterprise server is joined with a registration link, never with a
+        // connection link: that keeps every server address server-issued and
+        // keeps a link from another person from moving this computer onto a
+        // different deployment.
+        if (mode == ServerMode.Enterprise && current.Mode != ServerMode.Enterprise)
+            return null;
         if (mode == ServerMode.DirectIp)
             return host.Length == 0 || relay.Length > 0 || device.Length > 0
                 ? null : new ShareLink(mode.Value, host, port, "", "");

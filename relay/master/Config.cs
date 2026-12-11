@@ -19,6 +19,12 @@ public sealed class Config
     public bool Enterprise { get; private set; }
     public string DeploymentId { get; private set; } = "";
     public string PublicAddr { get; private set; } = "";
+    // What controllers and hosts are told to use: the HTTPS origin of the
+    // customer API and the relay endpoint they register and look up against.
+    // A reverse proxy and NAT mean the listen addresses are not reachable
+    // names, so join links and /v1/meta hand out these instead.
+    public string PublicOrigin { get; private set; } = "";
+    public string PublicRelay { get; private set; } = "";
     public string Postgres { get; private set; } = "";
     public string ImportSqlite { get; private set; } = "";
     public string OidcIssuer { get; private set; } = "";
@@ -95,6 +101,12 @@ public sealed class Config
                     break;
                 case "public-addr":
                     config.PublicAddr = value;
+                    break;
+                case "public-origin":
+                    config.PublicOrigin = value.Trim().TrimEnd('/');
+                    break;
+                case "public-relay":
+                    config.PublicRelay = value.Trim();
                     break;
                 case "import-sqlite":
                     config.ImportSqlite = value;
@@ -227,11 +239,47 @@ public sealed class Config
             {
                 throw new ConfigException("enterprise mode requires separate --public-addr and --admin-addr ports");
             }
+            // Join links and /v1/meta advertise these two, so they are optional
+            // at startup: an upgraded deployment keeps running and only fails
+            // when an administrator asks for a join link.
+            string originHost = "";
+            if (config.PublicOrigin.Length > 0)
+            {
+                if (!TryParsePublicOrigin(config.PublicOrigin, out originHost))
+                {
+                    throw new ConfigException(
+                        "--public-origin must be an https URL without a path (http is allowed for loopback only)");
+                }
+            }
+            if (config.PublicRelay.Length > 0)
+            {
+                try
+                {
+                    (string host, int port) = SplitHostPort(config.PublicRelay);
+                    if (host.Length == 0 || port == 0 || host.Contains('/'))
+                    {
+                        throw new FormatException();
+                    }
+                    config.PublicRelay = host.Contains(':') ? $"[{host}]:{port}" : $"{host}:{port}";
+                }
+                catch (FormatException)
+                {
+                    throw new ConfigException("--public-relay must be a host:port endpoint");
+                }
+            }
+            else if (originHost.Length > 0)
+            {
+                config.PublicRelay = originHost.Contains(':')
+                    ? $"[{originHost}]:{config.Port}"
+                    : $"{originHost}:{config.Port}";
+            }
         }
-        else if (config.PublicAddr.Length != 0 || config.DeploymentId.Length != 0 ||
+        else if (config.PublicAddr.Length != 0 || config.DeploymentId.Length != 0 || config.PublicOrigin.Length != 0 ||
+                 config.PublicRelay.Length != 0 ||
                  values.ContainsKey("import-sqlite") || values.Keys.Any(k => k.StartsWith("oidc-", StringComparison.Ordinal)))
         {
-            throw new ConfigException("--public-addr, --deployment-id and --import-sqlite require enterprise mode");
+            throw new ConfigException(
+                "--public-addr, --public-origin, --public-relay, --deployment-id and --import-sqlite require enterprise mode");
         }
         if (config.TokenSecret.Length == 0)
         {
@@ -289,6 +337,30 @@ public sealed class Config
             return true;
         }
         return IPAddress.TryParse(host, out IPAddress? ip) && IPAddress.IsLoopback(ip);
+    }
+
+    /// <summary>
+    /// Accepts "https://host[:port]" as the origin controllers should call.
+    /// Plain http is tolerated for loopback so a local test deployment can hand
+    /// out working join links without a proxy.
+    /// </summary>
+    private static bool TryParsePublicOrigin(string value, out string host)
+    {
+        host = "";
+        if (!Uri.TryCreate(value, UriKind.Absolute, out Uri? origin) || origin.Host.Length == 0 ||
+            origin.UserInfo.Length > 0 || origin.Query.Length > 0 || origin.Fragment.Length > 0 ||
+            (origin.AbsolutePath.Length > 1))
+        {
+            return false;
+        }
+        if (origin.Scheme != Uri.UriSchemeHttps &&
+            !(origin.Scheme == Uri.UriSchemeHttp && IPAddress.TryParse(origin.Host, out IPAddress? ip) &&
+              IPAddress.IsLoopback(ip)))
+        {
+            return false;
+        }
+        host = origin.DnsSafeHost;
+        return true;
     }
 
     /// <summary>Splits "host:port" and "[v6]:port". An empty host means wildcard.</summary>
@@ -364,6 +436,9 @@ public static class Usage
           --mode <legacy|enterprise> select deployment mode (default legacy)
           --deployment-id <id>       stable enterprise deployment identity
           --public-addr <host:port> enterprise customer API listener, behind HTTPS
+          --public-origin <uri>     https origin controllers call (join links and /v1/meta)
+          --public-relay <host:port> relay endpoint hosts and controllers use
+                                    (defaults to the --public-origin host and --port)
           --import-sqlite <path>    migrate an offline legacy snapshot to an empty enterprise database and exit
           --oidc-issuer <uri>       trusted OpenID Connect issuer
           --oidc-client <id>        OpenID Connect client ID

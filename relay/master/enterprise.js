@@ -8,7 +8,8 @@ const pageSize = 50;
 const directories = {
   members: { name: 'member', label: row => row.email, text: row => `${row.email} — ${row.role}` },
   groups: { name: 'group', label: row => row.name, text: row => row.name },
-  devices: { name: 'device', label: row => `${row.id} — ${row.name}`, text: row => `${row.id} — ${row.name}` },
+  devices: { name: 'device', label: row => `${row.id} — ${row.name}`,
+    text: row => `${row.id} — ${row.name} — ${row.allowControl ? 'may control others' : 'controlled only'}` },
 };
 
 async function request(path, method = 'GET', body) {
@@ -85,6 +86,30 @@ async function refreshDirectory(part, offset = directories[part].offset || 0) {
   byId(part + '-page').textContent = 'Page ' + (offset / pageSize + 1);
 }
 
+async function refreshJoinLinks() {
+  const origin = root;
+  const links = await request(origin + '/join-links?limit=100');
+  if (root !== origin) return;
+  byId('join-links').replaceChildren(...links.map(link => {
+    const item = document.createElement('li');
+    item.textContent = `${link.name || '(no label)'} — ${link.uses}/${link.maxUses} used — ` +
+      (link.allowControl ? 'may control others' : 'controlled only') + ' — ' +
+      (link.revoked ? 'revoked' : 'expires ' + new Date(link.expires * 1000).toLocaleString());
+    if (!link.revoked) {
+      const revoke = document.createElement('button');
+      revoke.className = 'btn';
+      revoke.textContent = 'Revoke';
+      revoke.onclick = () => run(async () => {
+        if (!window.confirm('Revoke this registration link? Computers already registered with it stay registered.')) return;
+        await request(origin + '/join-links/' + encodeURIComponent(link.id) + '/revoke', 'POST', {});
+        await Promise.all([refreshJoinLinks(), refreshAudit()]);
+      });
+      item.append(' ', revoke);
+    }
+    return item;
+  }));
+}
+
 async function refresh() {
   const org = await request('/admin/v1/orgs');
   const origin = '/admin/v1/orgs/' + encodeURIComponent(org.id);
@@ -93,7 +118,8 @@ async function refresh() {
     auditOffset = 0;
     for (const directory of Object.values(directories)) directory.offset = 0;
   }
-  await Promise.all([refreshAudit(), refreshSessions(), ...Object.keys(directories).map(part => refreshDirectory(part))]);
+  await Promise.all([refreshAudit(), refreshSessions(), refreshJoinLinks(),
+    ...Object.keys(directories).map(part => refreshDirectory(part))]);
   byId('organization').textContent = org.name;
   byId('console').hidden = false;
   byId('start').hidden = true;
@@ -146,6 +172,17 @@ function form(id, action) {
 }
 
 form('group', fields => request(root + '/groups/create', 'POST', fields));
+form('join-link', async fields => {
+  const created = await request(root + '/join-links', 'POST', {
+    name: fields.name || '',
+    max_uses: Number(fields.max_uses) || 1,
+    expires_in: (Number(fields.days) || 7) * 86400,
+    allow_control: fields.allow_control === 'on',
+  });
+  byId('join-link-url').textContent = created.url;
+});
+form('control-policy', ({ device, allow_control }) =>
+  request(root + '/devices/' + device + '/control', 'PUT', { allow_control: allow_control === 'on' }));
 form('invite', fields => request(root + '/members/invite', 'POST', fields));
 form('role', ({ member, role }) => request(root + '/members/' + member + '/roles', 'PUT', { role }));
 form('membership', ({ group, member, state }) =>

@@ -41,7 +41,9 @@ public static class RelayLinkFormat
         return profile.Mode switch
         {
             ServerMode.Forward => $"{ForwardPrefix}host={Uri.EscapeDataString(host)}&port={port}",
-            ServerMode.Enterprise => $"{EnterprisePrefix}host={Uri.EscapeDataString(host)}&port={port}",
+            // An enterprise server is joined with a registration link, which
+            // carries the whole configuration; there is no relay string to copy.
+            ServerMode.Enterprise => "",
             ServerMode.Legacy => Format(profile.Endpoint, ""),
             _ => "",
         };
@@ -82,11 +84,16 @@ public static class RelayLinkFormat
         string? host = null;
         string? key = null;
         int? port = null;
+        if (value.StartsWith(EnterprisePrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            // Enterprise servers are joined with a registration link that the
+            // server hands out; typing a relay address is no longer a way in.
+            error = Strings.EnterpriseRequiresRegistrationLink;
+            return false;
+        }
         var mode = value.StartsWith(ForwardPrefix, StringComparison.OrdinalIgnoreCase) ? ServerMode.Forward :
-                   value.StartsWith(EnterprisePrefix, StringComparison.OrdinalIgnoreCase) ? ServerMode.Enterprise :
                    ServerMode.Legacy;
-        var prefix = mode == ServerMode.Forward ? ForwardPrefix :
-                     mode == ServerMode.Enterprise ? EnterprisePrefix : UriPrefix;
+        var prefix = mode == ServerMode.Forward ? ForwardPrefix : UriPrefix;
         if (value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
         {
             foreach (var part in value[prefix.Length..].Split('&', StringSplitOptions.RemoveEmptyEntries))

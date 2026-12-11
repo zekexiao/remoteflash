@@ -21,6 +21,11 @@ public sealed partial class SettingsViewModel : ObservableObject
         _account = new AccountApi(() => Main.Settings.AppProxy);
         _accountTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
         _accountTimer.Tick += async (_, _) => await RefreshAccountTicketAsync();
+        // The device policy is only polled while this computer controls others,
+        // so a revoked permission ends the session instead of lingering until
+        // the next connect attempt.
+        _policyTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(60) };
+        _policyTimer.Tick += async (_, _) => await RefreshDevicePolicyTickAsync();
     }
 
     public MainViewModel Main { get; }
@@ -111,6 +116,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     }
 
     private readonly DispatcherTimer _accountTimer;
+    private readonly DispatcherTimer _policyTimer;
     private readonly AccountApi _account;
     private string _accountToken = "";
     // One ticket per device, so several account sessions can each refresh
@@ -141,6 +147,12 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private string _relayKey = "";
     [ObservableProperty] private string _relayLinkInput = "";
     [ObservableProperty] private string _relayLinkStatus = "";
+    [ObservableProperty] private string _joinLinkInput = "";
+    [ObservableProperty] private string _joinStatus = "";
+    [ObservableProperty] private bool _joinBusy;
+    [ObservableProperty] private string _joinedOrganization = "";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(CanControlOthers), nameof(ControlPolicyText))]
+    private bool _serverAllowControl = true;
 
     [ObservableProperty, NotifyPropertyChangedFor(nameof(IsAppearanceSystem), nameof(IsAppearanceLight), nameof(IsAppearanceDark))]
     private int _selectedAppearance;
@@ -191,7 +203,8 @@ public sealed partial class SettingsViewModel : ObservableObject
     };
     [ObservableProperty] private bool _accountBusy;
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ShowHostRegistration), nameof(ShowAccountDevices))]
+    [NotifyPropertyChangedFor(nameof(ShowHostRegistration), nameof(ShowAccountDevices), nameof(CanControlOthers),
+        nameof(ControlPolicyText))]
     private bool _accountSignedIn;
     [ObservableProperty] private bool _rememberPasswords = true;
     [ObservableProperty] private string _accountHostName = Environment.MachineName;
@@ -230,6 +243,23 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     public bool IsEnterprise => ConnectionMode == ServerMode.Enterprise;
     public bool IsLegacy => ConnectionMode == ServerMode.Legacy;
+
+    // An enterprise server is joined with a registration link: the link only
+    // carries a one-time token, and the server hands out the relay endpoint,
+    // the account origin, the deployment identity and the control policy.
+    public bool ShowJoinSection => IsEnterprise;
+    public bool ShowRelayLinkInput => !IsEnterprise;
+    public bool ShowRelayAddressInput => UseServer && !IsEnterprise;
+
+    /// <summary>
+    /// Whether this computer may remote other computers. The server decides
+    /// through the device policy; signing in is still required on top of it.
+    /// </summary>
+    public bool CanControlOthers => !IsEnterprise || (ServerAllowControl && AccountSignedIn);
+
+    public string ControlPolicyText => !IsEnterprise ? ""
+        : !ServerAllowControl ? Strings.ControlPolicyControlledOnly
+        : AccountSignedIn ? Strings.ControlPolicyMayControl : Strings.ControlPolicySignInRequired;
     public string ServiceConnectionLabel => IsEnterprise ? Strings.ConnectViaEnterpriseService : Strings.ConnectViaRelayService;
     public string SharingServerHeading => !UseServer ? Strings.JoinAServer
         : IsEnterprise ? Strings.ConnectionModeEnterprise : Strings.ConnectionModeForward;
@@ -276,7 +306,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     public bool ShowForceRelay => Main.Sharing.CanShareHost && RelayEnabled;
 
     public string CapabilityText => IsEnterprise && (!RelayEnabled || AccountServer.Length == 0)
-        ? Strings.EnterpriseSetupRequired
+        ? Strings.EnterpriseJoinRequired
         : !RelayEnabled
         ? Strings.NoRelayConfiguredLocalDirectIPOnly
         : ConnectionMode == ServerMode.Forward ? Strings.ForwardAccessKeyRequired
@@ -308,7 +338,18 @@ public sealed partial class SettingsViewModel : ObservableObject
         OnPropertyChanged(nameof(ServiceConnectionLabel));
         OnPropertyChanged(nameof(SharingServerHeading));
         OnPropertyChanged(nameof(UseBrowserSignIn));
+        OnPropertyChanged(nameof(ShowJoinSection));
+        OnPropertyChanged(nameof(ShowRelayLinkInput));
+        OnPropertyChanged(nameof(ShowRelayAddressInput));
+        OnPropertyChanged(nameof(CanControlOthers));
+        OnPropertyChanged(nameof(ControlPolicyText));
         OnRelayAddressChanged(RelayAddress);
+    }
+
+    partial void OnServerAllowControlChanged(bool value)
+    {
+        Main.Settings.ServerAllowControl = value;
+        Main.DeviceList.NotifyControlPolicyChanged();
     }
 
     partial void OnEnterpriseAccountOriginChanged(string value) => OnRelayAddressChanged(RelayAddress);
@@ -383,6 +424,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     {
         RefreshProxyRoute();
         _ = RefreshHostEnrollmentAsync();
+        _ = RefreshDevicePolicyAsync();
     }
 
     internal void RefreshProxyRoute()
@@ -394,6 +436,20 @@ public sealed partial class SettingsViewModel : ObservableObject
     internal void StartAccountRefresh() => _accountTimer.Start();
 
     internal void StopAccountRefresh() => _accountTimer.Stop();
+
+    internal void StartPolicyRefresh() => _policyTimer.Start();
+
+    internal void StopPolicyRefresh() => _policyTimer.Stop();
+
+    private async Task RefreshDevicePolicyTickAsync()
+    {
+        if (Main.Sessions.Count == 0 || !IsEnterprise)
+        {
+            _policyTimer.Stop();
+            return;
+        }
+        await RefreshDevicePolicyAsync();
+    }
 
     [RelayCommand]
     internal async Task RefreshCapabilitiesAsync()
@@ -505,6 +561,151 @@ public sealed partial class SettingsViewModel : ObservableObject
             RelayLinkInput = "";
     }
 
+    /// <summary>
+    /// Joins an enterprise server with the registration link an administrator
+    /// handed out. The link carries a one-time token; the relay endpoint, the
+    /// account origin, the deployment identity and the control policy all come
+    /// from the server, so nothing else is typed.
+    /// </summary>
+    [RelayCommand]
+    private async Task JoinServerAsync()
+    {
+        if (JoinBusy)
+            return;
+        if (!JoinLinkFormat.TryParse(JoinLinkInput, out var link, out var error))
+        {
+            JoinStatus = error;
+            return;
+        }
+        JoinBusy = true;
+        try
+        {
+            JoinStatus = Strings.ReadingTheRegistrationLink;
+            var info = await _account.JoinInfoAsync(link.Origin, link.Token);
+            if (!Main.Sharing.CanShareHost)
+            {
+                // A client that cannot share this computer has nothing to enroll,
+                // so the link only configures the server. Controlling other
+                // computers still requires signing in.
+                ApplyJoinedServer(info);
+                ServerAllowControl = true;
+                SaveSettings();
+                await RefreshCapabilitiesAsync();
+                JoinLinkInput = "";
+                JoinStatus = Strings.Format(Strings.ServerConfiguredSignIn, info.Organization);
+                return;
+            }
+            await RefreshHostEnrollmentAsync();
+            if (_hostEnrollment.Enrolled)
+            {
+                JoinStatus = Strings.AlreadyEnrolled;
+                return;
+            }
+            var name = AccountHostName.Trim();
+            if (name.Length is 0 or > 64)
+            {
+                JoinStatus = Strings.DeviceNameLength;
+                return;
+            }
+
+            JoinStatus = Strings.ReadingHostIdentity;
+            var hostKey = await Main.Sharing.Hosting.ReadHostPublicKeyAsync(initialize: true);
+            if (hostKey is null)
+            {
+                JoinStatus = Main.Sharing.Hosting.LastError ?? Strings.ReadHostIdentityStartSharing;
+                return;
+            }
+
+            JoinStatus = Strings.RegisteringThisComputer;
+            var claim = await _account.JoinClaimAsync(link.Origin, link.Token, hostKey, name);
+            if (!await WriteHostCertificateAsync(claim.Cert, claim.DeviceId, claim.RefreshToken))
+                return;
+
+            ApplyJoinedServer(info);
+            ServerAllowControl = claim.AllowControl;
+            JoinedOrganization = claim.Organization;
+            Main.Settings.HostEnrollmentDeploymentId = info.DeploymentId;
+            SaveHostEnrollment(new(claim.DeviceId, claim.CertExpiresAt, claim.RefreshToken));
+            SaveSettings();
+            await RefreshCapabilitiesAsync();
+            JoinLinkInput = "";
+            JoinStatus = Strings.Format(Strings.JoinedTheServer, claim.Organization, claim.DeviceId);
+            // The host needs the new certificate and the server arguments.
+            RestartSharingAfterEnrollment(Strings.CertificateUpdatedRestarting, Strings.CertificateWrittenPending);
+        }
+        catch (AccountException joinError)
+        {
+            JoinStatus = joinError.Message;
+        }
+        finally
+        {
+            JoinBusy = false;
+        }
+    }
+
+    // Everything the server decided, applied in one place. The address setters
+    // reset the cached capabilities, so the values from the link are seeded
+    // afterwards and then confirmed against /v1/meta.
+    private void ApplyJoinedServer(JoinInfo info)
+    {
+        ConnectionMode = ServerMode.Enterprise;
+        RelayAddress = info.Relay;
+        EnterpriseAccountOrigin = info.AccountOrigin;
+        _capabilities = new MasterCapabilities(true, false, 3600, 600, "enterprise", info.DeploymentId,
+            AccountRequired: true, IssuerKey: info.IssuerKey, Oidc: false, Relay: info.Relay,
+            AccountOrigin: info.AccountOrigin);
+        JoinedOrganization = info.Organization;
+        OnPropertyChanged(nameof(DeploymentId));
+        OnPropertyChanged(nameof(EnterpriseIssuerKey));
+        NotifyCapabilityChanged();
+    }
+
+    /// <summary>
+    /// Re-reads the control policy with this computer's own device credentials,
+    /// so an administrator's change takes effect without anyone signing in.
+    /// </summary>
+    internal async Task RefreshDevicePolicyAsync()
+    {
+        if (!IsEnterprise || !Main.Sharing.CanShareHost || AccountServer.Length == 0)
+            return;
+        var status = await Main.Sharing.Hosting.ReadAccountStatusAsync();
+        if (!status.Enrolled || status.RefreshToken.Length == 0)
+            return;
+        var hostKey = await Main.Sharing.Hosting.ReadHostPublicKeyAsync();
+        if (hostKey is null)
+            return;
+        var origin = AccountServer;
+        try
+        {
+            var policy = await _account.DevicePolicyAsync(origin, status.DeviceId, status.RefreshToken, hostKey);
+            if (origin != AccountServer)
+                return;
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                ServerAllowControl = policy.AllowControl;
+                if (policy.Organization.Length > 0)
+                    JoinedOrganization = policy.Organization;
+                SaveSettings();
+            });
+            if (!policy.AllowControl)
+                await EndOutboundSessionsAsync(Strings.ControlPolicyControlledOnly);
+        }
+        catch (AccountException)
+        {
+            // Keep the last known policy when the server cannot be reached.
+        }
+    }
+
+    // A revoked control policy also applies to sessions that are already
+    // running: this computer may no longer control other computers.
+    private Task EndOutboundSessionsAsync(string error)
+    {
+        var sessions = Main.Sessions.ToArray();
+        foreach (var session in sessions)
+            session.Error = error;
+        return Task.WhenAll(sessions.Select(session => session.CloseSessionAsync(true)));
+    }
+
     internal void LoadSettingsIntoFields()
     {
         var settings = Main.Settings;
@@ -515,6 +716,8 @@ public sealed partial class SettingsViewModel : ObservableObject
 
         AccountEmail = settings.AccountEmail;
         AccountPlan = settings.AccountPlan;
+        ServerAllowControl = settings.ServerAllowControl;
+        JoinedOrganization = settings.JoinOrganization;
         _accountToken = SecretStore.Unprotect(settings.AccountTokenBlob) ?? "";
         if (_accountToken.Length > 0 && !AccountCredentialsMatch(ConfiguredServer))
         {
@@ -575,6 +778,8 @@ public sealed partial class SettingsViewModel : ObservableObject
         SyncSettingsFields(load: false);
         settings.AccountEmail = AccountEmail.Trim();
         settings.AccountPlan = AccountPlan;
+        settings.ServerAllowControl = ServerAllowControl;
+        settings.JoinOrganization = JoinedOrganization;
         // Preserve ciphertext when no protector is available.
         if (SecretStore.Available)
         {

@@ -623,7 +623,8 @@ public sealed partial class AccountService
         throw new AccountException(503, "id_space_exhausted", "设备 ID 空间已满");
     }
 
-    public AccountClaim Claim(string code, byte[] hostKey, string wantedId, EnterpriseDirectory? organizations = null)
+    public AccountClaim Claim(string code, byte[] hostKey, string wantedId, EnterpriseDirectory? organizations = null,
+        bool enforcePlanLimit = true)
     {
         if (hostKey.Length != Wire.IdentityKeySize)
         {
@@ -656,7 +657,7 @@ public sealed partial class AccountService
             {
                 throw new AccountException(403, "disabled", "账号已停用");
             }
-            if (CountDevicesLocked(user.Id) >= MaxDevicesForPlan(user.Plan))
+            if (enforcePlanLimit && CountDevicesLocked(user.Id) >= MaxDevicesForPlan(user.Plan))
             {
                 throw new AccountException(402, "device_limit", "当前套餐的设备数已用完");
             }
@@ -743,6 +744,22 @@ public sealed partial class AccountService
                 Cert = Convert.ToBase64String(cert),
                 Plan = plan,
             };
+        }
+    }
+
+    /// <summary>
+    /// Checks a device's own credentials without changing anything. The control
+    /// policy endpoint uses it so a computer can read its policy while nobody
+    /// is signed in.
+    /// </summary>
+    public bool DeviceCredentialValid(string deviceId, string refresh, byte[] hostKey)
+    {
+        lock (_gate)
+        {
+            return _data.Devices.TryGetValue(deviceId, out AccountDevice? device) &&
+                   device.RefreshHash == Sha256Hex(refresh) &&
+                   hostKey.Length == device.HostKey.Length &&
+                   CryptographicOperations.FixedTimeEquals(hostKey, device.HostKey);
         }
     }
 

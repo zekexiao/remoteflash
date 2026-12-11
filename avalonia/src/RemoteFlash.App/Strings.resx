@@ -1536,9 +1536,7 @@ RTT {3} ms · {4} · quality {5}/1000 · loss {6:F1}%
   <data name="EnterpriseNoNode" xml:space="preserve"><value>No enterprise relay node is available right now. Try again in a moment.</value></data>
   <data name="EnterpriseSetupRequired" xml:space="preserve"><value>Check the enterprise service address in Settings before connecting.</value></data>
   <data name="EnterpriseServerReady" xml:space="preserve"><value>Enterprise server is reachable.</value></data>
-  <data name="CheckEnterpriseServer" xml:space="preserve"><value>Check enterprise server</value></data>
-  <data name="EnterpriseSignInAddress" xml:space="preserve"><value>Enterprise sign-in address (optional)</value></data>
-  <data name="EnterpriseSignInAddressHelp" xml:space="preserve"><value>Leave this blank to use the same hostname as the relay address. If your administrator gave you a separate HTTPS sign-in address, enter it here.</value></data>
+  <data name="EnterpriseJoinRequired" xml:space="preserve"><value>Paste the registration link your administrator gave you to join this server.</value></data>
   <data name="OpenEnterpriseSettings" xml:space="preserve"><value>Open Settings</value></data>
   <data name="RetryConnection" xml:space="preserve"><value>Try again</value></data>
   <data name="EnterpriseEnrollmentRequired" xml:space="preserve"><value>Enroll this host with the current enterprise service before sharing.</value></data>
@@ -1551,4 +1549,18 @@ RTT {3} ms · {4} · quality {5}/1000 · loss {6:F1}%
   <data name="BrowserSignIn" xml:space="preserve"><value>Sign in in browser</value></data>
   <data name="BrowserSignInConfirmation" xml:space="preserve"><value>Enter this code on the sign-in page in the browser: {0}</value></data>
   <data name="BrowserSignInUnavailable" xml:space="preserve"><value>Could not open the sign-in page.</value></data>
+  <data name="RegistrationLink" xml:space="preserve"><value>Registration link</value></data>
+  <data name="RegistrationLinkHelp" xml:space="preserve"><value>Paste the link your administrator gave you. The server fills in the addresses and registers this computer.</value></data>
+  <data name="RegistrationLinkExample" xml:space="preserve"><value>https://relay.example.com/join#…</value></data>
+  <data name="JoinServer" xml:space="preserve"><value>Join server</value></data>
+  <data name="TheRegistrationLinkIsEmpty" xml:space="preserve"><value>The registration link is empty</value></data>
+  <data name="InvalidRegistrationLink" xml:space="preserve"><value>This is not a valid registration link</value></data>
+  <data name="EnterpriseRequiresRegistrationLink" xml:space="preserve"><value>An enterprise server is joined with the registration link your administrator gave you.</value></data>
+  <data name="ReadingTheRegistrationLink" xml:space="preserve"><value>Reading the registration link…</value></data>
+  <data name="RegisteringThisComputer" xml:space="preserve"><value>Registering this computer…</value></data>
+  <data name="JoinedTheServer" xml:space="preserve"><value>Joined {0} as device {1}.</value></data>
+  <data name="ServerConfiguredSignIn" xml:space="preserve"><value>Configured {0}. Sign in to control other computers.</value></data>
+  <data name="ControlPolicyControlledOnly" xml:space="preserve"><value>The server allows this computer to be controlled only. It cannot control other computers.</value></data>
+  <data name="ControlPolicySignInRequired" xml:space="preserve"><value>Sign in to control other computers.</value></data>
+  <data name="ControlPolicyMayControl" xml:space="preserve"><value>This computer may control other computers.</value></data>
 </root>

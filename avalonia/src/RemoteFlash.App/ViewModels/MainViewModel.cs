@@ -96,6 +96,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             if (change.PropertyName == nameof(SessionViewModel.ConnectByDeviceId))
                 OnPropertyChanged(nameof(SheetNeedsPassword));
         };
+        Preferences.PropertyChanged += (_, change) =>
+        {
+            if (change.PropertyName is not (nameof(SettingsViewModel.CanControlOthers) or
+                nameof(SettingsViewModel.ControlPolicyText)))
+                return;
+            OnPropertyChanged(nameof(CanControlOthers));
+            DeviceList.NotifyControlPolicyChanged();
+        };
         Current = this;
         Settings = settings;
         Updates = new UpdatesViewModel(Settings, AppVersion);
@@ -215,6 +223,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     internal async Task ConnectNewSessionAsync(string displayName = "",
         (DeviceEntry Entry, DeviceConnectMode Mode)? rememberedDevice = null)
     {
+        if (BlockRemoteOthers())
+            return;
         var form = RemoteSession;
         if (FindSession(form) is { } existing)
         {
@@ -322,45 +332,22 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public bool ApplyShareLink(string link)
     {
+        if (BlockRemoteOthers())
+            return false;
         var current = Preferences.Server;
         var parsed = ShareLink.Parse(link, current, Settings.ServerKeyBlobs.ContainsKey);
         if (parsed is null)
             return false;
-        if (parsed.RequiresAccountOriginApproval(current))
-        {
-            SheetIsDanger = false;
-            SheetTitle = Strings.ConfirmShareLinkAccountOrigin;
-            SheetMessage = Strings.Format(Strings.ShareLinkAccountOriginHelp, parsed.AccountOrigin);
-            SheetPrimaryText = Strings.Confirm;
-            ShowSheet(SheetKind.Confirm, () =>
-            {
-                if (Preferences.Server == current)
-                    ApplyParsedShareLink(parsed);
-                else
-                    SheetError = Strings.ServerProfileMismatch;
-                return Task.CompletedTask;
-            });
-        }
-        else
-            ApplyParsedShareLink(parsed);
+        ApplyParsedShareLink(parsed);
         return true;
     }
 
     private void ApplyParsedShareLink(ShareLink parsed)
     {
-        if (parsed.Relay.Length > 0)
+        if (parsed.Relay.Length > 0 && parsed.Mode != ServerMode.Enterprise)
         {
-            if (parsed.Mode == ServerMode.Enterprise && !Preferences.IsEnterprise)
-            {
-                Preferences.EnterpriseAccountOrigin = parsed.AccountOrigin;
-                Preferences.RelayAddress = parsed.Relay;
-                Preferences.ConnectionMode = parsed.Mode;
-            }
-            else if (parsed.Mode != ServerMode.Enterprise)
-            {
-                Preferences.ConnectionMode = parsed.Mode;
-                Preferences.RelayAddress = parsed.Relay;
-            }
+            Preferences.ConnectionMode = parsed.Mode;
+            Preferences.RelayAddress = parsed.Relay;
         }
 
         RemoteSession.Host = parsed.Host;
@@ -377,6 +364,22 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private enum SheetKind { Connect, Quick, Share, Confirm }
 
     public bool SheetNeedsPassword => !Preferences.IsEnterprise || !RemoteSession.ConnectByDeviceId;
+
+    /// <summary>
+    /// Whether this computer may remote other computers. Enterprise servers
+    /// decide it per device, and signing in is required on top of that.
+    /// </summary>
+    public bool CanControlOthers => Preferences.CanControlOthers;
+
+    private bool BlockRemoteOthers()
+    {
+        if (CanControlOthers)
+            return false;
+        var notice = Preferences.ControlPolicyText;
+        DeviceList.Notice = notice;
+        RemoteSession.Error = notice;
+        return true;
+    }
 
     private void ShowSheet(SheetKind kind, Func<Task> primary)
     {
@@ -407,6 +410,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private void ConnectDevice(DeviceEntry? entry, DeviceConnectMode mode, bool showOptions = false)
     {
         if (entry is null || !DeviceList.IsCurrent(entry))
+            return;
+        if (BlockRemoteOthers())
             return;
         _pendingDeviceEntry = entry;
         RemoteSession.SetConnectMode(mode);
@@ -448,6 +453,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void OpenQuickConnect()
     {
+        if (BlockRemoteOthers())
+            return;
         RemoteSession.SetConnectMode(DeviceConnectMode.Control);
         SheetIsDanger = false;
         SheetTitle = Strings.QuickConnect;
@@ -664,6 +671,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         Updates.Dispose();
         Preferences.StopAccountRefresh();
+        Preferences.StopPolicyRefresh();
         Sharing.Dispose();
         foreach (var session in Sessions.ToList())
         {

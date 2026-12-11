@@ -36,7 +36,7 @@ docker compose -f docker-compose.forward.yml up -d --build
 umask 077
 cp -n .env.enterprise.example "$HOME/.remoteflash-enterprise.env"
 chmod 600 "$HOME/.remoteflash-enterprise.env"
-# 编辑此文件：设置部署 ID、实际 IPv4，以及三个独立的随机值（各运行一次 openssl rand -hex 32）。
+# 编辑此文件：设置部署 ID、实际 IPv4、客户 API 的 HTTPS 地址，以及三个独立的随机值（各运行一次 openssl rand -hex 32）。
 docker compose --env-file "$HOME/.remoteflash-enterprise.env" -f docker-compose.enterprise.yml config --quiet
 docker compose --env-file "$HOME/.remoteflash-enterprise.env" -f docker-compose.enterprise.yml up -d --build
 curl --fail --retry 10 --retry-connrefused http://127.0.0.1:8080/healthz
@@ -44,7 +44,8 @@ curl --fail --retry 10 --retry-connrefused http://127.0.0.1:8080/healthz
 
 `REMOTEFLASH_PUBLIC_IP` 必须是控制端和共享主机都能访问的 IPv4；仅本机验证时保留 `127.0.0.1`。对客户端放行 Master 的 47810/TCP+UDP、47812/UDP（NAT 探测）及 Forwarder 的 47811/TCP+UDP、47813/TCP+UDP。此模板与 Legacy 或独立 Forward 的默认端口有冲突，请勿在同一服务器上用默认配置同时启动。
 
-- **客户 API：**服务器回环 `127.0.0.1:8080`。在服务器上用 HTTPS 反向代理公开此端口（例如将 `https://relay.example.com` 转发到 `http://127.0.0.1:8080`），不要代理管理端口。客户端选「企业服务」，中继地址填 `relay.example.com:47810`，账号服务使用 `https://relay.example.com`。
+- **客户 API：**服务器回环 `127.0.0.1:8080`。在服务器上用 HTTPS 反向代理公开此端口（例如将 `https://relay.example.com` 转发到 `http://127.0.0.1:8080`），不要代理管理端口。把 `REMOTEFLASH_PUBLIC_ORIGIN` 设为这个 HTTPS 地址（不带路径）；`REMOTEFLASH_PUBLIC_RELAY` 默认取同一主机加 Master 的 47810，中继域名与 API 域名不同时再单独设置。两者都以 `--public-origin` / `--public-relay` 传给 Master，缺省时 Master 照常启动，只是签发注册链接会返回 `409 public_origin_missing`。
+- **注册链接：**在控制台「注册链接」页签选组织、填备注、设使用次数和有效天数，并决定这台电脑是否允许远程他人，生成后把整条链接发给用户。用户在公司电脑上打开「设置 → 加入服务器 → 企业服务」，粘贴整条链接即可：中继端点、账号地址、部署 ID 和 issuer key 全部由服务器下发，不需要再手填中继。链接可随时撤销；已登记的设备可在控制台按设备修改控制策略，客户端在会话期间每分钟重读一次，撤销后会结束正在进行的出站会话。
 - **控制台：**服务器回环 `http://127.0.0.1:8081`，远程管理可用 `ssh -L 8081:127.0.0.1:8081 user@relay.example.com`。用 `REMOTEFLASH_ADMIN_KEY` 登录，确认 Forwarder 列表中出现 `<IPv4>:47811` 和 `<IPv4>:47813`（每个节点各有 UDP 和 TCP 登记），再在「账号」页创建首个账号；首个账号成为组织管理员。默认是密码登录，无需 IdP。
 - **增加 Forwarder：**复制模板中的 `forwarder2` 服务并改名，把 `--advertise-port` 和两条端口映射的主机侧端口都改为同一个未占用的端口（例如 47814），容器侧保持 47811。放行该端口的 TCP 和 UDP，再次运行 `up -d --build`。
 - **保留数据：**备份 `postgres-data`（数据库）、`master-data`（签名密钥）和环境文件，保持部署 ID 不变。停止时不要用 `down -v`，它会删除数据卷。

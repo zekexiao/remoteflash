@@ -735,6 +735,9 @@ public sealed partial class SessionViewModel : ObservableObject
         _cursorTimer.Start();
         if (_accountTicketInUse)
             Main.Preferences.StartAccountRefresh();
+        // While this computer controls others, keep the server's control
+        // policy current so a revocation ends the session.
+        Main.Preferences.StartPolicyRefresh();
     }
 
     [RelayCommand]

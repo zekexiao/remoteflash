@@ -1536,9 +1536,7 @@
   <data name="EnterpriseNoNode" xml:space="preserve"><value>企业服务暂时没有可用的中继节点，请稍后重试。</value></data>
   <data name="EnterpriseSetupRequired" xml:space="preserve"><value>连接前，请在设置中检查企业服务地址。</value></data>
   <data name="EnterpriseServerReady" xml:space="preserve"><value>企业服务器连接正常。</value></data>
-  <data name="CheckEnterpriseServer" xml:space="preserve"><value>检查企业服务器</value></data>
-  <data name="EnterpriseSignInAddress" xml:space="preserve"><value>企业服务登录地址（可选）</value></data>
-  <data name="EnterpriseSignInAddressHelp" xml:space="preserve"><value>留空时使用中继地址的主机名。如果管理员提供了单独的 HTTPS 登录地址，请在此填写。</value></data>
+  <data name="EnterpriseJoinRequired" xml:space="preserve"><value>请粘贴管理员发给你的注册链接来加入这台服务器。</value></data>
   <data name="OpenEnterpriseSettings" xml:space="preserve"><value>打开设置</value></data>
   <data name="RetryConnection" xml:space="preserve"><value>重试</value></data>
   <data name="EnterpriseEnrollmentRequired" xml:space="preserve"><value>共享前请在当前企业服务中登记此主机。</value></data>
@@ -1551,4 +1549,18 @@
   <data name="BrowserSignIn" xml:space="preserve"><value>在浏览器中登录</value></data>
   <data name="BrowserSignInConfirmation" xml:space="preserve"><value>请在浏览器打开的登录页面中输入此验证码：{0}</value></data>
   <data name="BrowserSignInUnavailable" xml:space="preserve"><value>无法打开登录页面。</value></data>
+  <data name="RegistrationLink" xml:space="preserve"><value>注册链接</value></data>
+  <data name="RegistrationLinkHelp" xml:space="preserve"><value>粘贴管理员发给你的链接。服务器会下发全部地址并登记这台电脑。</value></data>
+  <data name="RegistrationLinkExample" xml:space="preserve"><value>https://relay.example.com/join#…</value></data>
+  <data name="JoinServer" xml:space="preserve"><value>加入服务器</value></data>
+  <data name="TheRegistrationLinkIsEmpty" xml:space="preserve"><value>注册链接为空</value></data>
+  <data name="InvalidRegistrationLink" xml:space="preserve"><value>这不是有效的注册链接</value></data>
+  <data name="EnterpriseRequiresRegistrationLink" xml:space="preserve"><value>企业服务器请使用管理员发给你的注册链接加入。</value></data>
+  <data name="ReadingTheRegistrationLink" xml:space="preserve"><value>正在读取注册链接…</value></data>
+  <data name="RegisteringThisComputer" xml:space="preserve"><value>正在登记这台电脑…</value></data>
+  <data name="JoinedTheServer" xml:space="preserve"><value>已加入 {0}，设备 ID {1}。</value></data>
+  <data name="ServerConfiguredSignIn" xml:space="preserve"><value>已配置 {0}。登录后即可远程其他电脑。</value></data>
+  <data name="ControlPolicyControlledOnly" xml:space="preserve"><value>服务器只允许这台电脑被控，不能远程其他电脑。</value></data>
+  <data name="ControlPolicySignInRequired" xml:space="preserve"><value>登录后才能远程其他电脑。</value></data>
+  <data name="ControlPolicyMayControl" xml:space="preserve"><value>这台电脑可以远程其他电脑。</value></data>
 </root>

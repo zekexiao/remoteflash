@@ -230,10 +230,8 @@
               <ComboBoxItem Content="{x:Static loc:Strings.ConnectionModeEnterprise}" />
             </ComboBox>
             <TextBlock IsVisible="{Binding UseServer}" Text="{Binding CapabilityText}" Classes="secondary" TextWrapping="Wrap" />
-            <Button IsVisible="{Binding IsEnterprise}" Content="{x:Static loc:Strings.CheckEnterpriseServer}"
-                    Command="{Binding RefreshCapabilitiesCommand}" />
 
-            <StackPanel Spacing="6">
+            <StackPanel Spacing="6" IsVisible="{Binding ShowRelayLinkInput}">
               <TextBlock Text="{x:Static loc:Strings.RelayConnectionStringHelp}" Classes="section" />
               <Grid ColumnDefinitions="*,8,Auto,8,Auto">
                 <TextBox Grid.Column="0" Text="{Binding RelayLinkInput}" PasswordChar="●"
@@ -244,21 +242,32 @@
               <TextBlock Text="{Binding RelayLinkStatus}" Classes="muted" TextWrapping="Wrap" />
             </StackPanel>
 
-            <StackPanel Spacing="6" IsVisible="{Binding UseServer}">
+            <!-- Enterprise: the registration link is the only input. Everything
+                 else (relay address, sign-in address, deployment identity and
+                 the control policy) comes from the server. -->
+            <StackPanel Spacing="6" IsVisible="{Binding ShowJoinSection}">
+              <TextBlock Text="{x:Static loc:Strings.RegistrationLink}" Classes="section" />
+              <TextBlock Text="{x:Static loc:Strings.RegistrationLinkHelp}" Classes="muted" TextWrapping="Wrap" />
+              <Grid ColumnDefinitions="*,8,Auto">
+                <TextBox Grid.Column="0" Text="{Binding JoinLinkInput}" PasswordChar="●"
+                         PlaceholderText="{x:Static loc:Strings.RegistrationLinkExample}" />
+                <Button Grid.Column="2" Content="{x:Static loc:Strings.JoinServer}" Classes="primary"
+                        Command="{Binding JoinServerCommand}" IsEnabled="{Binding !JoinBusy}" />
+              </Grid>
+              <TextBlock Text="{Binding JoinStatus}" Classes="muted" TextWrapping="Wrap" />
+              <TextBlock Text="{Binding ControlPolicyText}" Classes="muted" TextWrapping="Wrap" />
+            </StackPanel>
+
+            <StackPanel Spacing="6" IsVisible="{Binding ShowRelayAddressInput}">
               <TextBlock Text="{x:Static loc:Strings.RelayAddress}" Classes="section" />
               <TextBox Text="{Binding RelayAddress}" PlaceholderText="relay.example.com" />
-            </StackPanel>
-            <StackPanel Spacing="6" IsVisible="{Binding IsEnterprise}">
-              <TextBlock Text="{x:Static loc:Strings.EnterpriseSignInAddress}" Classes="section" />
-              <TextBox Text="{Binding EnterpriseAccountOrigin}" PlaceholderText="https://enterprise.example.com" />
-              <TextBlock Text="{x:Static loc:Strings.EnterpriseSignInAddressHelp}" Classes="muted" TextWrapping="Wrap" />
             </StackPanel>
             <StackPanel Spacing="6" IsVisible="{Binding ShowRelayKey}">
               <TextBlock Text="{x:Static loc:Strings.RelayAccessKeyHelp}" Classes="section" />
               <TextBox Text="{Binding RelayKey}" PasswordChar="●" />
             </StackPanel>
 
-            <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding UseServer}">
+            <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding ShowRelayAddressInput}">
               <Button Content="{x:Static loc:Strings.TestRelay}" Command="{Binding ProbeMasterRelayCommand}"
                       IsEnabled="{Binding !RelayProbeBusy}" />
               <Button Content="{x:Static loc:Strings.CopyRelayConnectionString}" Classes="ghost" Click="CopyRelayLink_Click" />

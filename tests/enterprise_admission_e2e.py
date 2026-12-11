@@ -1,5 +1,6 @@
 """Verify enterprise listener separation and mandatory network admission."""
 
+import base64
 import json
 import os
 from pathlib import Path
@@ -25,6 +26,7 @@ def main():
         log = Path(temp) / "master.log"
         args = [str(exe), "--mode", "enterprise", "--deployment-id", "enterprise-admission-test",
                 "--port", str(relay), "--public-addr", loopback(public), "--admin-addr", loopback(admin),
+                "--public-origin", "http://" + loopback(public),
                 "--account-dir", str(Path(temp) / "account"), "--forwarder-secret", "test-worker",
                 "--admin-key", "test-admin"]
         env = {**os.environ, "REMOTEFLASH_POSTGRES": postgres}
@@ -102,6 +104,49 @@ def main():
             assert status == 200 and session["user"]["email"] == "first@example.com"
             status, me = http_json(customer + "/v1/me", headers={"Authorization": "Bearer " + session["token"]})
             assert status == 200 and me["user"]["email"] == "first@example.com"
+
+            # One registration link carries the whole server configuration and
+            # enrolls the computer, so a client never types a relay address.
+            user_headers = {"Authorization": "Bearer " + session["token"]}
+            org = created["org"]
+            assert http_json(customer + f"/admin/v1/orgs/{org}/join-links", accept_error=True)[0] == 404
+            status, link = http_json(private + f"/admin/v1/orgs/{org}/join-links", "POST",
+                                     {"name": "lab", "max_uses": 1, "expires_in": 3600, "allow_control": False},
+                                     user_headers)
+            assert status == 201, link
+            assert link["url"] == customer + "/join#" + link["token"] and len(link["token"]) == 43
+            assert http_json(customer + "/v1/join", "POST", {"token": "x" * 43}, accept_error=True)[0] == 404
+            status, info = http_json(customer + "/v1/join", "POST", {"token": link["token"]})
+            assert status == 200 and info["deployment_id"] == "enterprise-admission-test"
+            assert len(info["issuer_key"]) == 64 and info["relay"] == f"127.0.0.1:{relay}"
+            assert info["account_origin"] == customer and not info["allow_control"]
+
+            host_key = base64.b64encode(bytes(range(32))).decode()
+            status, claim = http_json(customer + "/v1/join/claim", "POST",
+                                      {"token": link["token"], "host_key": host_key, "name": "pc-1"})
+            assert status == 201, claim
+            assert len(claim["device_id"]) == 9 and claim["cert"] and not claim["allow_control"]
+            assert http_json(customer + "/v1/join/claim", "POST",
+                             {"token": link["token"], "host_key": host_key, "name": "pc-2"},
+                             accept_error=True)[0] == 404
+
+            policy_body = {"device_id": claim["device_id"], "refresh_token": claim["refresh_token"],
+                           "host_key": host_key}
+            status, policy = http_json(customer + "/v1/device/policy", "POST", policy_body)
+            assert status == 200 and not policy["allow_control"]
+            assert http_json(customer + "/v1/device/policy", "POST",
+                             {**policy_body, "refresh_token": "wrong"}, accept_error=True)[0] == 401
+            status, _ = http_json(private + f"/admin/v1/orgs/{org}/devices/{claim['device_id']}/control", "PUT",
+                                  {"allow_control": True}, user_headers)
+            assert status == 200
+            status, policy = http_json(customer + "/v1/device/policy", "POST", policy_body)
+            assert status == 200 and policy["allow_control"]
+            status, devices = http_json(customer + "/v1/devices", headers=user_headers)
+            assert status == 200 and any(d["device_id"] == claim["device_id"] for d in devices["devices"])
+            status, _ = http_json(private + f"/admin/v1/orgs/{org}/join-links/{link['id']}/revoke", "POST", {},
+                                  user_headers)
+            assert status == 200 and http_json(customer + "/v1/join", "POST", {"token": link["token"]},
+                                               accept_error=True)[0] == 404
             for request, reject in ((REGISTER, ACK), (LOOKUP, REPLY)):
                 for message in (request, authenticated(request)):
                     with socket.socket(type=socket.SOCK_DGRAM) as udp, \
