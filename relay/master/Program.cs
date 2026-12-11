@@ -37,41 +37,17 @@ internal static class Program
         Store? store = null;
         try
         {
-            if (config.ImportSqlite.Length > 0)
-            {
-                var seed = Path.Combine(config.AccountDir, AccountService.KeyFilename);
-                if (!File.Exists(seed) || new FileInfo(seed).Length != 32)
-                {
-                    throw new InvalidOperationException("--import-sqlite requires the existing 32-byte account signing key");
-                }
-            }
-            store = config.Enterprise
-                ? Store.OpenPostgres(config.Postgres, config.DeploymentId)
-                : Store.Open(config.DatabasePath);
+            store = Store.OpenPostgres(config.Postgres, config.DeploymentId);
+            var organizations = new EnterpriseDirectory(store);
+            organizations.BindIdentityProvider(config.OidcIssuer, config.OidcClient);
 
-            if (config.ImportSqlite.Length > 0)
-            {
-                store!.ImportLegacySqlite(config.ImportSqlite);
-                Console.WriteLine("Imported legacy SQLite data into PostgreSQL");
-                return 0;
-            }
-
-            var organizations = config.Enterprise ? new EnterpriseDirectory(store!) : null;
-            organizations?.BindIdentityProvider(config.OidcIssuer, config.OidcClient);
-            AccountService? account = null;
-            if (config.AccountDir.Length > 0)
-            {
-                account = new AccountService(config.AccountDir, config.TicketTtl, store!);
-                if (config.AccountPublicKey.Length > 0 &&
-                    !config.AccountPublicKey.AsSpan().SequenceEqual(account.PublicKey))
-                {
-                    throw new InvalidOperationException(
-                        "--account-pubkey does not match the signing key in --account-dir");
-                }
-                config.AccountPublicKey = account.PublicKey;
-                Console.WriteLine(
-                    $"account control plane enabled (public key {Convert.ToBase64String(account.PublicKey)})");
-            }
+            // The account signing key lives in --account-dir; the relay data
+            // plane verifies device certificates and session grants with the
+            // public half, so it is filled in here instead of on the command line.
+            var account = new AccountService(config.AccountDir, store);
+            config.AccountPublicKey = account.PublicKey;
+            Console.WriteLine(
+                $"account control plane enabled (public key {Convert.ToBase64String(account.PublicKey)})");
 
             var master = new Master(config)
             {
@@ -92,7 +68,7 @@ internal static class Program
                 // registries; forget-id clears both so a deleted device cannot
                 // keep a plan slot or resolve through a stale binding.
                 bool forgotBinding = master.ForgetId(config.ForgetId);
-                bool forgotDevice = account?.TryDeleteDevice(config.ForgetId) ?? false;
+                bool forgotDevice = account.TryDeleteDevice(config.ForgetId);
                 if (!forgotBinding && !forgotDevice)
                 {
                     throw new InvalidOperationException($"id {config.ForgetId} is not bound");
@@ -101,14 +77,6 @@ internal static class Program
                 return 0;
             }
 
-            if (config.AccountPublicKey.Length > 0 && account is null)
-            {
-                Console.WriteLine("account authentication enabled (ed25519 tickets required)");
-            }
-            else if (config.AccessKey.Length > 0)
-            {
-                Console.WriteLine("deployment access key enabled");
-            }
             if (config.TokenSecret.Length > 0)
             {
                 Console.WriteLine("relay tokens are HMAC-protected");
@@ -116,7 +84,7 @@ internal static class Program
 
             using var shutdown = new CancellationTokenSource();
             using var oidc = config.OidcIssuer.Length == 0 ? null : new OidcLogin(config);
-            var password = config.Enterprise && config.OidcIssuer.Length == 0 ? new PasswordSignIn() : null;
+            var password = config.OidcIssuer.Length == 0 ? new PasswordSignIn() : null;
             var admin = new AdminServer(master, oidc: oidc, password: password);
             var customer = new AdminServer(master, publicListener: true, oidc: oidc, password: password);
             try

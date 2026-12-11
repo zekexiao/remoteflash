@@ -1,12 +1,9 @@
-// Built-in account control plane. Accounts, enrollments, device certificates,
-// device lists, shares and session tickets are served by remoteflash_master on
-// the admin HTTP listener. The relay data plane still verifies signed
-// certificates and tickets only; it never queries the account store while
-// forwarding traffic.
+// Built-in account control plane: accounts, device certificates and session
+// grants. The relay data plane verifies signed certificates and grants only; it
+// never queries the account store while forwarding traffic.
 //
-// The ed25519 key is stored as a raw 32-byte seed in account.ed25519, the same
-// format account/server.py wrote, so an existing key directory can be reused.
-// Users, sessions, devices, enrollments and shares live in the master SQLite
+// The ed25519 key is stored as a raw 32-byte seed in account.ed25519. Users,
+// sessions, devices and revocation cutoffs live in the master PostgreSQL
 // database.
 
 using System.Data.Common;
@@ -31,15 +28,8 @@ public sealed class AccountData
     [JsonPropertyName("devices")]
     public Dictionary<string, AccountDevice> Devices { get; set; } = new(StringComparer.Ordinal);
 
-    [JsonPropertyName("enrollments")]
-    public Dictionary<string, AccountEnrollment> Enrollments { get; set; } = new(StringComparer.Ordinal);
-
-    /// <summary>Keyed by deviceId + "/" + userId.</summary>
-    [JsonPropertyName("shares")]
-    public Dictionary<string, string> Shares { get; set; } = new(StringComparer.Ordinal);
-
     /// <summary>
-    /// Revocation cutoffs (unix seconds). Signed certificates and tickets are
+    /// Revocation cutoffs (unix seconds). Signed certificates are
     /// offline-verifiable, so the relay cannot learn about a deleted device or
     /// a disabled account any other way: anything issued before the cutoff is
     /// rejected even though its signature still verifies.
@@ -50,22 +40,7 @@ public sealed class AccountData
     [JsonPropertyName("revoked_tenants")]
     public Dictionary<string, long> RevokedTenants { get; set; } = new(StringComparer.Ordinal);
 
-    [JsonPropertyName("revoked_users")]
-    public Dictionary<string, long> RevokedUsers { get; set; } = new(StringComparer.Ordinal);
-
     public static AccountData Create() => new();
-
-    public void EnsureMaps()
-    {
-        Users ??= new(StringComparer.Ordinal);
-        Sessions ??= new(StringComparer.Ordinal);
-        Devices ??= new(StringComparer.Ordinal);
-        Enrollments ??= new(StringComparer.Ordinal);
-        Shares ??= new(StringComparer.Ordinal);
-        RevokedDevices ??= new(StringComparer.Ordinal);
-        RevokedTenants ??= new(StringComparer.Ordinal);
-        RevokedUsers ??= new(StringComparer.Ordinal);
-    }
 }
 
 public sealed class AccountUser
@@ -99,18 +74,8 @@ public sealed class AccountDevice
     [JsonPropertyName("last_seen")] public long LastSeen { get; set; }
 }
 
-public sealed class AccountEnrollment
+public sealed class AccountPlan(ushort maxBitrateMbps)
 {
-    [JsonPropertyName("user_id")] public string UserId { get; set; } = "";
-    [JsonPropertyName("name")] public string Name { get; set; } = "";
-    [JsonPropertyName("created_at")] public long CreatedAt { get; set; }
-    [JsonPropertyName("expires_at")] public long ExpiresAt { get; set; }
-    [JsonPropertyName("used")] public bool Used { get; set; }
-}
-
-public sealed class AccountPlan(int maxDevices, ushort maxBitrateMbps)
-{
-    public int MaxDevices { get; } = maxDevices;
     public ushort MaxBitrateMbps { get; } = maxBitrateMbps;
 }
 
@@ -131,13 +96,6 @@ public sealed class AccountRefreshResult
     [JsonPropertyName("plan")] public string Plan { get; set; } = "";
 }
 
-public sealed class AccountTicketResult
-{
-    [JsonPropertyName("device_id")] public string DeviceId { get; set; } = "";
-    [JsonPropertyName("ticket")] public string Ticket { get; set; } = "";
-    [JsonPropertyName("expires_at")] public long ExpiresAt { get; set; }
-}
-
 public sealed class AccountDeviceView
 {
     [JsonPropertyName("device_id")] public string DeviceId { get; set; } = "";
@@ -149,7 +107,6 @@ public sealed class AccountDeviceView
 
 public sealed record AccountPublicUser(string Id, string Email, string Plan,
     [property: JsonPropertyName("tenant_id")] string TenantId,
-    [property: JsonPropertyName("max_devices")] int MaxDevices,
     [property: JsonPropertyName("max_bitrate_mbps")] ushort MaxBitrateMbps);
 
 public sealed record AccountAdminUser(string Id, string Email, string Plan, string Status,
@@ -162,14 +119,9 @@ public sealed record AccountAdminDevice(
     [property: JsonPropertyName("created_at")] long CreatedAt,
     [property: JsonPropertyName("last_seen")] long LastSeen);
 
-public sealed record AccountAdminShare(
-    [property: JsonPropertyName("device_id")] string DeviceId,
-    [property: JsonPropertyName("user_id")] string UserId, string Email, string Permission);
+public sealed record AccountAdminSnapshot(List<AccountAdminUser> Users, List<AccountAdminDevice> Devices);
 
-public sealed record AccountAdminSnapshot(
-    List<AccountAdminUser> Users, List<AccountAdminDevice> Devices, List<AccountAdminShare> Shares);
-
-public sealed record AccountStats(int Users, int Devices, int Shares);
+public sealed record AccountStats(int Users, int Devices);
 
 public sealed class AccountException(int status, string code, string message) : Exception(message)
 {
@@ -179,9 +131,7 @@ public sealed class AccountException(int status, string code, string message) : 
 
 public sealed partial class AccountService
 {
-    public const int DefaultTicketTtl = 3600;
     public const int SessionTtl = 30 * 24 * 3600;
-    public const int EnrollmentTtl = 10 * 60;
     public const int DeviceCertTtl = 90 * 24 * 3600;
     public const int DefaultIterations = 210_000;
     public const int MaxBody = 64 << 10;
@@ -192,12 +142,11 @@ public sealed partial class AccountService
 
     public const string KeyFilename = "account.ed25519";
     public const string PublicFilename = "account.pub";
-    private const string LegacyDataFilename = "account.json";
 
     public static readonly Dictionary<string, AccountPlan> Plans = new(StringComparer.Ordinal)
     {
-        ["free"] = new(2, 3),
-        ["pro"] = new(20, 30),
+        ["free"] = new(2),
+        ["pro"] = new(20),
     };
 
     [GeneratedRegex(@"^[^@\s]+@[^@\s]+\.[^@\s]+$")]
@@ -208,8 +157,7 @@ public sealed partial class AccountService
 
     private readonly object _gate = new();
     private readonly string _dir;
-    private Store? _store;
-    private readonly long _ticketTtl;
+    private readonly Store _store;
     private readonly Ed25519PrivateKeyParameters _private;
     private int _iterations = DefaultIterations;
     private AccountData _data = AccountData.Create();
@@ -217,7 +165,7 @@ public sealed partial class AccountService
     public byte[] PublicKey { get; }
     public string Directory => _dir;
 
-    public AccountService(string dir, int ticketTtl, Store store)
+    public AccountService(string dir, Store store)
     {
         if (dir.Length == 0)
         {
@@ -225,18 +173,11 @@ public sealed partial class AccountService
         }
         _dir = dir;
         _store = store;
-        _ticketTtl = ticketTtl <= 0 ? DefaultTicketTtl : ticketTtl;
         System.IO.Directory.CreateDirectory(dir);
         (_private, byte[] publicKey) = LoadAccountKey(dir);
         PublicKey = publicKey;
 
-        (_data, bool found) = store.LoadAccount();
-        if (!found && File.Exists(System.IO.Path.Combine(dir, LegacyDataFilename)))
-        {
-            throw new InvalidOperationException(
-                $"{LegacyDataFilename} in {dir} was never imported into {store.Path}; " +
-                "upgrade through the previous release first so it imports the account data");
-        }
+        _data = store.LoadAccount();
         if (PruneLocked())
         {
             try
@@ -320,10 +261,6 @@ public sealed partial class AccountService
 
     private void SaveLocked()
     {
-        if (_store is null)
-        {
-            throw new InvalidOperationException("persistence is disabled");
-        }
         _store.SaveAccount(_data);
     }
 
@@ -336,10 +273,7 @@ public sealed partial class AccountService
     public static ushort MaxBitrateForPlan(string plan) =>
         (Plans.TryGetValue(plan, out AccountPlan? value) ? value : Plans["free"]).MaxBitrateMbps;
 
-    public static int MaxDevicesForPlan(string plan) =>
-        (Plans.TryGetValue(plan, out AccountPlan? value) ? value : Plans["free"]).MaxDevices;
-
-    /// <summary>PBKDF2-HMAC-SHA256, 32-byte output, identical to the retired Go master.</summary>
+    /// <summary>PBKDF2-HMAC-SHA256, 32-byte output.</summary>
     public static byte[] Pbkdf2Sha256(byte[] password, byte[] salt, int iterations, int keyLength = 32)
     {
         if (iterations <= 0 || keyLength <= 0)
@@ -359,19 +293,6 @@ public sealed partial class AccountService
             }
         }
         return null;
-    }
-
-    private int CountDevicesLocked(string userId)
-    {
-        int count = 0;
-        foreach (AccountDevice device in _data.Devices.Values)
-        {
-            if (device.UserId == userId)
-            {
-                count++;
-            }
-        }
-        return count;
     }
 
     private string IssueSessionLocked(string userId)
@@ -414,31 +335,6 @@ public sealed partial class AccountService
         };
     }
 
-    public (AccountUser User, string Token) Signup(string email, string password)
-    {
-        var user = CreateUser(email, password);
-        lock (_gate)
-        {
-            if (FindUserByEmailLocked(user.Email) is not null)
-            {
-                throw new AccountException(409, "email_taken", "该邮箱已注册");
-            }
-            _data.Users[user.Id] = user;
-            string token = IssueSessionLocked(user.Id);
-            try
-            {
-                SaveLocked();
-            }
-            catch
-            {
-                _data.Users.Remove(user.Id);
-                _data.Sessions.Remove(Sha256Hex(token));
-                throw;
-            }
-            return (Clone(user), token);
-        }
-    }
-
     internal T ProvisionUser<T>(string email, string password, Func<DbTransaction, AccountUser, T> provision)
     {
         var user = CreateUser(email, password);
@@ -446,7 +342,7 @@ public sealed partial class AccountService
         {
             if (FindUserByEmailLocked(user.Email) is not null)
                 throw new AccountException(409, "email_taken", "该邮箱已注册");
-            var result = _store!.EnterpriseTransaction(tx =>
+            var result = _store.EnterpriseTransaction(tx =>
             {
                 _store.InsertAccountUser(tx, user);
                 return provision(tx, user);
@@ -493,29 +389,6 @@ public sealed partial class AccountService
                 throw new AccountException(403, "disabled", "账号已停用");
             }
             return Clone(current);
-        }
-    }
-
-    public (AccountUser User, string Token) Login(string email, string password)
-    {
-        AccountUser stored = VerifyCredentials(email, password);
-        lock (_gate)
-        {
-            if (!_data.Users.TryGetValue(stored.Id, out AccountUser? current) || current.Status != "active")
-            {
-                throw new AccountException(403, "disabled", "账号已停用");
-            }
-            string token = IssueSessionLocked(stored.Id);
-            try
-            {
-                SaveLocked();
-            }
-            catch
-            {
-                _data.Sessions.Remove(Sha256Hex(token));
-                throw;
-            }
-            return (Clone(stored), token);
         }
     }
 
@@ -575,39 +448,6 @@ public sealed partial class AccountService
         }
     }
 
-    public string CreateEnrollment(string userId, string name)
-    {
-        byte[] raw = RandomNumberGenerator.GetBytes(6);
-        string code = $"{raw[0]:X2}{raw[1]:X2}-{raw[2]:X2}{raw[3]:X2}-{raw[4]:X2}{raw[5]:X2}";
-        name = name.Trim();
-        if (name.Length == 0)
-        {
-            name = "未命名设备";
-        }
-        name = CapRunes(name, MaxNameLength);
-        long now = Now();
-        lock (_gate)
-        {
-            _data.Enrollments[Sha256Hex(code)] = new AccountEnrollment
-            {
-                UserId = userId,
-                Name = name,
-                CreatedAt = now,
-                ExpiresAt = now + EnrollmentTtl,
-            };
-            try
-            {
-                SaveLocked();
-            }
-            catch
-            {
-                _data.Enrollments.Remove(Sha256Hex(code));
-                throw;
-            }
-            return code;
-        }
-    }
-
     private string NewDeviceIdLocked()
     {
         for (int attempt = 0; attempt < 100; attempt++)
@@ -623,66 +463,48 @@ public sealed partial class AccountService
         throw new AccountException(503, "id_space_exhausted", "设备 ID 空间已满");
     }
 
-    public AccountClaim Claim(string code, byte[] hostKey, string wantedId, EnterpriseDirectory? organizations = null,
-        bool enforcePlanLimit = true)
+    /// <summary>
+    /// Registers a computer for an organization member and issues its device
+    /// certificate and refresh credential. Only a join link reaches this: the
+    /// master never registers a device from an unauthenticated request.
+    /// </summary>
+    public AccountClaim ClaimDevice(string ownerId, string name, byte[] hostKey, EnterpriseDirectory organizations)
     {
         if (hostKey.Length != Wire.IdentityKeySize)
         {
             throw new AccountException(400, "bad_host_key", "主机公钥长度不正确");
         }
-        string normalized = code.Trim().ToUpperInvariant();
-        if (normalized.Length == 0)
+        name = name.Trim();
+        if (name.Length == 0)
         {
-            throw new AccountException(400, "bad_code", "注册码无效或已过期");
+            name = "未命名设备";
         }
-        string codeHash = Sha256Hex(normalized);
+        name = CapRunes(name, MaxNameLength);
         long now = Now();
 
-        string deviceId;
-        string tenant;
-        string plan;
-        string userId;
         lock (_gate)
         {
-            if (!_data.Enrollments.TryGetValue(codeHash, out AccountEnrollment? enrollment) ||
-                enrollment.Used || enrollment.ExpiresAt <= now)
+            if (!_data.Users.TryGetValue(ownerId, out AccountUser? user))
             {
-                throw new AccountException(400, "bad_code", "注册码无效或已过期");
-            }
-            if (!_data.Users.TryGetValue(enrollment.UserId, out AccountUser? user))
-            {
-                throw new AccountException(400, "bad_code", "注册码无效或已过期");
+                throw new AccountException(403, "forbidden", "Device owner has no organization membership");
             }
             if (user.Status != "active")
             {
                 throw new AccountException(403, "disabled", "账号已停用");
             }
-            if (enforcePlanLimit && CountDevicesLocked(user.Id) >= MaxDevicesForPlan(user.Plan))
-            {
-                throw new AccountException(402, "device_limit", "当前套餐的设备数已用完");
-            }
             byte[] tenantId = DeviceTenant(user, organizations);
-            deviceId = "";
-            if (Protocol.ValidId(wantedId) && !_data.Devices.ContainsKey(wantedId))
-            {
-                deviceId = wantedId;
-            }
-            if (deviceId.Length == 0)
-            {
-                deviceId = NewDeviceIdLocked();
-            }
+            string deviceId = NewDeviceIdLocked();
             string refresh = Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
             _data.Devices[deviceId] = new AccountDevice
             {
                 DeviceId = deviceId,
                 HostKey = (byte[])hostKey.Clone(),
                 UserId = user.Id,
-                Name = enrollment.Name,
+                Name = name,
                 RefreshHash = Sha256Hex(refresh),
                 CreatedAt = now,
                 LastSeen = now,
             };
-            enrollment.Used = true;
             try
             {
                 SaveLocked();
@@ -690,31 +512,27 @@ public sealed partial class AccountService
             catch
             {
                 _data.Devices.Remove(deviceId);
-                enrollment.Used = false;
                 throw;
             }
-            tenant = Convert.ToBase64String(tenantId);
-            plan = user.Plan;
-            userId = user.Id;
-            byte[] cert = MakeDeviceCert(deviceId, hostKey, tenantId, MaxBitrateForPlan(plan));
+            byte[] cert = MakeDeviceCert(deviceId, hostKey, tenantId, MaxBitrateForPlan(user.Plan));
             return new AccountClaim
             {
                 DeviceId = deviceId,
                 Cert = Convert.ToBase64String(cert),
                 RefreshToken = refresh,
-                UserId = userId,
-                TenantId = tenant,
-                Plan = plan,
+                UserId = user.Id,
+                TenantId = Convert.ToBase64String(tenantId),
+                Plan = user.Plan,
             };
         }
     }
 
-    private static byte[] DeviceTenant(AccountUser user, EnterpriseDirectory? organizations) =>
-        organizations is null ? user.TenantId : Convert.FromHexString(organizations.OrganizationFor(user.Id)?.Id ??
+    private static byte[] DeviceTenant(AccountUser user, EnterpriseDirectory organizations) =>
+        Convert.FromHexString(organizations.OrganizationFor(user.Id)?.Id ??
             throw new AccountException(403, "forbidden", "Device owner has no organization membership"));
 
     public AccountRefreshResult RefreshCert(string deviceId, string refresh, byte[] hostKey,
-        EnterpriseDirectory? organizations = null)
+        EnterpriseDirectory organizations)
     {
         lock (_gate)
         {
@@ -763,24 +581,6 @@ public sealed partial class AccountService
         }
     }
 
-    public static string ShareKey(string deviceId, string userId) => deviceId + "/" + userId;
-
-    /// <summary>
-    /// The truncated SHA-256 of the account id that MakeTicket writes into the
-    /// wire format. Revocation cutoffs use the same 16-byte key so the relay can
-    /// match a ticket without knowing the account table.
-    /// </summary>
-    public static string TicketUserKey(string userId)
-    {
-        byte[] digest = SHA256.HashData(Encoding.UTF8.GetBytes(userId));
-        return Convert.ToHexString(digest.AsSpan(0, 16)).ToLowerInvariant();
-    }
-
-    private static bool RevokedBeforeCutoff(Dictionary<string, long> cutoffs, string key, ulong issuedAt)
-    {
-        return cutoffs.TryGetValue(key, out long cutoff) && issuedAt < (ulong)cutoff;
-    }
-
     /// <summary>
     /// Reports whether a device certificate was invalidated by deleting the
     /// device or by disabling the account that owns its tenant.
@@ -798,134 +598,9 @@ public sealed partial class AccountService
         }
     }
 
-    public bool RevokedTicket(string deviceId, ReadOnlySpan<byte> userId, ReadOnlySpan<byte> tenant, ulong issuedAt)
+    private static bool RevokedBeforeCutoff(Dictionary<string, long> cutoffs, string key, ulong issuedAt)
     {
-        if (deviceId.Length == 0)
-        {
-            return true;
-        }
-        lock (_gate)
-        {
-            return RevokedBeforeCutoff(_data.RevokedDevices, deviceId, issuedAt) ||
-                   RevokedBeforeCutoff(_data.RevokedUsers, Hex(userId), issuedAt) ||
-                   RevokedBeforeCutoff(_data.RevokedTenants, Hex(tenant), issuedAt);
-        }
-    }
-
-    public List<AccountDeviceView> DevicesFor(string userId)
-    {
-        lock (_gate)
-        {
-            if (!_data.Users.TryGetValue(userId, out AccountUser? user))
-            {
-                return [];
-            }
-            var output = new List<AccountDeviceView>();
-            foreach (AccountDevice device in _data.Devices.Values)
-            {
-                if (device.UserId == userId)
-                {
-                    output.Add(new AccountDeviceView
-                    {
-                        DeviceId = device.DeviceId,
-                        Name = device.Name,
-                        Owner = true,
-                        Permission = "control",
-                        Plan = user.Plan,
-                    });
-                    continue;
-                }
-                if (_data.Shares.TryGetValue(ShareKey(device.DeviceId, userId), out string? permission))
-                {
-                    output.Add(new AccountDeviceView
-                    {
-                        DeviceId = device.DeviceId,
-                        Name = device.Name,
-                        Owner = false,
-                        Permission = permission,
-                    });
-                }
-            }
-            output.Sort((left, right) => string.CompareOrdinal(left.DeviceId, right.DeviceId));
-            return output;
-        }
-    }
-
-    public AccountTicketResult TicketFor(string userId, string deviceId, bool enterpriseAcl = false)
-    {
-        byte[] tenant;
-        ushort bitrate;
-        long expires;
-        lock (_gate)
-        {
-            if (!_data.Devices.TryGetValue(deviceId, out AccountDevice? device))
-            {
-                throw new AccountException(404, "not_found", "设备不存在");
-            }
-            bool shared = _data.Shares.ContainsKey(ShareKey(deviceId, userId));
-            if (device.UserId != userId && !shared && !enterpriseAcl)
-            {
-                throw new AccountException(403, "forbidden", "没有该设备的访问权限");
-            }
-            if (!_data.Users.TryGetValue(device.UserId, out AccountUser? owner))
-            {
-                throw new AccountException(404, "not_found", "设备不存在");
-            }
-            if (owner.Status != "active")
-            {
-                throw new AccountException(403, "disabled", "设备所属账号已停用");
-            }
-            tenant = (byte[])owner.TenantId.Clone();
-            bitrate = MaxBitrateForPlan(owner.Plan);
-            expires = Now() + _ticketTtl;
-        }
-        byte[] ticket = MakeTicket(deviceId, userId, tenant, bitrate, expires);
-        return new AccountTicketResult
-        {
-            DeviceId = deviceId,
-            Ticket = Convert.ToBase64String(ticket),
-            ExpiresAt = expires,
-        };
-    }
-
-    public void Share(string ownerId, string deviceId, string email, string permission)
-    {
-        if (permission != "view" && permission != "control")
-        {
-            throw new AccountException(400, "bad_permission", "权限只能是 view 或 control");
-        }
-        email = email.Trim().ToLowerInvariant();
-        lock (_gate)
-        {
-            if (!_data.Devices.TryGetValue(deviceId, out AccountDevice? device) || device.UserId != ownerId)
-            {
-                throw new AccountException(404, "not_found", "设备不存在");
-            }
-            AccountUser? grantee = FindUserByEmailLocked(email);
-            if (grantee is null)
-            {
-                throw new AccountException(404, "no_such_user", "该邮箱尚未注册");
-            }
-            if (grantee.Id == ownerId)
-            {
-                throw new AccountException(400, "self_share", "不能共享给自己");
-            }
-            _data.Shares[ShareKey(deviceId, grantee.Id)] = permission;
-            SaveLocked();
-        }
-    }
-
-    /// <summary>Revokes one share grant. Used by the admin console.</summary>
-    public void RemoveShare(string deviceId, string userId)
-    {
-        lock (_gate)
-        {
-            if (!_data.Shares.Remove(ShareKey(deviceId, userId)))
-            {
-                throw new AccountException(404, "not_found", "共享不存在");
-            }
-            SaveLocked();
-        }
+        return cutoffs.TryGetValue(key, out long cutoff) && issuedAt < (ulong)cutoff;
     }
 
     public void SetPlan(string userId, string plan)
@@ -964,7 +639,6 @@ public sealed partial class AccountService
                 // change; wire timestamps have one-second resolution.
                 long cutoff = Now() + 1;
                 _data.RevokedTenants[Hex(user.TenantId)] = cutoff;
-                _data.RevokedUsers[TicketUserKey(userId)] = cutoff;
                 foreach (string hash in _data.Sessions
                              .Where(entry => entry.Value.UserId == userId)
                              .Select(entry => entry.Key)
@@ -1024,10 +698,7 @@ public sealed partial class AccountService
         }
     }
 
-    /// <summary>
-    /// Owner deletion from the client. A user may unregister a device they own,
-    /// which also frees the plan slot; shared grantees cannot delete it.
-    /// </summary>
+    /// <summary>Owner deletion from the client.</summary>
     public void DeleteDeviceForOwner(string userId, string deviceId)
     {
         lock (_gate)
@@ -1063,11 +734,6 @@ public sealed partial class AccountService
     {
         _data.RevokedDevices[deviceId] = Now() + 1;
         _data.Devices.Remove(deviceId);
-        string prefix = deviceId + "/";
-        foreach (string key in _data.Shares.Keys.Where(key => key.StartsWith(prefix, StringComparison.Ordinal)).ToList())
-        {
-            _data.Shares.Remove(key);
-        }
     }
 
     public AccountAdminSnapshot AdminSnapshot()
@@ -1086,23 +752,9 @@ public sealed partial class AccountService
                 devices.Add(new AccountAdminDevice(device.DeviceId, device.UserId, device.Name,
                     device.CreatedAt, device.LastSeen));
             }
-            var shares = new List<AccountAdminShare>(_data.Shares.Count);
-            foreach (var (key, permission) in _data.Shares)
-            {
-                int slash = key.IndexOf('/');
-                if (slash <= 0)
-                {
-                    continue;
-                }
-                string deviceId = key[..slash];
-                string userId = key[(slash + 1)..];
-                string email = _data.Users.TryGetValue(userId, out AccountUser? grantee) ? grantee.Email : "";
-                shares.Add(new AccountAdminShare(deviceId, userId, email, permission));
-            }
             users.Sort((left, right) => left.CreatedAt.CompareTo(right.CreatedAt));
             devices.Sort((left, right) => left.CreatedAt.CompareTo(right.CreatedAt));
-            shares.Sort((left, right) => string.CompareOrdinal(left.DeviceId, right.DeviceId));
-            return new AccountAdminSnapshot(users, devices, shares);
+            return new AccountAdminSnapshot(users, devices);
         }
     }
 
@@ -1110,13 +762,13 @@ public sealed partial class AccountService
     {
         lock (_gate)
         {
-            return new AccountStats(_data.Users.Count, _data.Devices.Count, _data.Shares.Count);
+            return new AccountStats(_data.Users.Count, _data.Devices.Count);
         }
     }
 
     public AccountPublicUser PublicUser(AccountUser user) =>
         new(user.Id, user.Email, user.Plan, Convert.ToBase64String(user.TenantId),
-            MaxDevicesForPlan(user.Plan), MaxBitrateForPlan(user.Plan));
+            MaxBitrateForPlan(user.Plan));
 
     public byte[] MakeDeviceCert(string deviceId, ReadOnlySpan<byte> hostKey, ReadOnlySpan<byte> tenant, ushort maxBitrate)
     {
@@ -1131,26 +783,6 @@ public sealed partial class AccountService
         System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(output.AsSpan(offset + 8), (ulong)(issued + DeviceCertTtl));
         System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(output.AsSpan(offset + 16), maxBitrate);
         Sign(output.AsSpan(0, Wire.DeviceCertSignedSize)).CopyTo(output.AsSpan(Wire.DeviceCertSignedSize));
-        return output;
-    }
-
-    public byte[] MakeTicket(string deviceId, string userId, ReadOnlySpan<byte> tenant,
-        ushort maxBitrate, long expires)
-    {
-        long issued = Now();
-        byte[] output = new byte[Wire.SessionTicketSize];
-        output[0] = Wire.SessionTicketType;
-        Encoding.ASCII.GetBytes(deviceId, output.AsSpan(1, Wire.IdSize));
-        SHA256.HashData(Encoding.UTF8.GetBytes(userId)).AsSpan(0, 16)
-            .CopyTo(output.AsSpan(1 + Wire.IdSize));
-        tenant[..16].CopyTo(output.AsSpan(1 + Wire.IdSize + 16));
-        int offset = 1 + Wire.IdSize + 32;
-        System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(output.AsSpan(offset), (ulong)issued);
-        System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(output.AsSpan(offset + 8), (ulong)expires);
-        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(output.AsSpan(offset + 16), maxBitrate);
-        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(output.AsSpan(offset + 18), 0);
-        RandomNumberGenerator.Fill(output.AsSpan(offset + 22, 16));
-        Sign(output.AsSpan(0, Wire.SessionTicketSignedSize)).CopyTo(output.AsSpan(Wire.SessionTicketSignedSize));
         return output;
     }
 
@@ -1175,8 +807,8 @@ public sealed partial class AccountService
     }
 
     /// <summary>
-    /// Drops expired sessions and enrollments plus revocation cutoffs whose
-    /// credentials have all expired. Called periodically by the master sweeper.
+    /// Drops expired sessions plus revocation cutoffs whose credentials have
+    /// all expired. Called periodically by the master sweeper.
     /// </summary>
     public void Prune()
     {
@@ -1204,12 +836,6 @@ public sealed partial class AccountService
                      .Where(entry => entry.Value.ExpiresAt <= now).Select(entry => entry.Key).ToList())
         {
             _data.Sessions.Remove(hash);
-            changed = true;
-        }
-        foreach (string hash in _data.Enrollments
-                     .Where(entry => entry.Value.ExpiresAt <= now).Select(entry => entry.Key).ToList())
-        {
-            _data.Enrollments.Remove(hash);
             changed = true;
         }
         long revokedBefore = now - DeviceCertTtl - 3600;

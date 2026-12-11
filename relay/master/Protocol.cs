@@ -40,15 +40,10 @@ public static class Wire
     public const int PunchSize = HeaderSize;                                      // 5
 
     public const int AuthHeaderSize = 1 + 8 + 2;        // 11
-    public const int AccessKeyMacSize = 32;
-    public const int AccessKeyNonceSize = 16;
 
     public const int DeviceCertType = 1;
     public const int DeviceCertSignedSize = 1 + IdSize + IdentityKeySize + 16 + 8 + 8 + 2; // 76
     public const int DeviceCertSize = DeviceCertSignedSize + SignatureSize;                // 140
-    public const int SessionTicketType = 2;
-    public const int SessionTicketSignedSize = 1 + IdSize + 16 + 16 + 8 + 8 + 2 + 4 + 16; // 80
-    public const int SessionTicketSize = SessionTicketSignedSize + SignatureSize;          // 144
 
     public const int ForwarderHelloSize = HeaderSize + 2 + 4 + 8 + 32; // 51
     public const int ForwarderHelloTimestampOffset = HeaderSize + 6;   // 11
@@ -95,10 +90,13 @@ public enum ReplyStatus : byte
     Discard = 255,
 }
 
+/// <summary>
+/// The only authentication mode this master accepts. The wire format still
+/// reserves 0 (open) and 1 (access key) for relays that offer them; an
+/// enterprise master answers Unauthorized to both.
+/// </summary>
 public enum AuthMode : byte
 {
-    None = 0,
-    AccessKey = 1,
     Account = 2,
 }
 
@@ -112,18 +110,6 @@ public sealed class DeviceCertificate
     public ulong IssuedAt { get; init; }
     public ulong NotAfter { get; init; }
     public ushort MaxBitrate { get; init; }
-}
-
-public sealed class SessionTicket
-{
-    public required string DeviceId { get; init; }
-    public required byte[] UserId { get; init; }
-    public required byte[] TenantId { get; init; }
-    public ulong IssuedAt { get; init; }
-    public ulong NotAfter { get; init; }
-    public ushort MaxBitrate { get; init; }
-    public uint Flags { get; init; }
-    public required byte[] Jti { get; init; }
 }
 
 public static class Protocol
@@ -259,25 +245,6 @@ public static class Protocol
         return true;
     }
 
-    public static byte[] AppendAccessKeyAuth(ReadOnlySpan<byte> message, int baseLength, string key, ulong timestamp)
-    {
-        if (key.Length == 0)
-        {
-            return message[..baseLength].ToArray();
-        }
-        int start = baseLength;
-        byte[] output = new byte[start + Wire.AuthHeaderSize + Wire.AccessKeyNonceSize + Wire.AccessKeyMacSize];
-        message[..baseLength].CopyTo(output);
-        output[start] = (byte)AuthMode.AccessKey;
-        BinaryPrimitives.WriteUInt64LittleEndian(output.AsSpan(start + 1), timestamp);
-        BinaryPrimitives.WriteUInt16LittleEndian(output.AsSpan(start + 9), Wire.AccessKeyNonceSize);
-        int signedLength = start + Wire.AuthHeaderSize + Wire.AccessKeyNonceSize;
-        RandomNumberGenerator.Fill(output.AsSpan(start + Wire.AuthHeaderSize, Wire.AccessKeyNonceSize));
-        HmacSha256(key, output.AsSpan(0, signedLength))
-            .CopyTo(output.AsSpan(signedLength));
-        return output;
-    }
-
     public static byte[] AppendAccountAuth(ReadOnlySpan<byte> message, int baseLength, ReadOnlySpan<byte> payload)
     {
         int start = baseLength;
@@ -290,70 +257,35 @@ public static class Protocol
         return output;
     }
 
+    /// <summary>
+    /// Verifies the account authentication tail: an account-mode header whose
+    /// payload carries a signature from the account control plane. A message
+    /// without a tail, or with any other mode, is rejected.
+    /// </summary>
     public static bool TryVerifyAuth(ReadOnlySpan<byte> message, int baseLength,
-        string accessKey, ReadOnlySpan<byte> accountPublicKey, out AuthInfo info)
+        ReadOnlySpan<byte> accountPublicKey, out AuthInfo info)
     {
         info = default;
-        if (message.Length == baseLength)
-        {
-            info = new AuthInfo(AuthMode.None, 0, []);
-            return true;
-        }
-        // An open master tolerates credentials a client configured for a keyed
-        // deployment.
-        if (accessKey.Length == 0 && accountPublicKey.Length == 0)
-        {
-            info = new AuthInfo(AuthMode.None, 0, []);
-            return true;
-        }
-        if (message.Length < baseLength + Wire.AuthHeaderSize)
+        if (accountPublicKey.Length == 0 || message.Length < baseLength + Wire.AuthHeaderSize)
         {
             return false;
         }
         AuthMode mode = (AuthMode)message[baseLength];
         ulong timestamp = BinaryPrimitives.ReadUInt64LittleEndian(message[(baseLength + 1)..]);
         int payloadLength = BinaryPrimitives.ReadUInt16LittleEndian(message[(baseLength + 9)..]);
-        int extra = mode == AuthMode.AccessKey ? Wire.AccessKeyMacSize : 0;
-        if (message.Length != baseLength + Wire.AuthHeaderSize + payloadLength + extra)
+        if (mode != AuthMode.Account || payloadLength < Wire.SignatureSize ||
+            message.Length != baseLength + Wire.AuthHeaderSize + payloadLength)
         {
             return false;
         }
-
-        switch (mode)
+        ReadOnlySpan<byte> payload = message[(baseLength + Wire.AuthHeaderSize)..];
+        ReadOnlySpan<byte> signature = payload[^Wire.SignatureSize..];
+        if (!Ed25519Ops.Verify(accountPublicKey, payload[..^Wire.SignatureSize], signature))
         {
-            case AuthMode.AccessKey:
-                if (accessKey.Length == 0 || payloadLength != Wire.AccessKeyNonceSize ||
-                    !TimestampFresh(timestamp))
-                {
-                    return false;
-                }
-                int signedLength = baseLength + Wire.AuthHeaderSize + payloadLength;
-                byte[] expected = HmacSha256(accessKey, message[..signedLength]);
-                if (!CryptographicOperations.FixedTimeEquals(
-                        expected, message.Slice(signedLength, Wire.AccessKeyMacSize)))
-                {
-                    return false;
-                }
-                info = new AuthInfo(mode, timestamp, []);
-                return true;
-
-            case AuthMode.Account:
-                if (accountPublicKey.Length == 0 || payloadLength < Wire.SignatureSize)
-                {
-                    return false;
-                }
-                ReadOnlySpan<byte> payload = message[(baseLength + Wire.AuthHeaderSize)..];
-                ReadOnlySpan<byte> signature = payload[^Wire.SignatureSize..];
-                if (!Ed25519Ops.Verify(accountPublicKey, payload[..^Wire.SignatureSize], signature))
-                {
-                    return false;
-                }
-                info = new AuthInfo(mode, timestamp, payload.ToArray());
-                return true;
-
-            default:
-                return false;
+            return false;
         }
+        info = new AuthInfo(mode, timestamp, payload.ToArray());
+        return true;
     }
 
     public static DeviceCertificate? DecodeDeviceCert(ReadOnlySpan<byte> payload)
@@ -371,26 +303,6 @@ public static class Protocol
             IssuedAt = BinaryPrimitives.ReadUInt64LittleEndian(payload[offset..]),
             NotAfter = BinaryPrimitives.ReadUInt64LittleEndian(payload[(offset + 8)..]),
             MaxBitrate = BinaryPrimitives.ReadUInt16LittleEndian(payload[(offset + 16)..]),
-        };
-    }
-
-    public static SessionTicket? DecodeSessionTicket(ReadOnlySpan<byte> payload)
-    {
-        if (payload.Length != Wire.SessionTicketSize || payload[0] != Wire.SessionTicketType)
-        {
-            return null;
-        }
-        int offset = 1 + Wire.IdSize + 32;
-        return new SessionTicket
-        {
-            DeviceId = Encoding.ASCII.GetString(payload.Slice(1, Wire.IdSize)),
-            UserId = payload.Slice(1 + Wire.IdSize, 16).ToArray(),
-            TenantId = payload.Slice(1 + Wire.IdSize + 16, 16).ToArray(),
-            IssuedAt = BinaryPrimitives.ReadUInt64LittleEndian(payload[offset..]),
-            NotAfter = BinaryPrimitives.ReadUInt64LittleEndian(payload[(offset + 8)..]),
-            MaxBitrate = BinaryPrimitives.ReadUInt16LittleEndian(payload[(offset + 16)..]),
-            Flags = BinaryPrimitives.ReadUInt32LittleEndian(payload[(offset + 18)..]),
-            Jti = payload.Slice(offset + 22, 16).ToArray(),
         };
     }
 

@@ -1,6 +1,6 @@
-// Master persistence for device bindings, accounts and audit. Legacy uses
-// SQLite and Enterprise uses PostgreSQL. The relay data plane reads the
-// in-memory account snapshot and revocation cutoffs.
+// Master persistence for device bindings, accounts and audit in PostgreSQL.
+// The relay data plane reads the in-memory account snapshot and revocation
+// cutoffs.
 //
 // The account tables are small (a self-hosted relay has hundreds, not
 // millions, of rows), so AccountService keeps its in-memory maps as the
@@ -10,80 +10,23 @@
 
 using System.Data;
 using System.Data.Common;
-using Microsoft.Data.Sqlite;
 using Npgsql;
 
 namespace Remoteflash.Master;
 
 public sealed class Store : IDisposable
 {
-    public const int SchemaVersion = 2;
-    private const int PostgresSchemaVersion = 8;
+    public const int SchemaVersion = 9;
     private const string PostgresLockSql = "SELECT pg_try_advisory_lock(1380338764, hashtext(current_schema()))";
 
-    private readonly DbConnection _connection;
+    private readonly NpgsqlConnection _connection;
     private readonly object _gate = new();
 
-    public string Path { get; }
+    public string Path => "PostgreSQL";
 
-    private Store(DbConnection connection, string path)
+    private Store(NpgsqlConnection connection)
     {
         _connection = connection;
-        Path = path;
-    }
-
-    /// <summary>An empty path disables persistence and returns null.</summary>
-    public static Store? Open(string path)
-    {
-        if (path.Length == 0)
-        {
-            return null;
-        }
-        string? directory = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path));
-        if (directory is { Length: > 0 })
-        {
-            Directory.CreateDirectory(directory);
-        }
-
-        var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-        {
-            DataSource = path,
-            Mode = SqliteOpenMode.ReadWriteCreate,
-            Cache = SqliteCacheMode.Default,
-            // Dispose must release the file handle: a quick restart reopens
-            // the same path, and a pooled handle would keep it locked.
-            Pooling = false,
-        }.ToString());
-        connection.Open();
-
-        var store = new Store(connection, path);
-        try
-        {
-            foreach (string pragma in new[]
-                     {
-                         "PRAGMA busy_timeout = 5000",
-                         "PRAGMA journal_mode = WAL",
-                         "PRAGMA synchronous = NORMAL",
-                         "PRAGMA foreign_keys = OFF",
-                     })
-            {
-                using DbCommand command = connection.CreateCommand();
-                command.CommandText = pragma;
-                command.ExecuteNonQuery();
-            }
-            TryRestrictFile(path, 0x180);
-            store.EnsureSchema();
-        }
-        catch
-        {
-            connection.Dispose();
-            throw;
-        }
-        foreach (string sidecar in new[] { path + "-wal", path + "-shm" })
-        {
-            TryRestrictFile(sidecar, 0x180);
-        }
-        return store;
     }
 
     public static Store OpenPostgres(string connectionString, string deploymentId)
@@ -122,11 +65,7 @@ public sealed class Store : IDisposable
             }
             if (version == 0)
             {
-                command.CommandText = Schema.Replace("INTEGER PRIMARY KEY AUTOINCREMENT",
-                    "BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY", StringComparison.Ordinal)
-                    .Replace("BLOB", "BYTEA", StringComparison.Ordinal)
-                    .Replace("INTEGER NOT NULL", "BIGINT NOT NULL", StringComparison.Ordinal)
-                    .Replace("password_iterations BIGINT", "password_iterations INTEGER", StringComparison.Ordinal);
+                command.CommandText = BaseSchema;
                 command.ExecuteNonQuery();
                 command.CommandText = "INSERT INTO remoteflash_schema VALUES (TRUE, @version, @deployment)";
                 AddParameter(command, "@version", 1);
@@ -235,12 +174,28 @@ public sealed class Store : IDisposable
                 command.ExecuteNonQuery();
                 version = 8;
             }
-            if (version != PostgresSchemaVersion)
+            if (version == 8)
+            {
+                // The legacy account system is gone: enrollment codes, device
+                // shares and the import marker have no reader, and a join link
+                // no longer carries a control flag because the host reports its
+                // own setting when it claims the link.
+                command.CommandText = """
+                    DROP TABLE IF EXISTS account_enrollments;
+                    DROP TABLE IF EXISTS account_shares;
+                    DROP TABLE IF EXISTS remoteflash_import;
+                    ALTER TABLE enterprise_join_links DROP COLUMN IF EXISTS allow_control;
+                    UPDATE remoteflash_schema SET version = 9 WHERE singleton;
+                    """;
+                command.ExecuteNonQuery();
+                version = 9;
+            }
+            if (version != SchemaVersion)
             {
                 throw new InvalidOperationException($"unsupported PostgreSQL schema version {version}");
             }
             transaction.Commit();
-            return new Store(connection, "PostgreSQL");
+            return new Store(connection);
         }
         catch
         {
@@ -251,8 +206,6 @@ public sealed class Store : IDisposable
 
     internal T EnterpriseTransaction<T>(Func<DbTransaction, T> operation)
     {
-        if (_connection is not NpgsqlConnection)
-            throw new InvalidOperationException("organization storage requires PostgreSQL");
         lock (_gate)
         {
             using var transaction = _connection.BeginTransaction();
@@ -262,71 +215,9 @@ public sealed class Store : IDisposable
         }
     }
 
-    public void ImportLegacySqlite(string sqlitePath)
-    {
-        if (_connection is not NpgsqlConnection)
-            throw new InvalidOperationException("legacy import requires a PostgreSQL destination");
-
-        using var source = new SqliteConnection(new SqliteConnectionStringBuilder
-        {
-            DataSource = sqlitePath,
-            Mode = SqliteOpenMode.ReadOnly,
-            Pooling = false,
-        }.ConnectionString);
-        source.Open();
-        using var snapshot = source.BeginTransaction(deferred: true);
-        using var read = source.CreateCommand();
-        read.Transaction = snapshot;
-        read.CommandText = "PRAGMA user_version";
-        if (Convert.ToInt32(read.ExecuteScalar()) is not (1 or SchemaVersion))
-            throw new InvalidOperationException("legacy SQLite source does not use the supported schema");
-
-        lock (_gate)
-        {
-            using var transaction = _connection.BeginTransaction();
-            using var check = _connection.CreateCommand();
-            check.Transaction = transaction;
-            foreach (string table in new[]
-            {
-                "remoteflash_import", "host_bindings", Users, Sessions, Devices, Enrollments, Shares, Revocations,
-                "audit_events",
-            })
-            {
-                check.CommandText = $"SELECT EXISTS(SELECT 1 FROM {table})";
-                if (check.ExecuteScalar() is true)
-                    throw new InvalidOperationException("legacy import requires an empty PostgreSQL destination");
-            }
-
-            void Copy(string table, string columns, string order = "")
-            {
-                read.CommandText = $"SELECT {columns} FROM {table}{order}";
-                using var rows = read.ExecuteReader();
-                IEnumerable<object[]> Values()
-                {
-                    while (rows.Read())
-                    {
-                        var values = new object[rows.FieldCount];
-                        rows.GetValues(values);
-                        yield return values;
-                    }
-                }
-                InsertRows(transaction, table, columns, Values());
-            }
-
-            Copy("host_bindings", "id, host_key");
-            Copy(Users, UserColumns);
-            Copy(Devices, DeviceColumns);
-            Copy(Revocations, RevocationColumns);
-            Copy("audit_events", "time, kind, actor, detail, remote", " ORDER BY id");
-            check.CommandText = "INSERT INTO remoteflash_import(singleton) VALUES (TRUE)";
-            check.ExecuteNonQuery();
-            transaction.Commit();
-        }
-    }
-
     internal static DbParameter AddParameter(DbCommand command, string name, object value)
     {
-        var parameter = command.CreateParameter();
+        DbParameter parameter = command.CreateParameter();
         parameter.ParameterName = name;
         parameter.Value = value;
         command.Parameters.Add(parameter);
@@ -338,63 +229,6 @@ public sealed class Store : IDisposable
         lock (_gate)
         {
             _connection.Dispose();
-        }
-    }
-
-    private static void TryRestrictFile(string path, int mode)
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            return;
-        }
-        try
-        {
-            File.SetUnixFileMode(path, (UnixFileMode)mode);
-        }
-        catch (IOException)
-        {
-        }
-        catch (UnauthorizedAccessException)
-        {
-        }
-    }
-
-    private void EnsureSchema()
-    {
-        int version;
-        lock (_gate)
-        {
-            using DbCommand command = _connection.CreateCommand();
-            command.CommandText = "PRAGMA user_version";
-            version = Convert.ToInt32(command.ExecuteScalar());
-        }
-        if (version == SchemaVersion)
-        {
-            return;
-        }
-        // Every table in Schema is CREATE IF NOT EXISTS, so version 1 upgrades by
-        // running it again (version 2 added forwarder_drains).
-        if (version is not (0 or 1))
-        {
-            throw new InvalidOperationException(
-                $"database {Path} uses schema version {version}, expected {SchemaVersion}");
-        }
-        lock (_gate)
-        {
-            using DbTransaction transaction = _connection.BeginTransaction();
-            using (DbCommand command = _connection.CreateCommand())
-            {
-                command.Transaction = transaction;
-                command.CommandText = Schema;
-                command.ExecuteNonQuery();
-            }
-            using (DbCommand command = _connection.CreateCommand())
-            {
-                command.Transaction = transaction;
-                command.CommandText = $"PRAGMA user_version = {SchemaVersion}";
-                command.ExecuteNonQuery();
-            }
-            transaction.Commit();
         }
     }
 
@@ -481,9 +315,9 @@ public sealed class Store : IDisposable
 
     /// <summary>
     /// Runs a trivial query and returns null when the database answers, else
-    /// the reason. A PostgreSQL connection that broke (server restart, network
-    /// drop) is reopened and re-takes the deployment lock, so the master
-    /// recovers by itself once the database is back.
+    /// the reason. A connection that broke (server restart, network drop) is
+    /// reopened and re-takes the deployment lock, so the master recovers by
+    /// itself once the database is back.
     /// </summary>
     public string? CheckHealth()
     {
@@ -493,16 +327,16 @@ public sealed class Store : IDisposable
         }
         try
         {
-            if (_connection is NpgsqlConnection postgres && postgres.FullState != ConnectionState.Open)
+            if (_connection.FullState != ConnectionState.Open)
             {
-                postgres.Close();
-                postgres.Open();
-                using DbCommand relock = postgres.CreateCommand();
+                _connection.Close();
+                _connection.Open();
+                using DbCommand relock = _connection.CreateCommand();
                 relock.CommandText = PostgresLockSql;
                 relock.CommandTimeout = 5;
                 if (relock.ExecuteScalar() is not true)
                 {
-                    postgres.Close();
+                    _connection.Close();
                     return "another master holds the PostgreSQL deployment lock";
                 }
             }
@@ -528,28 +362,21 @@ public sealed class Store : IDisposable
     private const string Users = "account_users";
     private const string Sessions = "account_sessions";
     private const string Devices = "account_devices";
-    private const string Enrollments = "account_enrollments";
-    private const string Shares = "account_shares";
     private const string Revocations = "account_revocations";
 
     private const string UserColumns =
         "id, email, password_salt, password_hash, password_iterations, tenant_id, plan, created_at, status";
     private const string SessionColumns = "token_hash, user_id, created_at, expires_at";
     private const string DeviceColumns = "device_id, host_key, user_id, name, refresh_hash, created_at, last_seen";
-    private const string EnrollmentColumns = "code_hash, user_id, name, created_at, expires_at, used";
-    private const string ShareColumns = "device_id, user_id, permission";
     private const string RevocationColumns = "kind, key, cutoff";
 
-    /// <summary>
-    /// Loads the stored account tables. Found is false when the database has
-    /// never held account data, which triggers the one-time account.json import.
-    /// </summary>
-    public (AccountData Data, bool Found) LoadAccount()
+    /// <summary>Loads the stored account tables.</summary>
+    public AccountData LoadAccount()
     {
         AccountData data = AccountData.Create();
         lock (_gate)
         {
-            bool found = ReadRows(Users, UserColumns, row =>
+            ReadRows(Users, UserColumns, row =>
             {
                 var user = new AccountUser
                 {
@@ -565,13 +392,13 @@ public sealed class Store : IDisposable
                 };
                 data.Users[user.Id] = user;
             });
-            found |= ReadRows(Sessions, SessionColumns, row => data.Sessions[row.GetString(0)] = new AccountSession
+            ReadRows(Sessions, SessionColumns, row => data.Sessions[row.GetString(0)] = new AccountSession
             {
                 UserId = row.GetString(1),
                 CreatedAt = row.GetInt64(2),
                 ExpiresAt = row.GetInt64(3),
             });
-            found |= ReadRows(Devices, DeviceColumns, row =>
+            ReadRows(Devices, DeviceColumns, row =>
             {
                 var device = new AccountDevice
                 {
@@ -585,18 +412,7 @@ public sealed class Store : IDisposable
                 };
                 data.Devices[device.DeviceId] = device;
             });
-            found |= ReadRows(Enrollments, EnrollmentColumns, row =>
-                data.Enrollments[row.GetString(0)] = new AccountEnrollment
-                {
-                    UserId = row.GetString(1),
-                    Name = row.GetString(2),
-                    CreatedAt = row.GetInt64(3),
-                    ExpiresAt = row.GetInt64(4),
-                    Used = row.GetInt64(5) != 0,
-                });
-            found |= ReadRows(Shares, ShareColumns, row =>
-                data.Shares[AccountService.ShareKey(row.GetString(0), row.GetString(1))] = row.GetString(2));
-            found |= ReadRows(Revocations, RevocationColumns, row =>
+            ReadRows(Revocations, RevocationColumns, row =>
             {
                 string kind = row.GetString(0);
                 string key = row.GetString(1);
@@ -609,27 +425,21 @@ public sealed class Store : IDisposable
                     case "tenant":
                         data.RevokedTenants[key] = cutoff;
                         break;
-                    case "user":
-                        data.RevokedUsers[key] = cutoff;
-                        break;
                 }
             });
-            return (data, found);
+            return data;
         }
     }
 
-    private bool ReadRows(string table, string columns, Action<DbDataReader> read)
+    private void ReadRows(string table, string columns, Action<DbDataReader> read)
     {
         using DbCommand command = _connection.CreateCommand();
         command.CommandText = $"SELECT {columns} FROM {table}";
         using DbDataReader reader = command.ExecuteReader();
-        bool found = false;
         while (reader.Read())
         {
             read(reader);
-            found = true;
         }
-        return found;
     }
 
     public void SaveAccount(AccountData data)
@@ -637,7 +447,7 @@ public sealed class Store : IDisposable
         lock (_gate)
         {
             using DbTransaction transaction = _connection.BeginTransaction();
-            foreach (string table in new[] { Users, Sessions, Devices, Enrollments, Shares, Revocations })
+            foreach (string table in new[] { Users, Sessions, Devices, Revocations })
             {
                 using DbCommand delete = _connection.CreateCommand();
                 delete.Transaction = transaction;
@@ -655,16 +465,9 @@ public sealed class Store : IDisposable
                 device.DeviceId, device.HostKey, device.UserId, device.Name, device.RefreshHash, device.CreatedAt,
                 device.LastSeen,
             }));
-            InsertRows(transaction, Enrollments, EnrollmentColumns, data.Enrollments.Select(entry => new object[]
-            {
-                entry.Key, entry.Value.UserId, entry.Value.Name, entry.Value.CreatedAt, entry.Value.ExpiresAt,
-                entry.Value.Used ? 1 : 0,
-            }));
-            InsertRows(transaction, Shares, ShareColumns, ShareRows(data.Shares));
             InsertRows(transaction, Revocations, RevocationColumns,
                 RevocationRows("device", data.RevokedDevices)
-                    .Concat(RevocationRows("tenant", data.RevokedTenants))
-                    .Concat(RevocationRows("user", data.RevokedUsers)));
+                    .Concat(RevocationRows("tenant", data.RevokedTenants)));
             transaction.Commit();
         }
     }
@@ -677,18 +480,6 @@ public sealed class Store : IDisposable
         user.Id, user.Email, user.PasswordSalt, user.PasswordHash, user.PasswordIterations,
         user.TenantId, user.Plan, user.CreatedAt, user.Status,
     ];
-
-    private static IEnumerable<object[]> ShareRows(Dictionary<string, string> shares)
-    {
-        foreach (var (key, permission) in shares)
-        {
-            int slash = key.IndexOf('/');
-            if (slash >= 0)
-            {
-                yield return [key[..slash], key[(slash + 1)..], permission];
-            }
-        }
-    }
 
     private static IEnumerable<object[]> RevocationRows(string kind, Dictionary<string, long> entries) =>
         entries.Select(entry => new object[] { kind, entry.Key, entry.Value });
@@ -788,63 +579,47 @@ public sealed class Store : IDisposable
         return output;
     }
 
-    private const string Schema = """
+    private const string BaseSchema = """
         CREATE TABLE IF NOT EXISTS host_bindings (
             id       TEXT PRIMARY KEY,
-            host_key BLOB NOT NULL
+            host_key BYTEA NOT NULL
         );
 
         CREATE TABLE IF NOT EXISTS account_users (
             id                  TEXT PRIMARY KEY,
             email               TEXT NOT NULL UNIQUE,
-            password_salt       BLOB NOT NULL,
-            password_hash       BLOB NOT NULL,
+            password_salt       BYTEA NOT NULL,
+            password_hash       BYTEA NOT NULL,
             password_iterations INTEGER NOT NULL,
-            tenant_id           BLOB NOT NULL,
+            tenant_id           BYTEA NOT NULL,
             plan                TEXT NOT NULL,
-            created_at          INTEGER NOT NULL,
+            created_at          BIGINT NOT NULL,
             status              TEXT NOT NULL
         );
 
         CREATE TABLE IF NOT EXISTS account_sessions (
             token_hash TEXT PRIMARY KEY,
             user_id    TEXT NOT NULL,
-            created_at INTEGER NOT NULL,
-            expires_at INTEGER NOT NULL
+            created_at BIGINT NOT NULL,
+            expires_at BIGINT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS account_sessions_user ON account_sessions(user_id);
 
         CREATE TABLE IF NOT EXISTS account_devices (
             device_id    TEXT PRIMARY KEY,
-            host_key     BLOB NOT NULL,
+            host_key     BYTEA NOT NULL,
             user_id      TEXT NOT NULL,
             name         TEXT NOT NULL,
             refresh_hash TEXT NOT NULL,
-            created_at   INTEGER NOT NULL,
-            last_seen    INTEGER NOT NULL
+            created_at   BIGINT NOT NULL,
+            last_seen    BIGINT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS account_devices_user ON account_devices(user_id);
-
-        CREATE TABLE IF NOT EXISTS account_enrollments (
-            code_hash  TEXT PRIMARY KEY,
-            user_id    TEXT NOT NULL,
-            name       TEXT NOT NULL,
-            created_at INTEGER NOT NULL,
-            expires_at INTEGER NOT NULL,
-            used       INTEGER NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS account_shares (
-            device_id  TEXT NOT NULL,
-            user_id    TEXT NOT NULL,
-            permission TEXT NOT NULL,
-            PRIMARY KEY (device_id, user_id)
-        );
 
         CREATE TABLE IF NOT EXISTS account_revocations (
             kind   TEXT NOT NULL,
             key    TEXT NOT NULL,
-            cutoff INTEGER NOT NULL,
+            cutoff BIGINT NOT NULL,
             PRIMARY KEY (kind, key)
         );
 
@@ -853,8 +628,8 @@ public sealed class Store : IDisposable
         );
 
         CREATE TABLE IF NOT EXISTS audit_events (
-            id     INTEGER PRIMARY KEY AUTOINCREMENT,
-            time   INTEGER NOT NULL,
+            id     BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+            time   BIGINT NOT NULL,
             kind   TEXT NOT NULL,
             actor  TEXT NOT NULL,
             detail TEXT NOT NULL,

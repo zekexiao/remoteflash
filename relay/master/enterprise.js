@@ -93,7 +93,6 @@ async function refreshJoinLinks() {
   byId('join-links').replaceChildren(...links.map(link => {
     const item = document.createElement('li');
     item.textContent = `${link.name || '(no label)'} — ${link.uses}/${link.maxUses} used — ` +
-      (link.allowControl ? 'may control others' : 'controlled only') + ' — ' +
       (link.revoked ? 'revoked' : 'expires ' + new Date(link.expires * 1000).toLocaleString());
     if (!link.revoked) {
       const revoke = document.createElement('button');
@@ -177,7 +176,6 @@ form('join-link', async fields => {
     name: fields.name || '',
     max_uses: Number(fields.max_uses) || 1,
     expires_in: (Number(fields.days) || 7) * 86400,
-    allow_control: fields.allow_control === 'on',
   });
   byId('join-link-url').textContent = created.url;
 });

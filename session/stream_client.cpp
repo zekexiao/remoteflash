@@ -5,8 +5,6 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
-#include <fstream>
-#include <iterator>
 
 #include "remoteflash/clipboard_transfer.h"
 #include "remoteflash/log.h"
@@ -100,12 +98,12 @@ bool StreamClient::start(const std::string& host, uint16_t port, std::string pas
     relaySpec_ = deployment_ == Deployment::Forward ? canonicalForward(relay) : relay;
     if ((deployment_ == Deployment::DirectIp && (idMode_ || relayEnabled_ || !relayKey_.empty())) ||
         (deployment_ == Deployment::Forward &&
-         (!idMode_ || relaySpec_.empty() || relayKey_.empty() || !accountTicketSnapshot().empty())) ||
+         (!idMode_ || relaySpec_.empty() || relayKey_.empty() || !sessionGrantSnapshot().empty())) ||
         (deployment_ == Deployment::Enterprise && (!idMode_ || !deploymentLabel(deploymentId) || !relayKey_.empty())))
         return false;
     if (deployment_ == Deployment::Enterprise) {
         SessionGrant grant;
-        const auto bytes = accountTicketSnapshot();
+        const auto bytes = sessionGrantSnapshot();
         if (!managedController_.valid || !parseSessionGrant(bytes, grant) ||
             !std::equal(grant.device.begin(), grant.device.end(), deviceId_.begin()) ||
             !std::equal(grant.controller.begin(), grant.controller.end(), managedController_.pk) ||
@@ -135,21 +133,8 @@ bool StreamClient::start(const std::string& host, uint16_t port, std::string pas
     fileFailReason = kFileFailNone;
     fileBytesDone = 0;
     fileBytesTotal = 0;
-    if (deployment_ == Deployment::Legacy || deployment_ == Deployment::Enterprise)
-        loadAccountTicketFile();
-    if (deployment_ == Deployment::Enterprise && accountTicketSnapshot().empty())
+    if (deployment_ == Deployment::Enterprise && sessionGrantSnapshot().empty())
         return false;
-    if (deployment_ == Deployment::Legacy && accountTicketSnapshot().empty()) {
-        std::string ticketPath;
-        {
-            std::lock_guard lk(ticketMutex_);
-            ticketPath = accountTicketPath_;
-        }
-        if (!ticketPath.empty()) {
-            remoteflash::log::error("client: cannot read account ticket %s\n", ticketPath.c_str());
-            return false;
-        }
-    }
     run_ = true;
     net_ = std::thread(&StreamClient::netLoop, this);
     return true;
@@ -176,25 +161,6 @@ std::optional<StreamClient::HostKeyPrompt> StreamClient::hostKeyPrompt() const {
 
 void StreamClient::respondHostKey(bool accept) {
     hostKeyDecision_.store(accept ? 1 : -1);
-}
-
-bool StreamClient::loadAccountTicketFile() {
-    std::string path;
-    {
-        std::lock_guard lk(ticketMutex_);
-        path = accountTicketPath_;
-    }
-    if (path.empty())
-        return false;
-    std::ifstream in(path, std::ios::binary);
-    if (!in)
-        return false;
-    std::vector<uint8_t> ticket((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    // A truncated write is not a ticket: never replace a valid one with it.
-    if (ticket.size() != relay::kSessionTicketSize)
-        return false;
-    setAccountTicket(std::move(ticket));
-    return true;
 }
 
 void StreamClient::stop() {

@@ -207,7 +207,6 @@ private:
     bool forcedReconnectDone = false;
 
     uint64_t firstLookupUs = 0;
-    uint64_t lastTicketCheckUs = 0;  // account ticket file poll
     uint64_t udpLookupSentUs = 0;    // 0: first lookup goes out immediately
     uint64_t udpPairedAtUs = 0;
     bool udpLookupMiss = false;

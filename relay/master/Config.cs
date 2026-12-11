@@ -8,17 +8,26 @@ public sealed class ConfigException(string message) : Exception(message)
 {
 }
 
+/// <summary>
+/// Startup configuration of the enterprise master. The legacy mode (SQLite
+/// state, open or access-key relay, self-service signup, enrollment codes and
+/// device sharing) no longer exists: every deployment is an organization with
+/// PostgreSQL, join links and session grants.
+/// </summary>
 public sealed class Config
 {
     public const int DefaultPort = 47810;
-    public const string DefaultStateFile = "remoteflash_master.state";
     public const string DefaultAdminAddr = "127.0.0.1:8081";
-    public const int DefaultTicketTtl = 3600;
 
     public int Port { get; set; } = DefaultPort;
-    public bool Enterprise { get; private set; }
     public string DeploymentId { get; private set; } = "";
     public string PublicAddr { get; private set; } = "";
+    /// <summary>
+    /// Reverse proxies whose X-Forwarded-For header may name the real client.
+    /// Empty (the default) ignores the header, so a client cannot forge its
+    /// own source address for throttling and for the loopback admin check.
+    /// </summary>
+    public IReadOnlyList<IPNetwork> TrustedProxies { get; private set; } = [];
     // What controllers and hosts are told to use: the HTTPS origin of the
     // customer API and the relay endpoint they register and look up against.
     // A reverse proxy and NAT mean the listen addresses are not reachable
@@ -26,29 +35,28 @@ public sealed class Config
     public string PublicOrigin { get; private set; } = "";
     public string PublicRelay { get; private set; } = "";
     public string Postgres { get; private set; } = "";
-    public string ImportSqlite { get; private set; } = "";
     public string OidcIssuer { get; private set; } = "";
     public string OidcClient { get; private set; } = "";
     public string OidcRedirect { get; private set; } = "";
     public string OidcSecret { get; private set; } = "";
     public string OidcAdminOrigin { get; private set; } = "";
     public string ForwarderSecret { get; set; } = "";
+    public string ForwarderSecretFile { get; private set; } = "";
     public RegionMap Regions { get; set; } = RegionMap.Empty;
-    public string AccessKey { get; set; } = "";
     public string TokenSecret { get; set; } = "";
+    public string TokenSecretFile { get; private set; } = "";
+    /// <summary>
+    /// Ed25519 public key of this deployment's account control plane. It is not
+    /// a flag: the key lives in --account-dir and Program fills this in.
+    /// </summary>
     public byte[] AccountPublicKey { get; set; } = [];
-    public string StateFile { get; set; } = DefaultStateFile;
-    public string DbPath { get; set; } = "";
     public string AdminAddr { get; set; } = DefaultAdminAddr;
     public string AdminKey { get; set; } = "";
+    public string AdminKeyFile { get; private set; } = "";
     public string AccountDir { get; set; } = "";
-    public int TicketTtl { get; set; } = DefaultTicketTtl;
     public string ForgetId { get; set; } = "";
     public string LogLevel { get; set; } = "info";
     public string LogFormat { get; set; } = "text";
-
-    /// <summary>The SQLite path; --db overrides --state-file.</summary>
-    public string DatabasePath => DbPath.Length > 0 ? DbPath : StateFile;
 
     public static Config Parse(string[] args)
     {
@@ -88,14 +96,6 @@ public sealed class Config
         {
             switch (name)
             {
-                case "mode":
-                    config.Enterprise = value switch
-                    {
-                        "legacy" => false,
-                        "enterprise" => true,
-                        _ => throw new ConfigException("--mode must be legacy or enterprise"),
-                    };
-                    break;
                 case "deployment-id":
                     config.DeploymentId = value;
                     break;
@@ -107,9 +107,6 @@ public sealed class Config
                     break;
                 case "public-relay":
                     config.PublicRelay = value.Trim();
-                    break;
-                case "import-sqlite":
-                    config.ImportSqlite = value;
                     break;
                 case "oidc-issuer":
                     config.OidcIssuer = value;
@@ -133,37 +130,20 @@ public sealed class Config
                 case "forwarder-secret":
                     config.ForwarderSecret = value;
                     break;
+                case "forwarder-secret-file":
+                    config.ForwarderSecretFile = value;
+                    break;
+                case "trusted-proxy":
+                    config.TrustedProxies = ParseNetworks(value);
+                    break;
                 case "regions":
                     config.Regions = RegionMap.Parse(value);
-                    break;
-                case "access-key":
-                    config.AccessKey = value;
                     break;
                 case "token-secret":
                     config.TokenSecret = value;
                     break;
-                case "account-pubkey":
-                    config.AccountPublicKey = DecodePublicKey(value);
-                    break;
-                case "account-pubkey-file":
-                {
-                    string text;
-                    try
-                    {
-                        text = File.ReadAllText(value, Encoding.UTF8).Trim();
-                    }
-                    catch (Exception error)
-                    {
-                        throw new ConfigException($"cannot read account public key: {error.Message}");
-                    }
-                    config.AccountPublicKey = DecodePublicKey(text);
-                    break;
-                }
-                case "state-file":
-                    config.StateFile = value;
-                    break;
-                case "db":
-                    config.DbPath = value;
+                case "token-secret-file":
+                    config.TokenSecretFile = value;
                     break;
                 case "admin-addr":
                     config.AdminAddr = value;
@@ -171,15 +151,11 @@ public sealed class Config
                 case "admin-key":
                     config.AdminKey = value;
                     break;
+                case "admin-key-file":
+                    config.AdminKeyFile = value;
+                    break;
                 case "account-dir":
                     config.AccountDir = value;
-                    break;
-                case "ticket-ttl":
-                    if (!int.TryParse(value, out int ttl) || ttl <= 0)
-                    {
-                        throw new ConfigException("--ticket-ttl must be positive");
-                    }
-                    config.TicketTtl = ttl;
                     break;
                 case "forget-id":
                     config.ForgetId = value;
@@ -195,130 +171,150 @@ public sealed class Config
             }
         }
 
-        if (config.Enterprise)
+        // Secrets may come from a file or the environment so they stay out of the
+        // process command line, and out of `docker inspect` when compose passes
+        // them as secrets. An explicit flag wins; combining a flag with its file
+        // is an error instead of a silent precedence rule.
+        config.ForwarderSecret = ResolveSecret(values, "forwarder-secret", config.ForwarderSecretFile,
+            "REMOTEFLASH_FORWARDER_SECRET", config.ForwarderSecret);
+        config.TokenSecret = ResolveSecret(values, "token-secret", config.TokenSecretFile,
+            "REMOTEFLASH_TOKEN_SECRET", config.TokenSecret);
+        config.AdminKey = ResolveSecret(values, "admin-key", config.AdminKeyFile,
+            "REMOTEFLASH_ADMIN_KEY", config.AdminKey);
+
+        config.Postgres = Environment.GetEnvironmentVariable("REMOTEFLASH_POSTGRES") ?? "";
+        config.OidcSecret = Environment.GetEnvironmentVariable("REMOTEFLASH_OIDC_SECRET") ?? "";
+        if (values.Keys.Any(k => k.StartsWith("oidc-", StringComparison.Ordinal)) &&
+            (string.IsNullOrWhiteSpace(config.OidcClient) || !OidcLogin.SafeUri(config.OidcIssuer) ||
+             !OidcLogin.SafeUri(config.OidcRedirect) ||
+             new Uri(config.OidcRedirect).AbsolutePath != "/v1/oidc/callback" ||
+             !OidcLogin.SafeUri(config.OidcAdminOrigin) || new Uri(config.OidcAdminOrigin).AbsolutePath != "/"))
+            throw new ConfigException("OIDC requires --oidc-issuer, --oidc-client, --oidc-redirect and --oidc-admin-origin");
+        if (string.IsNullOrWhiteSpace(config.AccountDir) || string.IsNullOrWhiteSpace(config.Postgres) ||
+            string.IsNullOrWhiteSpace(config.ForwarderSecret) || string.IsNullOrWhiteSpace(config.AdminKey))
         {
-            if (values.ContainsKey("import-sqlite") &&
-                (string.IsNullOrWhiteSpace(config.ImportSqlite) || config.ForgetId.Length != 0))
+            throw new ConfigException("the master requires --account-dir, REMOTEFLASH_POSTGRES, " +
+                                      "--forwarder-secret and --admin-key");
+        }
+        if (config.DeploymentId.Length is < 1 or > 128 ||
+            !config.DeploymentId.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '.'))
+        {
+            throw new ConfigException("the master requires a stable --deployment-id");
+        }
+        if (config.AdminAddr.Length == 0)
+        {
+            throw new ConfigException("the master requires --admin-addr for the private console");
+        }
+        try
+        {
+            (_, int publicPort) = SplitHostPort(config.PublicAddr);
+            (_, int adminPort) = SplitHostPort(config.AdminAddr);
+            if (publicPort == 0 || adminPort == 0 || publicPort == adminPort)
             {
-                throw new ConfigException("--import-sqlite requires a source path and cannot be combined with --forget-id");
+                throw new FormatException();
             }
-            config.Postgres = Environment.GetEnvironmentVariable("REMOTEFLASH_POSTGRES") ?? "";
-            config.OidcSecret = Environment.GetEnvironmentVariable("REMOTEFLASH_OIDC_SECRET") ?? "";
-            if (values.Keys.Any(k => k.StartsWith("oidc-", StringComparison.Ordinal)) &&
-                (string.IsNullOrWhiteSpace(config.OidcClient) || !OidcLogin.SafeUri(config.OidcIssuer) ||
-                 !OidcLogin.SafeUri(config.OidcRedirect) ||
-                 new Uri(config.OidcRedirect).AbsolutePath != "/v1/oidc/callback" ||
-                 !OidcLogin.SafeUri(config.OidcAdminOrigin) || new Uri(config.OidcAdminOrigin).AbsolutePath != "/"))
-                throw new ConfigException("OIDC requires --oidc-issuer, --oidc-client, --oidc-redirect and --oidc-admin-origin");
-            if (string.IsNullOrWhiteSpace(config.AccountDir) || string.IsNullOrWhiteSpace(config.Postgres) ||
-                string.IsNullOrWhiteSpace(config.ForwarderSecret) || string.IsNullOrWhiteSpace(config.AdminKey))
+        }
+        catch (FormatException)
+        {
+            throw new ConfigException(
+                "--public-addr and --admin-addr must both be host:port and use different ports");
+        }
+        // Join links and /v1/meta advertise these two, so they are optional
+        // at startup: an upgraded deployment keeps running and only fails
+        // when an administrator asks for a join link.
+        string originHost = "";
+        if (config.PublicOrigin.Length > 0)
+        {
+            if (!TryParsePublicOrigin(config.PublicOrigin, out originHost))
             {
-                throw new ConfigException("enterprise mode requires --account-dir, REMOTEFLASH_POSTGRES, " +
-                                          "--forwarder-secret and --admin-key");
+                throw new ConfigException(
+                    "--public-origin must be an https URL without a path (http is allowed for loopback only)");
             }
-            if (config.AccessKey.Length != 0 || config.AccountPublicKey.Length != 0 ||
-                values.ContainsKey("db") || values.ContainsKey("state-file"))
-            {
-                throw new ConfigException("enterprise mode does not accept access keys, external account keys or SQLite");
-            }
-            if (config.DeploymentId.Length is < 1 or > 128 ||
-                !config.DeploymentId.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '.'))
-            {
-                throw new ConfigException("enterprise mode requires a stable --deployment-id");
-            }
+        }
+        if (config.PublicRelay.Length > 0)
+        {
             try
             {
-                (_, int publicPort) = SplitHostPort(config.PublicAddr);
-                (_, int adminPort) = SplitHostPort(config.AdminAddr);
-                if (publicPort == 0 || adminPort == 0 || publicPort == adminPort)
+                (string host, int port) = SplitHostPort(config.PublicRelay);
+                if (host.Length == 0 || port == 0 || host.Contains('/'))
                 {
                     throw new FormatException();
                 }
+                config.PublicRelay = host.Contains(':') ? $"[{host}]:{port}" : $"{host}:{port}";
             }
             catch (FormatException)
             {
-                throw new ConfigException("enterprise mode requires separate --public-addr and --admin-addr ports");
-            }
-            // Join links and /v1/meta advertise these two, so they are optional
-            // at startup: an upgraded deployment keeps running and only fails
-            // when an administrator asks for a join link.
-            string originHost = "";
-            if (config.PublicOrigin.Length > 0)
-            {
-                if (!TryParsePublicOrigin(config.PublicOrigin, out originHost))
-                {
-                    throw new ConfigException(
-                        "--public-origin must be an https URL without a path (http is allowed for loopback only)");
-                }
-            }
-            if (config.PublicRelay.Length > 0)
-            {
-                try
-                {
-                    (string host, int port) = SplitHostPort(config.PublicRelay);
-                    if (host.Length == 0 || port == 0 || host.Contains('/'))
-                    {
-                        throw new FormatException();
-                    }
-                    config.PublicRelay = host.Contains(':') ? $"[{host}]:{port}" : $"{host}:{port}";
-                }
-                catch (FormatException)
-                {
-                    throw new ConfigException("--public-relay must be a host:port endpoint");
-                }
-            }
-            else if (originHost.Length > 0)
-            {
-                config.PublicRelay = originHost.Contains(':')
-                    ? $"[{originHost}]:{config.Port}"
-                    : $"{originHost}:{config.Port}";
+                throw new ConfigException("--public-relay must be a host:port endpoint");
             }
         }
-        else if (config.PublicAddr.Length != 0 || config.DeploymentId.Length != 0 || config.PublicOrigin.Length != 0 ||
-                 config.PublicRelay.Length != 0 ||
-                 values.ContainsKey("import-sqlite") || values.Keys.Any(k => k.StartsWith("oidc-", StringComparison.Ordinal)))
+        else if (originHost.Length > 0)
         {
-            throw new ConfigException(
-                "--public-addr, --public-origin, --public-relay, --deployment-id and --import-sqlite require enterprise mode");
+            config.PublicRelay = originHost.Contains(':')
+                ? $"[{originHost}]:{config.Port}"
+                : $"{originHost}:{config.Port}";
         }
         if (config.TokenSecret.Length == 0)
         {
             config.TokenSecret = config.ForwarderSecret;
         }
-        if (config.AdminAddr.Length > 0 && config.AdminKey.Length == 0 &&
-            !IsLoopbackAdminAddress(config.AdminAddr))
+        if (config.AdminKey.Length == 0 && !IsLoopbackAdminAddress(config.AdminAddr))
         {
             throw new ConfigException("--admin-key is required when --admin-addr is not loopback");
-        }
-        if (config.AccountDir.Length > 0)
-        {
-            if (config.AdminAddr.Length == 0)
-            {
-                throw new ConfigException("--account-dir requires --admin-addr for the account HTTP endpoints");
-            }
-            if (config.DatabasePath.Length == 0)
-            {
-                throw new ConfigException("--account-dir requires a database path (--db or --state-file)");
-            }
         }
         return config;
     }
 
-    private static byte[] DecodePublicKey(string value)
+    /// <summary>
+    /// Resolves one secret: an explicit flag wins, then its file flag, then the
+    /// environment variable. Passing both a flag and its file is rejected.
+    /// </summary>
+    private static string ResolveSecret(Dictionary<string, string> values, string flag, string file,
+        string environment, string current)
     {
-        try
+        bool explicitFlag = values.ContainsKey(flag);
+        if (file.Length > 0)
         {
-            byte[] raw = Convert.FromBase64String(value.Trim());
-            if (raw.Length != Wire.IdentityKeySize)
+            if (explicitFlag)
             {
-                throw new FormatException("wrong length");
+                throw new ConfigException($"--{flag} and --{flag}-file cannot be combined");
             }
-            return raw;
+            string text;
+            try
+            {
+                text = File.ReadAllText(file, Encoding.UTF8).Trim();
+            }
+            catch (Exception error)
+            {
+                throw new ConfigException($"cannot read --{flag}-file: {error.Message}");
+            }
+            if (text.Length == 0)
+            {
+                throw new ConfigException($"--{flag}-file is empty");
+            }
+            return text;
         }
-        catch (FormatException)
+        if (explicitFlag)
         {
-            throw new ConfigException("--account-pubkey must be a base64 ed25519 public key");
+            return current;
         }
+        string? fromEnvironment = Environment.GetEnvironmentVariable(environment);
+        return string.IsNullOrEmpty(fromEnvironment) ? current : fromEnvironment;
+    }
+
+    private static IReadOnlyList<IPNetwork> ParseNetworks(string value)
+    {
+        var networks = new List<IPNetwork>();
+        foreach (string part in value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (!IPNetwork.TryParse(part, out IPNetwork network))
+            {
+                throw new ConfigException($"invalid --trusted-proxy network \"{part}\"");
+            }
+            networks.Add(network);
+        }
+        // An empty value keeps the header untrusted, so a compose file can pass
+        // the flag through unconditionally.
+        return networks;
     }
 
     public static bool IsLoopbackAdminAddress(string address)
@@ -433,37 +429,40 @@ public static class Usage
 
         Usage: remoteflash_master [flags]
 
-          --mode <legacy|enterprise> select deployment mode (default legacy)
-          --deployment-id <id>       stable enterprise deployment identity
-          --public-addr <host:port> enterprise customer API listener, behind HTTPS
-          --public-origin <uri>     https origin controllers call (join links and /v1/meta)
+          --deployment-id <id>       stable deployment identity
+          --public-addr <host:port>  customer API listener, behind HTTPS
+          --public-origin <uri>      https origin controllers call (join links and /v1/meta)
           --public-relay <host:port> relay endpoint hosts and controllers use
-                                    (defaults to the --public-origin host and --port)
-          --import-sqlite <path>    migrate an offline legacy snapshot to an empty enterprise database and exit
-          --oidc-issuer <uri>       trusted OpenID Connect issuer
-          --oidc-client <id>        OpenID Connect client ID
-          --oidc-redirect <uri>     registered public /v1/oidc/callback URI
-          --oidc-admin-origin <uri> HTTPS origin serving the private browser console
-                                    enterprise DB connection: REMOTEFLASH_POSTGRES
-          --port <n>                  UDP and TCP listen port (default 47810)
-          --forwarder-secret <s>      shared secret for forwarder Hello authentication
-          --regions <name=cidr,...>   map host/client addresses to regions so lookups
-                                      prefer forwarders started with a matching --region
-          --access-key <s>            deployment access key for Register/LookupId
-          --token-secret <s>          HMAC secret for relay pairing tokens
-                                      (defaults to --forwarder-secret)
-          --account-pubkey <b64>      ed25519 public key of the account control plane
-          --account-pubkey-file <f>   file containing the base64 account public key
-          --state-file <path>         SQLite database path (empty disables persistence)
-          --db <path>                 SQLite database path (overrides --state-file)
-          --admin-addr <host:port>    admin console and account API listen address
-                                      (default 127.0.0.1:8081; empty disables)
-          --admin-key <s>             admin bearer key (required for non-loopback)
-          --account-dir <dir>         enable the built-in account control plane
-          --ticket-ttl <seconds>      session ticket lifetime (default 3600)
-          --forget-id <id>            remove a device id binding and exit
-          --log-level <level>         debug, info, warn or error (default info)
-          --log-format <format>       text or json (default text)
-          -h, --help                  show this help
+                                     (defaults to the --public-origin host and --port)
+          --account-dir <dir>        account control plane signing key directory
+          --oidc-issuer <uri>        trusted OpenID Connect issuer
+          --oidc-client <id>         OpenID Connect client ID
+          --oidc-redirect <uri>      registered public /v1/oidc/callback URI
+          --oidc-admin-origin <uri>  HTTPS origin serving the private browser console
+                                     enterprise DB connection: REMOTEFLASH_POSTGRES
+          --port <n>                 UDP and TCP listen port (default 47810)
+          --forwarder-secret <s>     shared secret for forwarder Hello authentication
+          --forwarder-secret-file <f> read the shared secret from a file
+          --regions <name=cidr,...>  map host/client addresses to regions so lookups
+                                     prefer forwarders started with a matching --region
+          --trusted-proxy <cidr,...> reverse proxies whose X-Forwarded-For header names
+                                     the real client for throttling and audit
+                                     (default: ignore the header)
+          --token-secret <s>         HMAC secret for relay pairing tokens
+                                     (defaults to --forwarder-secret)
+          --token-secret-file <f>    read the relay token secret from a file
+          --admin-addr <host:port>   admin console and account API listen address
+                                     (default 127.0.0.1:8081)
+          --admin-key <s>            admin bearer key (required for non-loopback)
+          --admin-key-file <f>       read the admin bearer key from a file
+          --forget-id <id>           remove a device id binding and exit
+          --log-level <level>        debug, info, warn or error (default info)
+          --log-format <format>      text or json (default text)
+          -h, --help                 show this help
+
+        Secrets keep out of the process command line: use the --*-file flags (or the
+        REMOTEFLASH_FORWARDER_SECRET, REMOTEFLASH_TOKEN_SECRET and REMOTEFLASH_ADMIN_KEY
+        environment variables) instead of the value flags. A value flag that is present
+        always wins, even when it is empty.
         """;
 }

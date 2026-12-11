@@ -1339,27 +1339,6 @@ static size_t buildCert(uint8_t* out, const char* id, const uint8_t hostKey[32],
     return remoteflash::relay::kDeviceCertSize;
 }
 
-static size_t buildTicket(uint8_t* out, const char* id, const uint8_t user[16], const uint8_t tenant[16],
-                          const uint8_t sk[64], uint64_t issued, uint64_t expires, uint16_t bitrate,
-                          const uint8_t jti[16]) {
-    out[0] = remoteflash::relay::kSessionTicketType;
-    std::memcpy(out + 1, id, remoteflash::relay::kIdSize);
-    std::memcpy(out + 1 + 9, user, 16);
-    std::memcpy(out + 1 + 9 + 16, tenant, 16);
-    writeLe64(out + 1 + 9 + 32, issued);
-    writeLe64(out + 1 + 9 + 32 + 8, expires);
-    writeLe16(out + 1 + 9 + 32 + 16, bitrate);
-    out[1 + 9 + 32 + 18] = 0;  // flags
-    out[1 + 9 + 32 + 19] = 0;
-    out[1 + 9 + 32 + 20] = 0;
-    out[1 + 9 + 32 + 21] = 0;
-    std::memcpy(out + 1 + 9 + 32 + 22, jti, 16);
-    unsigned long long sigLen = 0;
-    crypto_sign_detached(out + remoteflash::relay::kSessionTicketSignedSize, &sigLen, out,
-                         remoteflash::relay::kSessionTicketSignedSize, sk);
-    return remoteflash::relay::kSessionTicketSize;
-}
-
 static void testTfr3Wire() {
     // Query device 123456789 framed for TCP:
     // 0e 00 | 'TFR3' | 03 | "123456789"
@@ -1381,7 +1360,6 @@ static void testTfr3Wire() {
     CHECK(remoteflash::relay::kBindSize == 21);
     CHECK(remoteflash::relay::kBindMacSize == 53);
     CHECK(remoteflash::relay::kDeviceCertSize == 140);
-    CHECK(remoteflash::relay::kSessionTicketSize == 144);
     CHECK(remoteflash::relay::kMagic[3] == '3');
 
     uint8_t reg[256];
@@ -1495,24 +1473,10 @@ static void testTfr3Wire() {
     reg[46 + remoteflash::relay::kAuthHeaderSize + 10] ^= 1;
     CHECK(!remoteflash::relay::verifyAuth(reg, rn, 46, "", accountPk, auth));
 
-    uint8_t user[16] = {};
-    user[0] = 7;
-    uint8_t jti[16] = {};
-    jti[0] = 9;
-    uint8_t ticket[remoteflash::relay::kSessionTicketSize];
-    CHECK(buildTicket(ticket, "123456789", user, tenant, accountSk, now, now + 600, 30, jti) ==
-          remoteflash::relay::kSessionTicketSize);
-    rn = remoteflash::relay::writeLookupId(reg, "123456789");
-    rn = remoteflash::relay::appendAccountAuth(reg, rn, ticket, sizeof(ticket));
-    CHECK(remoteflash::relay::verifyAuth(reg, rn, 14, "", accountPk, auth));
-    remoteflash::relay::SessionTicketFields ticketFields;
-    CHECK(remoteflash::relay::decodeSessionTicket(auth.payload, auth.payloadLen, ticketFields) == sizeof(ticket));
-    CHECK(std::memcmp(ticketFields.deviceId, "123456789", 9) == 0);
-    CHECK(ticketFields.maxBitrateMbps == 30);
-
-    // A ticket is not a certificate (type byte mismatch), and vice versa.
-    CHECK(remoteflash::relay::decodeDeviceCert(ticket, sizeof(ticket), certFields) == 0);
-    CHECK(remoteflash::relay::decodeSessionTicket(cert, sizeof(cert), ticketFields) == 0);
+    // A device certificate is the only account payload this wire accepts: any
+    // other type byte is refused.
+    cert[0] = 2;
+    CHECK(remoteflash::relay::decodeDeviceCert(cert, sizeof(cert), certFields) == 0);
 
     // Relay token MAC.
     uint8_t tokenMac[32];

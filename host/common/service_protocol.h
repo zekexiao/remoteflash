@@ -79,7 +79,7 @@ struct HostConfig {
     bool adaptive = true;
     std::string relay;
     std::string relayKey;
-    std::string serverMode = "legacy";
+    std::string serverMode = "direct-ip";
     std::string issuerKey;
     std::string deploymentId;
     bool forceRelay = false;
@@ -108,8 +108,6 @@ inline bool validChroma(std::string_view value) {
 inline bool validServerMode(const HostConfig& c, bool checkCredential = true) {
     if (c.serverMode != "enterprise" && !c.deploymentId.empty())
         return false;
-    if (c.serverMode == "legacy")
-        return c.issuerKey.empty();
     if (c.serverMode == "direct-ip")
         return c.relay.empty() && c.relayKey.empty() && c.issuerKey.empty() && !c.forceRelay;
     if (c.serverMode == "forward")
@@ -206,7 +204,7 @@ void visitHostArgs(Config& c, Visit visit) {
     visit("--no-adaptive", c.adaptive, !c.adaptive);
     visit("--relay", c.relay, !c.relay.empty());
     visit("--relay-key", c.relayKey, !c.relayKey.empty());
-    visit("--server-mode", c.serverMode, c.serverMode != "legacy");
+    visit("--server-mode", c.serverMode, c.serverMode != "direct-ip");
     visit("--issuer-key", c.issuerKey, !c.issuerKey.empty());
     visit("--deployment-id", c.deploymentId, !c.deploymentId.empty());
     visit("--force-relay", c.forceRelay, c.forceRelay);

@@ -23,12 +23,12 @@
 extern "C" {
 #endif
 
-// Creates an idle session. Nothing connects until rf_start.
+// Creates an idle session. Nothing connects until rf_start_v2.
 RF_API void* rf_create(void);
 // Stops and releases a session. Must be called once per handle.
 RF_API void rf_destroy(void* h);
 
-// Directory for per-device state (known_hosts today). Call before rf_start.
+// Directory for per-device state (known_hosts today). Call before rf_start_v2.
 RF_API void rf_set_state_dir(void* h, const char* dir);
 
 // Resolves the system proxy for a relay destination. Returns 0 for direct, 1 for HTTP,
@@ -36,23 +36,17 @@ RF_API void rf_set_state_dir(void* h, const char* dir);
 typedef int (*rf_relay_proxy_resolver)(const char* destination, char* proxy_host, int host_size, int* proxy_port);
 
 // Connects. `relay` is "host[:port]" (master); `id` selects device-id mode.
-// `account_ticket` is an optional signed control-plane ticket. `codec_caps`
-// is the kCodecCap* bitmask the platform decoder supports. Returns 0 on
-// failure to start, 1 once the network thread is running.
-RF_API int rf_start(void* h, const char* host, int port, const char* password, const char* relay, const char* relay_key,
-                    const char* id, const void* account_ticket, int account_ticket_len, int force_relay, int codec_caps,
-                    int relay_tcp_only, const char* proxy_host, int proxy_port, int proxy_socks5,
-                    rf_relay_proxy_resolver relay_proxy_resolver);
-
+// `session_grant` is the signed Enterprise session grant a device-id lookup
+// presents. `codec_caps` is the kCodecCap* bitmask the platform decoder
+// supports. Returns 0 on failure to start, 1 once the network thread is running.
 enum rf_deployment_mode {
-    RF_DEPLOYMENT_LEGACY = 0,
     RF_DEPLOYMENT_DIRECT_IP = 1,
     RF_DEPLOYMENT_FORWARD = 2,
     RF_DEPLOYMENT_ENTERPRISE = 3,
 };
 
 RF_API int rf_start_v2(void* h, const char* host, int port, const char* password, const char* relay,
-                       const char* relay_key, const char* id, const void* account_ticket, int account_ticket_len,
+                       const char* relay_key, const char* id, const void* session_grant, int session_grant_len,
                        int force_relay, int codec_caps, int relay_tcp_only, const char* proxy_host, int proxy_port,
                        int proxy_socks5, rf_relay_proxy_resolver relay_proxy_resolver, int deployment_mode,
                        const char* deployment_id);
@@ -60,8 +54,9 @@ RF_API int rf_start_v2(void* h, const char* host, int port, const char* password
 // Stops the current run and generates a new Enterprise controller key; the private key stays native.
 RF_API int rf_prepare_managed_controller(void* h, void* public_key, int public_key_len);
 
-// Replaces the signed rendezvous ticket or renews the current Enterprise lease.
-RF_API void rf_set_account_ticket(void* h, const void* account_ticket, int account_ticket_len);
+// Replaces the Enterprise session grant used by later lookups, which also
+// renews the lease of a live managed session.
+RF_API void rf_set_account_ticket(void* h, const void* session_grant, int session_grant_len);
 
 // Stops the session but keeps the handle reusable.
 RF_API void rf_stop(void* h);

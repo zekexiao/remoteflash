@@ -22,14 +22,14 @@ internal sealed record ManagedTarget(string Organization, byte[] HostKey, GrantP
 
 /// <summary>A registration link an organization administrator hands to a computer.</summary>
 public sealed record JoinLink(string Id, string Organization, string Name, string CreatedBy, long Created,
-    long Expires, int MaxUses, int Uses, bool AllowControl, bool Revoked);
+    long Expires, int MaxUses, int Uses, bool Revoked);
 
 /// <summary>The one time the token itself is revealed.</summary>
 public sealed record JoinLinkIssue(JoinLink Link, string Token);
 
 /// <summary>What a valid, still usable link authorizes.</summary>
 public sealed record JoinTarget(string Id, string Organization, string OrganizationName, string CreatedBy, string Name,
-    bool AllowControl, long Expires);
+    long Expires);
 
 public sealed record JoinClaim(AccountClaim Claim, bool AllowControl, string OrganizationName);
 
@@ -544,10 +544,12 @@ public sealed class EnterpriseDirectory(Store store)
 
     /// <summary>
     /// Issues a registration link. The token is only returned here; the database
-    /// keeps its SHA-256 so a leaked backup cannot be replayed as a link.
+    /// keeps its SHA-256 so a leaked backup cannot be replayed as a link. A link
+    /// carries no control policy: the computer reports its own setting when it
+    /// claims the link.
     /// </summary>
     public JoinLinkIssue CreateJoinLink(string org, string actor, string name, int maxUses, long ttlSeconds,
-        bool allowControl, bool adminKey = false) => store.EnterpriseTransaction(tx =>
+        bool adminKey = false) => store.EnterpriseTransaction(tx =>
     {
         RequireIssuer(tx, org, actor, adminKey);
         name = name.Trim();
@@ -561,12 +563,12 @@ public sealed class EnterpriseDirectory(Store store)
             .Replace('+', '-').Replace('/', '_');
         Execute(tx, """
             INSERT INTO enterprise_join_links(id, org, token_hash, name, created_by, created, expires, max_uses,
-                uses, allow_control, revoked)
-            VALUES (@p0,@p1,@p2,@p3,@p4,@p5,@p6,@p7,0,@p8,FALSE)
-            """, id, org, AccountService.Sha256Hex(token), name, actor, now, now + ttl, maxUses, allowControl);
+                uses, revoked)
+            VALUES (@p0,@p1,@p2,@p3,@p4,@p5,@p6,@p7,0,FALSE)
+            """, id, org, AccountService.Sha256Hex(token), name, actor, now, now + ttl, maxUses);
         Record(tx, org, actor, "join_link_create", id);
         return new JoinLinkIssue(
-            new JoinLink(id, org, name, actor, now, now + ttl, maxUses, 0, allowControl, false), token);
+            new JoinLink(id, org, name, actor, now, now + ttl, maxUses, 0, false), token);
     });
 
     public List<JoinLink> JoinLinks(string org, string actor, int limit, int offset) =>
@@ -574,10 +576,10 @@ public sealed class EnterpriseDirectory(Store store)
         {
             RequireAdmin(tx, org, actor);
             return Query(tx, """
-                SELECT id, org, name, created_by, created, expires, max_uses, uses, allow_control, revoked
+                SELECT id, org, name, created_by, created, expires, max_uses, uses, revoked
                 FROM enterprise_join_links WHERE org = @p0 ORDER BY created DESC, id LIMIT @p1 OFFSET @p2
                 """, r => new JoinLink(r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetInt64(4),
-                    r.GetInt64(5), r.GetInt32(6), r.GetInt32(7), r.GetBoolean(8), r.GetBoolean(9)), org, limit, offset);
+                    r.GetInt64(5), r.GetInt32(6), r.GetInt32(7), r.GetBoolean(8)), org, limit, offset);
         });
 
     public void RevokeJoinLink(string org, string actor, string id, bool adminKey = false) =>
@@ -595,10 +597,10 @@ public sealed class EnterpriseDirectory(Store store)
     /// <summary>Every link of one organization for the deployment console.</summary>
     public List<JoinLink> JoinLinksFor(string org, int limit) => store.EnterpriseTransaction(tx =>
         Query(tx, """
-            SELECT id, org, name, created_by, created, expires, max_uses, uses, allow_control, revoked
+            SELECT id, org, name, created_by, created, expires, max_uses, uses, revoked
             FROM enterprise_join_links WHERE org = @p0 ORDER BY created DESC, id LIMIT @p1
             """, r => new JoinLink(r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetInt64(4),
-            r.GetInt64(5), r.GetInt32(6), r.GetInt32(7), r.GetBoolean(8), r.GetBoolean(9)), org, limit));
+            r.GetInt64(5), r.GetInt32(6), r.GetInt32(7), r.GetBoolean(8)), org, limit));
 
     /// <summary>
     /// Looks a token up without consuming it, so a computer can show what it is
@@ -610,24 +612,25 @@ public sealed class EnterpriseDirectory(Store store)
         if (!ValidJoinToken(token))
             throw InvalidLink();
         return store.EnterpriseTransaction(tx => Query(tx, """
-            SELECT l.id, l.org, o.name, l.created_by, l.name, l.allow_control, l.expires
+            SELECT l.id, l.org, o.name, l.created_by, l.name, l.expires
             FROM enterprise_join_links l
             JOIN enterprise_organizations o ON o.id = l.org
             JOIN enterprise_members m ON m.org = l.org AND m.member = l.created_by
             JOIN account_users u ON u.id = m.member AND u.status = 'active'
             WHERE l.token_hash = @p0 AND NOT l.revoked AND l.uses < l.max_uses AND l.expires > @p1
             """, r => new JoinTarget(r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetString(4),
-                r.GetBoolean(5), r.GetInt64(6)), AccountService.Sha256Hex(token), (long)Protocol.NowSeconds())
+                r.GetInt64(5)), AccountService.Sha256Hex(token), (long)Protocol.NowSeconds())
             .SingleOrDefault() ?? throw InvalidLink());
     }
 
     /// <summary>
     /// Enrolls the calling computer through a link. The link's owner becomes the
-    /// device owner, and the device takes the link's control policy. Plan device
-    /// quotas belong to a personal account and do not apply to organization
-    /// fleets enrolled this way.
+    /// device owner, and the device takes the control policy the computer itself
+    /// reports: whether this computer may control other computers is the host's
+    /// own setting, not something a link hands out. An organization administrator
+    /// can still change the policy afterwards.
     /// </summary>
-    public JoinClaim ClaimJoinLink(AccountService account, string token, byte[] hostKey, string name)
+    public JoinClaim ClaimJoinLink(AccountService account, string token, byte[] hostKey, string name, bool allowControl)
     {
         JoinTarget target = ResolveJoinLink(token);
         ReserveJoinUse(target.Id);
@@ -635,9 +638,8 @@ public sealed class EnterpriseDirectory(Store store)
         try
         {
             string deviceName = name.Trim();
-            string code = account.CreateEnrollment(target.CreatedBy,
-                deviceName.Length > 0 ? deviceName : target.Name);
-            claim = account.Claim(code, hostKey, "", this, enforcePlanLimit: false);
+            claim = account.ClaimDevice(target.CreatedBy, deviceName.Length > 0 ? deviceName : target.Name, hostKey,
+                this);
         }
         catch
         {
@@ -650,11 +652,11 @@ public sealed class EnterpriseDirectory(Store store)
                 INSERT INTO enterprise_device_control(device, org, allow_control, updated)
                 VALUES (@p0,@p1,@p2,@p3)
                 ON CONFLICT (device) DO UPDATE SET allow_control = EXCLUDED.allow_control, updated = EXCLUDED.updated
-                """, claim.DeviceId, target.Organization, target.AllowControl, (long)Protocol.NowSeconds());
+                """, claim.DeviceId, target.Organization, allowControl, (long)Protocol.NowSeconds());
             Record(tx, target.Organization, target.CreatedBy, "join_link_claim", $"{target.Id}/{claim.DeviceId}");
             return true;
         });
-        return new JoinClaim(claim, target.AllowControl, target.OrganizationName);
+        return new JoinClaim(claim, allowControl, target.OrganizationName);
     }
 
     public void SetDeviceControl(string org, string actor, string device, bool allow, bool adminKey = false) =>

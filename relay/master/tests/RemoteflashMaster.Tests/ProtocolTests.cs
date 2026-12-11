@@ -59,27 +59,23 @@ public static class TestKeys
             .CopyTo(output.AsSpan(Wire.DeviceCertSignedSize));
         return output;
     }
-
-    public static byte[] BuildTicket(string id, byte[] tenant, Ed25519PrivateKeyParameters privateKey)
-    {
-        ulong now = Protocol.NowSeconds();
-        byte[] output = new byte[Wire.SessionTicketSize];
-        output[0] = Wire.SessionTicketType;
-        Encoding.ASCII.GetBytes(id, output.AsSpan(1, Wire.IdSize));
-        tenant.CopyTo(output.AsSpan(1 + Wire.IdSize + 16));
-        int offset = 1 + Wire.IdSize + 32;
-        BinaryPrimitives.WriteUInt64LittleEndian(output.AsSpan(offset), now);
-        BinaryPrimitives.WriteUInt64LittleEndian(output.AsSpan(offset + 8), now + 600);
-        BinaryPrimitives.WriteUInt16LittleEndian(output.AsSpan(offset + 16), 30);
-        Encoding.ASCII.GetBytes("0123456789abcdef", output.AsSpan(offset + 22));
-        Sign(privateKey, output.AsSpan(0, Wire.SessionTicketSignedSize))
-            .CopyTo(output.AsSpan(Wire.SessionTicketSignedSize));
-        return output;
-    }
 }
 
 public sealed class ProtocolTests
 {
+    private static (Ed25519PrivateKeyParameters Account, byte[] Public) NewAccountKey() => TestKeys.Generate();
+
+    /// <summary>A register message with a valid account authentication tail.</summary>
+    private static byte[] AccountMessage((Ed25519PrivateKeyParameters Account, byte[] Public) account,
+        byte[]? hostKey = null)
+    {
+        hostKey ??= TestKeys.HostKey();
+        byte[] tenant = Enumerable.Range(0, 16).Select(i => (byte)(100 + i)).ToArray();
+        byte[] cert = TestKeys.BuildCert("123456789", hostKey, tenant, account.Account);
+        return Protocol.AppendAccountAuth(
+            Protocol.WriteRegister("123456789", hostKey), Wire.RegisterSize, cert);
+    }
+
     [Fact]
     public void ManagedSessionGrantMatchesCppVector()
     {
@@ -112,63 +108,163 @@ public sealed class ProtocolTests
         Assert.Equal(53, Wire.BindMacSize);
         Assert.Equal(51, Wire.ForwarderHelloSize);
         Assert.Equal(140, Wire.DeviceCertSize);
-        Assert.Equal(144, Wire.SessionTicketSize);
+        Assert.Equal(76, Wire.DeviceCertSignedSize);
+        Assert.Equal(11, Wire.AuthHeaderSize);
+        Assert.Equal(80, Wire.RegisterProofSize);
         Assert.Equal(15, Wire.NatReplySize);
-    }
-
-    [Fact]
-    public void AccessKeyAuthRoundTrips()
-    {
-        byte[] key = TestKeys.HostKey();
-        byte[] message = Protocol.AppendAccessKeyAuth(
-            Protocol.WriteRegister("123456789", key), Wire.RegisterSize, "deployment-secret", Protocol.NowSeconds());
-        Assert.Equal(Wire.RegisterSize + Wire.AuthHeaderSize + Wire.AccessKeyNonceSize + Wire.AccessKeyMacSize,
-            message.Length);
-
-        Assert.True(Protocol.TryVerifyAuth(message, Wire.RegisterSize, "deployment-secret", [], out AuthInfo info));
-        Assert.Equal(AuthMode.AccessKey, info.Mode);
-
-        Assert.False(Protocol.TryVerifyAuth(message, Wire.RegisterSize, "wrong", [], out _));
-
-        message[20] ^= 1;
-        Assert.False(Protocol.TryVerifyAuth(message, Wire.RegisterSize, "deployment-secret", [], out _));
-
-        byte[] stale = Protocol.AppendAccessKeyAuth(Protocol.WriteRegister("123456789", key), Wire.RegisterSize,
-            "deployment-secret", Protocol.NowSeconds() - Wire.AuthTimestampSkewSeconds - 10);
-        Assert.False(Protocol.TryVerifyAuth(stale, Wire.RegisterSize, "deployment-secret", [], out _));
+        // The single packet limit still holds.
+        Assert.True(Wire.ForwarderHelloExtMaxSize < 1200);
     }
 
     [Fact]
     public void AccountAuthRoundTrips()
     {
-        (Ed25519PrivateKeyParameters privateKey, byte[] publicKey) = TestKeys.Generate();
+        (Ed25519PrivateKeyParameters accountKey, byte[] publicKey) = NewAccountKey();
         byte[] hostKey = TestKeys.HostKey();
         byte[] tenant = Enumerable.Range(0, 16).Select(i => (byte)(100 + i)).ToArray();
-        byte[] cert = TestKeys.BuildCert("123456789", hostKey, tenant, privateKey);
+        byte[] cert = TestKeys.BuildCert("123456789", hostKey, tenant, accountKey);
         byte[] message = Protocol.AppendAccountAuth(
             Protocol.WriteRegister("123456789", hostKey), Wire.RegisterSize, cert);
 
-        Assert.True(Protocol.TryVerifyAuth(message, Wire.RegisterSize, "", publicKey, out AuthInfo info));
+        Assert.Equal(Wire.RegisterSize + Wire.AuthHeaderSize + Wire.DeviceCertSize, message.Length);
+        Assert.True(Protocol.TryVerifyAuth(message, Wire.RegisterSize, publicKey, out AuthInfo info));
         Assert.Equal(AuthMode.Account, info.Mode);
+        Assert.Equal(cert, info.Payload);
+
         DeviceCertificate? decoded = Protocol.DecodeDeviceCert(info.Payload);
         Assert.NotNull(decoded);
         Assert.Equal("123456789", decoded!.DeviceId);
         Assert.Equal(30, decoded.MaxBitrate);
+        Assert.Equal(tenant, decoded.TenantId);
+        Assert.Equal(hostKey, decoded.HostKey);
 
-        message[Wire.RegisterSize + Wire.AuthHeaderSize + 10] ^= 1;
-        Assert.False(Protocol.TryVerifyAuth(message, Wire.RegisterSize, "", publicKey, out _));
+        // A flipped byte inside the signed payload breaks the signature.
+        byte[] tampered = (byte[])message.Clone();
+        tampered[Wire.RegisterSize + Wire.AuthHeaderSize + 10] ^= 1;
+        Assert.False(Protocol.TryVerifyAuth(tampered, Wire.RegisterSize, publicKey, out _));
 
-        byte[] ticket = TestKeys.BuildTicket("123456789", tenant, privateKey);
-        byte[] lookup = Protocol.AppendAccountAuth(
-            Protocol.WriteLookupId("123456789"), Wire.LookupIdSize, ticket);
-        Assert.True(Protocol.TryVerifyAuth(lookup, Wire.LookupIdSize, "", publicKey, out AuthInfo ticketInfo));
-        SessionTicket? decodedTicket = Protocol.DecodeSessionTicket(ticketInfo.Payload);
-        Assert.NotNull(decodedTicket);
-        Assert.Equal("123456789", decodedTicket!.DeviceId);
-        Assert.Equal(30, decodedTicket.MaxBitrate);
+        // Another account key does not verify the signature either.
+        (_, byte[] otherKey) = NewAccountKey();
+        Assert.False(Protocol.TryVerifyAuth(message, Wire.RegisterSize, otherKey, out _));
 
-        Assert.Null(Protocol.DecodeDeviceCert(ticket));
-        Assert.Null(Protocol.DecodeSessionTicket(cert));
+        // Without the account public key nothing can be verified.
+        Assert.False(Protocol.TryVerifyAuth(message, Wire.RegisterSize, [], out _));
+    }
+
+    [Fact]
+    public void TryVerifyAuthRejectsAnyOtherMode()
+    {
+        (Ed25519PrivateKeyParameters accountKey, byte[] publicKey) = NewAccountKey();
+        byte[] message = AccountMessage(account: (accountKey, publicKey));
+        Assert.True(Protocol.TryVerifyAuth(message, Wire.RegisterSize, publicKey, out _));
+
+        // The wire format still reserves 0 (open) and 1 (access key); the
+        // enterprise master answers neither.
+        foreach (byte mode in new byte[] { 0, 1, 3 })
+        {
+            byte[] other = (byte[])message.Clone();
+            other[Wire.RegisterSize] = mode;
+            Assert.False(Protocol.TryVerifyAuth(other, Wire.RegisterSize, publicKey, out _));
+        }
+    }
+
+    [Fact]
+    public void TryVerifyAuthRejectsAMessageWithoutAnAuthTail()
+    {
+        (Ed25519PrivateKeyParameters accountKey, byte[] publicKey) = NewAccountKey();
+        byte[] message = AccountMessage(account: (accountKey, publicKey));
+
+        // No tail at all.
+        byte[] bare = Protocol.WriteRegister("123456789", TestKeys.HostKey());
+        Assert.False(Protocol.TryVerifyAuth(bare, Wire.RegisterSize, publicKey, out _));
+
+        // A tail that stops in the middle.
+        Assert.False(Protocol.TryVerifyAuth(
+            message.AsSpan(0, Wire.RegisterSize + Wire.AuthHeaderSize).ToArray(), Wire.RegisterSize, publicKey, out _));
+        Assert.False(Protocol.TryVerifyAuth(
+            message.AsSpan(0, message.Length - 1).ToArray(), Wire.RegisterSize, publicKey, out _));
+
+        // A tail whose payload length does not match the message.
+        byte[] lying = (byte[])message.Clone();
+        BinaryPrimitives.WriteUInt16LittleEndian(lying.AsSpan(Wire.RegisterSize + 9), Wire.DeviceCertSize + 1);
+        Assert.False(Protocol.TryVerifyAuth(lying, Wire.RegisterSize, publicKey, out _));
+    }
+
+    [Fact]
+    public void RegisterProofIsSignedByTheHostKey()
+    {
+        (Ed25519PrivateKeyParameters accountKey, byte[] accountPublicKey) = NewAccountKey();
+        (Ed25519PrivateKeyParameters hostKey, byte[] hostPublicKey) = NewAccountKey();
+        byte[] cert = TestKeys.BuildCert("123456789", hostPublicKey, new byte[16], accountKey);
+        byte[] message = Protocol.AppendAccountAuth(
+            Protocol.WriteRegister("123456789", hostPublicKey), Wire.RegisterSize, cert);
+
+        // The host appends a nonce and its own signature over everything before.
+        byte[] nonce = new byte[Wire.RegisterProofNonceSize];
+        RandomNumberGenerator.Fill(nonce);
+        byte[] signed = [.. message, .. nonce];
+        byte[] complete = [.. signed, .. TestKeys.Sign(hostKey, signed)];
+        int accountRegisterSize = Wire.RegisterSize + Wire.AuthHeaderSize + Wire.DeviceCertSize;
+
+        Assert.Equal(accountRegisterSize + Wire.RegisterProofSize, complete.Length);
+
+        // The account tail is verified over the credential part of the message.
+        Assert.True(Protocol.TryVerifyAuth(complete.AsSpan(0, accountRegisterSize).ToArray(),
+            Wire.RegisterSize, accountPublicKey, out _));
+
+        // The host signature covers everything before it, including the nonce.
+        Assert.True(Ed25519Ops.Verify(hostPublicKey,
+            complete.AsSpan(0, complete.Length - Wire.SignatureSize),
+            complete.AsSpan(complete.Length - Wire.SignatureSize)));
+
+        // Another host key does not.
+        (_, byte[] otherHostKey) = NewAccountKey();
+        Assert.False(Ed25519Ops.Verify(otherHostKey,
+            complete.AsSpan(0, complete.Length - Wire.SignatureSize),
+            complete.AsSpan(complete.Length - Wire.SignatureSize)));
+    }
+
+    [Fact]
+    public void RegisterWithProofVerifiesThroughTheMasterPath()
+    {
+        (Ed25519PrivateKeyParameters accountKey, byte[] accountPublicKey) = NewAccountKey();
+        (Ed25519PrivateKeyParameters hostKey, byte[] hostPublicKey) = NewAccountKey();
+        byte[] cert = TestKeys.BuildCert("123456789", hostPublicKey, new byte[16], accountKey);
+        byte[] message = Protocol.AppendAccountAuth(
+            Protocol.WriteRegister("123456789", hostPublicKey), Wire.RegisterSize, cert);
+        byte[] nonce = new byte[Wire.RegisterProofNonceSize];
+        RandomNumberGenerator.Fill(nonce);
+        byte[] signed = [.. message, .. nonce];
+        byte[] complete = [.. signed, .. TestKeys.Sign(hostKey, signed)];
+
+        // The master verifies the tail over the credential part of a complete
+        // message; handing it the whole message used to reject every host.
+        Assert.True(Master.TryVerifyRegisterTail(complete, accountPublicKey, out AuthInfo info));
+        Assert.Equal(AuthMode.Account, info.Mode);
+        Assert.Equal(cert, info.Payload);
+
+        // A message without the proof, or with a truncated one, is not a
+        // complete register.
+        Assert.False(Master.TryVerifyRegisterTail(message, accountPublicKey, out _));
+        Assert.False(Master.TryVerifyRegisterTail(complete.AsSpan(0, complete.Length - 1).ToArray(), accountPublicKey,
+            out _));
+
+        // Another account key does not verify.
+        (_, byte[] otherAccountKey) = NewAccountKey();
+        Assert.False(Master.TryVerifyRegisterTail(complete, otherAccountKey, out _));
+    }
+
+    [Fact]
+    public void DeviceIdsAreNineDigits()
+    {
+        Assert.True(Protocol.ValidId("123456789"));
+        Assert.False(Protocol.ValidId("12345678"));
+        Assert.False(Protocol.ValidId("1234567890"));
+        Assert.False(Protocol.ValidId("12345678a"));
+        Assert.False(Protocol.ValidId(""));
+        Assert.False(Protocol.ValidId((string?)null));
+        byte[] register = Protocol.WriteRegister("123456789", TestKeys.HostKey());
+        Assert.True(Protocol.ValidId(Encoding.ASCII.GetString(register, 5, Wire.IdSize)));
     }
 
     [Fact]

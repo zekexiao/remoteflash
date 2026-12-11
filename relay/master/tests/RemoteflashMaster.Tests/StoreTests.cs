@@ -1,37 +1,30 @@
 using System.Text.Json;
-using Microsoft.Data.Sqlite;
 using Npgsql;
 using Xunit;
 
 namespace Remoteflash.Master.Tests;
 
+/// <summary>
+/// The master keeps its state in PostgreSQL only: there is no SQLite file and
+/// no import of one any more.
+/// </summary>
 public sealed class StoreTests : IDisposable
 {
-    private readonly List<string> _directories = [];
-
-    private string TempDirectory()
-    {
-        string dir = Path.Combine(Path.GetTempPath(), "rf-dotnet-test-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(dir);
-        _directories.Add(dir);
-        return dir;
-    }
+    private readonly List<TempDirectory> _directories = [];
 
     public void Dispose()
     {
-        foreach (string dir in _directories)
+        foreach (TempDirectory directory in _directories)
         {
-            try
-            {
-                Directory.Delete(dir, true);
-            }
-            catch (IOException)
-            {
-            }
-            catch (UnauthorizedAccessException)
-            {
-            }
+            directory.Dispose();
         }
+    }
+
+    private TempDirectory NewDirectory()
+    {
+        var directory = new TempDirectory();
+        _directories.Add(directory);
+        return directory;
     }
 
     private static byte[] Binding(string id)
@@ -44,99 +37,10 @@ public sealed class StoreTests : IDisposable
         return key;
     }
 
-    [Fact]
-    public void BindingsSurviveRestart()
-    {
-        string path = Path.Combine(TempDirectory(), "relay.db");
-        byte[] key = Binding("123456789");
-        using (Store store = Store.Open(path)!)
-        {
-            store.SaveBinding("123456789", key);
-            store.SaveBinding("223456789", key);
-            store.DeleteBinding("223456789");
-        }
-
-        using Store reopened = Store.Open(path)!;
-        Dictionary<string, byte[]> bindings = reopened.LoadBindings();
-        Assert.Single(bindings);
-        Assert.Equal(key, bindings["123456789"]);
-    }
-
-    [Fact]
-    public void ForwarderDrainsSurviveRestartAndVersionOneUpgrades()
-    {
-        string path = Path.Combine(TempDirectory(), "relay.db");
-        Store.Open(path)!.Dispose();
-        using (var connection = new SqliteConnection($"Data Source={path};Pooling=False"))
-        {
-            connection.Open();
-            using SqliteCommand command = connection.CreateCommand();
-            command.CommandText = "DROP TABLE forwarder_drains; PRAGMA user_version = 1";
-            command.ExecuteNonQuery();
-        }
-        using (Store store = Store.Open(path)!)
-        {
-            Assert.Null(store.CheckHealth());
-            store.SetForwarderDrain("10.0.0.1:47811", true);
-            store.SetForwarderDrain("10.0.0.1:47811", true);
-            store.SetForwarderDrain("10.0.0.2:47811", true);
-            store.SetForwarderDrain("10.0.0.2:47811", false);
-        }
-        using Store reopened = Store.Open(path)!;
-        Assert.Equal(["10.0.0.1:47811"], reopened.LoadForwarderDrains());
-    }
-
-    [Fact]
-    public void NewDatabaseUsesCurrentSchemaAndRejectsOthers()
-    {
-        string path = Path.Combine(TempDirectory(), "relay.db");
-        Store.Open(path)!.Dispose();
-        using (var connection = new SqliteConnection($"Data Source={path};Pooling=False"))
-        {
-            connection.Open();
-            using SqliteCommand command = connection.CreateCommand();
-            command.CommandText = "PRAGMA user_version";
-            Assert.Equal(Store.SchemaVersion, Convert.ToInt32(command.ExecuteScalar()));
-            command.CommandText = $"PRAGMA user_version = {Store.SchemaVersion + 1}";
-            command.ExecuteNonQuery();
-        }
-        Assert.Throws<InvalidOperationException>(() => Store.Open(path));
-    }
-
-    [Fact]
-    public void AuditSurvivesRestart()
-    {
-        string path = Path.Combine(TempDirectory(), "relay.db");
-        using (Store store = Store.Open(path)!)
-        {
-            store.AddAudit(new AuditEvent
-            {
-                Time = 10, Kind = "signup", Actor = "a@example.com", Detail = "account created",
-            });
-            store.AddAudit(new AuditEvent
-            {
-                Time = 11, Kind = "admin", Actor = "admin", Detail = "plan x=pro", Remote = "127.0.0.1",
-            });
-        }
-
-        using Store reopened = Store.Open(path)!;
-        List<AuditEvent> events = reopened.RecentAudit(0);
-        Assert.Equal(2, events.Count);
-        Assert.Equal("admin", events[0].Kind);
-        Assert.Equal("signup", events[1].Kind);
-    }
-
-    [Fact]
-    public void AccountTablesSurviveRestart()
-    {
-        string path = Path.Combine(TempDirectory(), "relay.db");
-        CheckAccountTablesRoundTrip(() => Store.Open(path)!);
-    }
-
     [PostgresFact]
     public void PostgresHealthReportsAndRecoversFromDroppedConnection()
     {
-        WithPostgresSchema(options =>
+        Postgres.WithSchema(options =>
         {
             options.ApplicationName = "rf-health-" + Guid.NewGuid().ToString("N")[..12];
             options.Pooling = false;
@@ -165,7 +69,7 @@ public sealed class StoreTests : IDisposable
     [PostgresFact]
     public void PostgresMigrationAndPersistence()
     {
-        WithPostgresSchema(options =>
+        Postgres.WithSchema(options =>
         {
             Store Open() => Store.OpenPostgres(options.ConnectionString, "test-deployment");
             CheckAccountTablesRoundTrip(Open);
@@ -174,47 +78,75 @@ public sealed class StoreTests : IDisposable
             {
                 store.SaveBinding("123456789", key);
                 store.AddAudit(new AuditEvent { Time = 12, Kind = "test" });
+                // The deployment lock keeps a second master out.
                 Assert.Throws<InvalidOperationException>(() => Open());
             }
             using (Store store = Open())
             {
+                Assert.Equal("PostgreSQL", store.Path);
                 Assert.Equal(key, store.LoadBindings()["123456789"]);
                 Assert.Equal("test", Assert.Single(store.RecentAudit(1)).Kind);
             }
+            // A database of another deployment is refused.
             Assert.Throws<InvalidOperationException>(() => Store.OpenPostgres(options.ConnectionString, "other"));
+        });
+    }
+
+    [PostgresFact]
+    public void TheSchemaEndsUpAtTheCurrentVersion()
+    {
+        Postgres.WithSchema(options =>
+        {
+            using Store store = Store.OpenPostgres(options.ConnectionString, "version-test");
+
+            using var connection = new NpgsqlConnection(options.ConnectionString);
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT version FROM remoteflash_schema";
+            Assert.Equal(Store.SchemaVersion, Convert.ToInt32(command.ExecuteScalar()));
         });
     }
 
     [PostgresFact]
     public void EnablingOidcDiscardsPasswordSessionsAndPinsTheIdentityProvider()
     {
-        WithPostgresSchema(options =>
+        Postgres.WithSchema(options =>
         {
-            string root = TempDirectory();
+            string root = NewDirectory().Root;
             using Store store = Store.OpenPostgres(options.ConnectionString, "oidc-test");
             var directory = new EnterpriseDirectory(store);
-            var account = new AccountService(root, 3600, store) { Iterations = 1000 };
-            var (user, passwordToken) = account.Signup("test@example.com", "password123");
+            var account = new AccountService(root, store) { Iterations = 1000 };
+            var created = AdminServer.ProvisionEnterpriseUser(account, "oidc-test",
+                "test@example.com", "password123", "member", "", "");
+            (_, string passwordToken) = account.SignInVerifiedMember(created.User.Id);
+            Assert.True(account.UserForToken(passwordToken).Ok);
+
             directory.BindIdentityProvider("https://id.example", "remote");
-            account = new AccountService(root, 3600, store);
-            Assert.False(account.UserForToken(passwordToken).Ok);
-            var (_, oidcToken) = account.SignInVerifiedMember(user.Id);
+            // The password session is gone once the identity provider is bound.
+            var reloaded = new AccountService(root, store);
+            Assert.False(reloaded.UserForToken(passwordToken).Ok);
+
+            // A session issued afterwards survives.
+            (_, string oidcToken) = reloaded.SignInVerifiedMember(created.User.Id);
             directory.BindIdentityProvider("https://id.example", "remote");
-            Assert.True(new AccountService(root, 3600, store).UserForToken(oidcToken).Ok);
+            Assert.True(new AccountService(root, store).UserForToken(oidcToken).Ok);
+
+            // The identity provider is pinned.
             Assert.Throws<InvalidOperationException>(() => directory.BindIdentityProvider("", ""));
-            Assert.Throws<InvalidOperationException>(() => directory.BindIdentityProvider("https://other.example", "remote"));
+            Assert.Throws<InvalidOperationException>(() =>
+                directory.BindIdentityProvider("https://other.example", "remote"));
         });
     }
 
     [PostgresFact]
     public void AdminCreatedPasswordUsersJoinEnterpriseOrganization()
     {
-        WithPostgresSchema(options =>
+        Postgres.WithSchema(options =>
         {
-            string root = TempDirectory();
+            string root = NewDirectory().Root;
             using Store store = Store.OpenPostgres(options.ConnectionString, "password-users-test");
             var directory = new EnterpriseDirectory(store);
-            var account = new AccountService(root, 3600, store) { Iterations = 1000 };
+            var account = new AccountService(root, store) { Iterations = 1000 };
             var first = AdminServer.ProvisionEnterpriseUser(account, "password-users-test",
                 "first@example.com", "password123", "member", "", "");
             Assert.Equal("admin", first.Role);
@@ -240,61 +172,14 @@ public sealed class StoreTests : IDisposable
     }
 
     [PostgresFact]
-    public void SqliteImportIsAtomicAndDoesNotMoveLoginSessionsOrEnrollments()
-    {
-        string root = TempDirectory();
-        string path = Path.Combine(root, "legacy.sqlite");
-        const string deviceId = "123456789";
-        var identity = Binding(deviceId);
-        string originalToken, enrollment, refreshToken;
-        using (Store store = Store.Open(path)!)
-        {
-            var account = new AccountService(root, 3600, store) { Iterations = 1000 };
-            var (user, token) = account.Signup("test@example.com", "password123");
-            originalToken = token;
-            var claim = account.Claim(account.CreateEnrollment(user.Id, "Migrated machine"), identity, deviceId);
-            refreshToken = claim.RefreshToken;
-            enrollment = account.CreateEnrollment(user.Id, "Not migrated");
-            store.SaveBinding(deviceId, identity);
-            store.AddAudit(new AuditEvent { Time = 1, Kind = "legacy" });
-        }
-
-        using var original = new SqliteConnection($"Data Source={path};Pooling=False");
-        original.Open();
-        using var alter = original.CreateCommand();
-        alter.CommandText = "ALTER TABLE audit_events RENAME TO audit_backup";
-        alter.ExecuteNonQuery();
-
-        WithPostgresSchema(options =>
-        {
-            using Store destination = Store.OpenPostgres(options.ConnectionString, "import-test");
-            Assert.Throws<SqliteException>(() => destination.ImportLegacySqlite(path));
-            Assert.Empty(destination.LoadBindings());
-            Assert.False(destination.LoadAccount().Found);
-            alter.CommandText = "ALTER TABLE audit_backup RENAME TO audit_events";
-            alter.ExecuteNonQuery();
-            destination.ImportLegacySqlite(path);
-            Assert.Throws<InvalidOperationException>(() => destination.ImportLegacySqlite(path));
-            Assert.Equal(identity, destination.LoadBindings()[deviceId]);
-            Assert.Equal("legacy", Assert.Single(destination.RecentAudit(1)).Kind);
-            var migrated = new AccountService(root, 3600, destination);
-            Assert.False(migrated.UserForToken(originalToken).Ok);
-            var (user, _) = migrated.Login("test@example.com", "password123");
-            Assert.Equal(deviceId, Assert.Single(migrated.DevicesFor(user.Id)).DeviceId);
-            Assert.Equal(deviceId, migrated.RefreshCert(deviceId, refreshToken, identity).DeviceId);
-            Assert.Throws<AccountException>(() => migrated.Claim(enrollment, identity, ""));
-        });
-    }
-
-    [PostgresFact]
     public void JoinLinksEnrollDevicesAndCarryTheControlPolicy()
     {
-        WithPostgresSchema(options =>
+        Postgres.WithSchema(options =>
         {
-            string root = TempDirectory();
+            string root = NewDirectory().Root;
             using Store store = Store.OpenPostgres(options.ConnectionString, "join-links-test");
             var directory = new EnterpriseDirectory(store);
-            var account = new AccountService(root, 3600, store) { Iterations = 1000 };
+            var account = new AccountService(root, store) { Iterations = 1000 };
             var admin = AdminServer.ProvisionEnterpriseUser(account, "join-links-test",
                 "admin@example.com", "password123", "member", "", "");
             var member = AdminServer.ProvisionEnterpriseUser(account, "join-links-test",
@@ -302,68 +187,51 @@ public sealed class StoreTests : IDisposable
 
             // Only an organization administrator may hand out a link.
             Assert.Throws<AccountException>(() =>
-                directory.CreateJoinLink(admin.Org, member.User.Id, "lab", 1, 3600, false));
+                directory.CreateJoinLink(admin.Org, member.User.Id, "lab", 1, 3600));
 
-            JoinLinkIssue issue = directory.CreateJoinLink(admin.Org, admin.User.Id, "lab", 2, 3600, false);
+            JoinLinkIssue issue = directory.CreateJoinLink(admin.Org, admin.User.Id, "lab", 2, 3600);
             Assert.Equal(43, issue.Token.Length);
             Assert.DoesNotContain(issue.Token, directory.JoinLinks(admin.Org, admin.User.Id, 10, 0)
                 .Select(link => link.Id));
 
             JoinTarget target = directory.ResolveJoinLink(issue.Token);
             Assert.Equal(admin.Org, target.Organization);
-            Assert.False(target.AllowControl);
+            Assert.Equal("lab", target.Name);
 
-            JoinClaim first = directory.ClaimJoinLink(account, issue.Token, Binding("123456789"), "pc-1");
-            Assert.False(first.AllowControl);
+            // The device takes the control policy the host reports itself.
+            JoinClaim first = directory.ClaimJoinLink(account, issue.Token, Binding("123456789"), "pc-1", true);
+            Assert.True(first.AllowControl);
+            Assert.True(directory.PolicyFor(first.Claim.DeviceId).AllowControl);
             Assert.True(Protocol.ValidId(first.Claim.DeviceId));
             Assert.True(account.DeviceCredentialValid(first.Claim.DeviceId, first.Claim.RefreshToken,
                 Binding("123456789")));
             Assert.False(account.DeviceCredentialValid(first.Claim.DeviceId, first.Claim.RefreshToken,
                 Binding("223456789")));
-            Assert.False(directory.PolicyFor(first.Claim.DeviceId).AllowControl);
 
-            // The plan quota of a personal account does not cap the fleet, but
-            // the link's own use count does.
-            JoinClaim second = directory.ClaimJoinLink(account, issue.Token, Binding("223456789"), "pc-2");
+            JoinClaim second = directory.ClaimJoinLink(account, issue.Token, Binding("223456789"), "pc-2", false);
+            Assert.False(second.AllowControl);
+            Assert.False(directory.PolicyFor(second.Claim.DeviceId).AllowControl);
             Assert.NotEqual(first.Claim.DeviceId, second.Claim.DeviceId);
+
+            // The link's own use count limits the fleet.
             var exhausted = Assert.Throws<AccountException>(() =>
-                directory.ClaimJoinLink(account, issue.Token, Binding("323456789"), "pc-3"));
+                directory.ClaimJoinLink(account, issue.Token, Binding("323456789"), "pc-3", false));
             Assert.Equal(404, exhausted.Status);
 
-            // An administrator can let one of them control other computers.
-            directory.SetDeviceControl(admin.Org, admin.User.Id, first.Claim.DeviceId, true);
-            Assert.True(directory.PolicyFor(first.Claim.DeviceId).AllowControl);
-            Assert.False(directory.PolicyFor(second.Claim.DeviceId).AllowControl);
+            // An administrator can still change the policy afterwards.
+            directory.SetDeviceControl(admin.Org, admin.User.Id, first.Claim.DeviceId, false);
+            Assert.False(directory.PolicyFor(first.Claim.DeviceId).AllowControl);
+            directory.SetDeviceControl(admin.Org, admin.User.Id, second.Claim.DeviceId, true);
+            Assert.True(directory.PolicyFor(second.Claim.DeviceId).AllowControl);
             Assert.Contains(directory.Devices(admin.Org, admin.User.Id, 10, 0),
-                device => device.Id == first.Claim.DeviceId && device.AllowControl);
+                device => device.Id == first.Claim.DeviceId && !device.AllowControl);
             Assert.Throws<AccountException>(() =>
-                directory.SetDeviceControl(admin.Org, member.User.Id, first.Claim.DeviceId, false));
+                directory.SetDeviceControl(admin.Org, member.User.Id, first.Claim.DeviceId, true));
 
             directory.RevokeJoinLink(admin.Org, admin.User.Id, issue.Link.Id);
             Assert.Throws<AccountException>(() => directory.ResolveJoinLink(issue.Token));
             Assert.Equal(2, Assert.Single(directory.JoinLinks(admin.Org, admin.User.Id, 10, 0)).Uses);
         });
-    }
-
-    private static void WithPostgresSchema(Action<NpgsqlConnectionStringBuilder> body)
-    {
-        string connectionString = Environment.GetEnvironmentVariable("REMOTEFLASH_TEST_POSTGRES")!;
-        string schema = "rf_test_" + Guid.NewGuid().ToString("N");
-        using var connection = new NpgsqlConnection(connectionString);
-        connection.Open();
-        using var command = connection.CreateCommand();
-        command.CommandText = $"CREATE SCHEMA {schema}";
-        command.ExecuteNonQuery();
-        try
-        {
-            var options = new NpgsqlConnectionStringBuilder(connectionString) { SearchPath = schema };
-            body(options);
-        }
-        finally
-        {
-            command.CommandText = $"DROP SCHEMA {schema} CASCADE";
-            command.ExecuteNonQuery();
-        }
     }
 
     private static void CheckAccountTablesRoundTrip(Func<Store> open)
@@ -382,45 +250,31 @@ public sealed class StoreTests : IDisposable
             DeviceId = deviceId, HostKey = Binding(deviceId), UserId = userId, Name = "device",
             RefreshHash = "refresh-hash", CreatedAt = 7, LastSeen = 8,
         };
-        data.Enrollments["code-hash"] = new AccountEnrollment
-        {
-            UserId = userId, Name = "enrollment", CreatedAt = 9, ExpiresAt = 10, Used = true,
-        };
-        data.Shares[AccountService.ShareKey(deviceId, userId)] = "control";
         data.RevokedDevices[deviceId] = 11;
         data.RevokedTenants["tenant-id"] = 12;
-        data.RevokedUsers[userId] = 13;
 
         using (Store store = open())
         {
-            Assert.False(store.LoadAccount().Found);
+            // An empty database loads an empty account, not a missing one.
+            AccountData empty = store.LoadAccount();
+            Assert.Empty(empty.Users);
+            Assert.Empty(empty.Sessions);
+            Assert.Empty(empty.Devices);
+            Assert.Empty(empty.RevokedDevices);
+            Assert.Empty(empty.RevokedTenants);
             store.SaveAccount(data);
         }
 
         using Store reopened = open();
-        var (actual, found) = reopened.LoadAccount();
-        Assert.True(found);
+        AccountData actual = reopened.LoadAccount();
         Assert.Equal(JsonSerializer.Serialize(data), JsonSerializer.Serialize(actual));
 
         reopened.SaveAccount(AccountData.Create());
-        Assert.False(reopened.LoadAccount().Found);
-    }
-
-    [Fact]
-    public void AccountRefusesUnimportedLegacyJson()
-    {
-        string dir = TempDirectory();
-        File.WriteAllText(Path.Combine(dir, "account.json"), "{}");
-        using Store store = Store.Open(Path.Combine(dir, "relay.db"))!;
-        Assert.Throws<InvalidOperationException>(() => new AccountService(dir, 3600, store));
-    }
-
-    private sealed class PostgresFactAttribute : FactAttribute
-    {
-        public PostgresFactAttribute()
-        {
-            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("REMOTEFLASH_TEST_POSTGRES")))
-                Skip = "REMOTEFLASH_TEST_POSTGRES is not configured";
-        }
+        AccountData cleared = reopened.LoadAccount();
+        Assert.Empty(cleared.Users);
+        Assert.Empty(cleared.Sessions);
+        Assert.Empty(cleared.Devices);
+        Assert.Empty(cleared.RevokedDevices);
+        Assert.Empty(cleared.RevokedTenants);
     }
 }

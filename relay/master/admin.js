@@ -2,7 +2,7 @@
 // page can run under a strict Content-Security-Policy (no inline JS or CSS).
 
 const LOCAL_KEY = 'rfAdminKey', SESSION_KEY = 'rfAdminSessionKey', REFRESH_MS = 5000;
-const EMPTY = { users: [], devices: [], shares: [] };
+const EMPTY = { users: [], devices: [] };
 const $ = id => document.getElementById(id);
 const $$ = (selector, root = document) => root.querySelectorAll(selector);
 const enc = encodeURIComponent;
@@ -198,7 +198,7 @@ function setTab(name, force) {
   }
   if (name === 'relay') loadSessions();
   if (name === 'join') {
-    $('joinRows').innerHTML = emptyRow(7, '加载中…');
+    $('joinRows').innerHTML = emptyRow(6, '加载中…');
     loadOrgs();
     loadJoinLinks();
   }
@@ -279,9 +279,9 @@ function stopRefresh() {
 // -------------------------------------------------------------- rendering
 
 function renderStats() {
-  const stats = state.stats || { users: 0, devices: 0, shares: 0 };
+  const stats = state.stats || { users: 0, devices: 0 };
   const online = (state.accounts || EMPTY).devices.filter(isOnline).length;
-  fill({ users: stats.users, devices: stats.devices, shares: stats.shares, online });
+  fill({ users: stats.users, devices: stats.devices, online });
 }
 
 function pager(name, items) {
@@ -377,10 +377,10 @@ const sorts = {
 };
 
 function accountsView() {
-  const snapshot = state.accounts || EMPTY, devices = groupBy(snapshot.devices), shares = groupBy(snapshot.shares);
+  const snapshot = state.accounts || EMPTY, devices = groupBy(snapshot.devices);
   const { plan, status, sort } = lists.account, query = lists.account.query.trim().toLowerCase();
   return snapshot.users.map(user => ({
-    user, devices: devices.get(user.id) || [], shares: shares.get(user.id) || [],
+    user, devices: devices.get(user.id) || [],
   })).filter(({ user, devices }) =>
     (!plan || user.plan === plan) && (!status || user.status === status) &&
     (matches(query, user.email, user.id) || devices.some(d => matches(query, d.device_id, d.name)))
@@ -402,11 +402,11 @@ function renderAccounts() {
   if (!accountsOn()) return;
   const all = accountsView();
   const page = pager('account', all);
-  tbody('accountRows', page.items.map(({ user, devices, shares }) => {
+  tbody('accountRows', page.items.map(({ user, devices }) => {
     const active = user.status !== 'disabled';
     return `<tr><td>${esc(user.email)}<span class="sub mono">${esc(user.id)}</span></td>
       <td>${planPill(user)}</td><td>${statusPill(active)}</td>
-      <td>${deviceCell(devices)}${shares.length ? `<span class="sub">${shares.length} 个共享授权</span>` : ''}</td>
+      <td>${deviceCell(devices)}</td>
       <td class="actions">${button('详情', { action: 'user-detail', id: user.id })}
         ${button(active ? '停用' : '启用', { action: 'user-status', id: user.id, status: active ? 'disabled' : 'active' })}</td></tr>`;
   }), 5, (state.accounts || EMPTY).users.length ? '没有匹配的账号' : '暂无账号');
@@ -421,18 +421,17 @@ function renderJoinLinks() {
   tbody('joinRows', links.map(link => `<tr><td>${esc(link.name || '—')}</td>
     <td>${esc(names.get(link.organization) || link.organization)}</td>
     <td>${link.uses} / ${link.maxUses}</td>
-    <td>${link.allowControl ? pill('可远程他人', 'account') : pill('仅被控', '')}</td>
     <td class="muted">${fmtTime(link.expires)}</td>
     <td>${link.revoked ? pill('已撤销', 'bad') : expired(link) ? pill('已过期', 'warn') : pill('有效', 'ok')}</td>
     <td class="actions">${link.revoked ? '' : button('撤销',
       { action: 'join-revoke', org: link.organization, id: link.id, busy: 'join-' + link.id }, 'danger')}</td></tr>`),
-  7, '还没有签发过注册链接');
+  6, '还没有签发过注册链接');
   fill({ joinLinks: links.filter(link => !link.revoked && !expired(link)).length });
 }
 
 const auditKinds = {
   login_ok: ['登录成功', 'ok'], login_fail: ['登录失败', 'bad'], login_blocked: ['登录封禁', 'bad'],
-  signup: ['注册', 'account'], device_delete: ['设备删除', 'warn'], admin: ['管理员操作', 'warn'],
+  join_claim: ['注册链接登记', 'account'], device_delete: ['设备删除', 'warn'], admin: ['管理员操作', 'warn'],
 };
 
 function renderAudit() {
@@ -454,8 +453,6 @@ function openUserModal(userId) {
   if (!user) return toast('账号已不存在', true);
   state.modalUser = userId;
   const devices = snapshot.devices.filter(d => d.user_id === userId);
-  const owned = new Set(devices.map(d => d.device_id));
-  const shares = snapshot.shares.filter(s => owned.has(s.device_id) || s.user_id === userId);
   const active = user.status !== 'disabled';
   const busyKey = esc('password-' + user.id);
   const section = (title, items, head, row, empty) => `<h3>${title} <span class="count">${items.length}</span></h3>${
@@ -471,10 +468,6 @@ function openUserModal(userId) {
       <td class="muted">${fmtTime(d.last_seen)}</td>
       <td class="actions">${button('删除', { action: 'device-delete', id: d.device_id }, 'danger')}</td></tr>`,
       '该账号还没有绑定设备。')}
-    ${section('共享授权', shares, ['设备 ID', '共享给', '权限', ''], s => `<tr><td class="mono">${esc(s.device_id)}</td>
-      <td>${esc(s.email || s.user_id)}</td><td>${pill(s.permission, s.permission === 'control' ? 'account' : '')}</td>
-      <td class="actions">${button('撤销', { action: 'share-delete', device: s.device_id, id: s.user_id }, 'danger')}</td></tr>`,
-      '没有其他账号可以使用该账号的设备。')}
     <h3>重置密码</h3>
     <div class="form-row">
       <label class="field"><span>新密码（至少 8 位）</span><input id="resetPassword" type="password" autocomplete="new-password" data-busy="${busyKey}"></label>
@@ -575,8 +568,6 @@ const actions = {
   },
   'device-delete': d => act({ ask: `删除设备 ${d.id}？设备证书会立即失效。`,
     path: '/v1/admin/devices/' + enc(d.id), method: 'DELETE', ok: '设备已删除' }),
-  'share-delete': d => act({ ask: '撤销该共享授权？', path: `/v1/admin/shares/${enc(d.device)}/${enc(d.id)}`,
-    method: 'DELETE', ok: '共享已撤销' }),
   'join-create': async () => {
     const org = $('joinOrg').value;
     if (!org) return toast('请先选择组织', true);
@@ -584,7 +575,7 @@ const actions = {
     try {
       const created = await api('/api/join-links', { method: 'POST', body: JSON.stringify({
         org, name: $('joinName').value, max_uses: Number($('joinUses').value) || 1,
-        expires_in: (Number($('joinDays').value) || 7) * 86400, allow_control: $('joinAllowControl').checked,
+        expires_in: (Number($('joinDays').value) || 7) * 86400,
       }) });
       $('joinResult').textContent = created.url;
       $('joinResult').hidden = false;

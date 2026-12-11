@@ -1,307 +1,417 @@
-using System.Text;
 using Xunit;
 
 namespace Remoteflash.Master.Tests;
 
+/// <summary>
+/// The account control plane of the enterprise master: a password user lives
+/// in an organization, a device can only be claimed by an active member of
+/// one, and every credential is bound to a revocation cutoff.
+/// </summary>
 public sealed class AccountTests : IDisposable
 {
-    private readonly List<string> _directories = [];
-
-    private (AccountService Service, Store Store, string Dir) NewService()
-    {
-        string dir = Path.Combine(Path.GetTempPath(), "rf-account-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(dir);
-        _directories.Add(dir);
-        Store store = Store.Open(Path.Combine(dir, "relay.db"))!;
-        // Keep the tests fast; each user record stores the iteration count it
-        // was hashed with, so reopening with the default still verifies.
-        var service = new AccountService(dir, 3600, store) { Iterations = 1000 };
-        return (service, store, dir);
-    }
+    private readonly List<TempDirectory> _directories = [];
 
     public void Dispose()
     {
-        foreach (string dir in _directories)
+        foreach (TempDirectory directory in _directories)
         {
-            try
-            {
-                Directory.Delete(dir, true);
-            }
-            catch (IOException)
-            {
-            }
-            catch (UnauthorizedAccessException)
-            {
-            }
+            directory.Dispose();
         }
     }
 
-    [Fact]
-    public void Lifecycle()
+    private TempDirectory NewDirectory()
     {
-        (AccountService service, Store store, string dir) = NewService();
-        try
+        var directory = new TempDirectory();
+        _directories.Add(directory);
+        return directory;
+    }
+
+    /// <summary>
+    /// Runs a body with a fresh database, an account service and an
+    /// organization directory.
+    /// </summary>
+    private void WithAccount(Action<AccountService, EnterpriseDirectory, Store> body)
+    {
+        Postgres.WithSchema(options =>
         {
-            byte[] publicKey = service.PublicKey;
-            (AccountUser owner, string token) = service.Signup("Owner@Example.com", "password123");
-            Assert.Equal("owner@example.com", owner.Email);
-            Assert.Equal("free", owner.Plan);
-            Assert.Equal(16, owner.TenantId.Length);
+            TempDirectory directory = NewDirectory();
+            using Store store = Store.OpenPostgres(options.ConnectionString, "test-deployment");
+            // Keep the tests fast; every user record stores the iteration count
+            // it was hashed with, so the stored hash still verifies.
+            var account = new AccountService(directory.Root, store) { Iterations = 1000 };
+            var organizations = new EnterpriseDirectory(store);
+            body(account, organizations, store);
+        });
+    }
 
-            Assert.Throws<AccountException>(() => service.Signup("owner@example.com", "password123"));
-            Assert.Throws<AccountException>(() => service.Signup("bad", "password123"));
-            Assert.Throws<AccountException>(() => service.Signup("short@example.com", "short"));
-            Assert.Throws<AccountException>(() => service.Login("owner@example.com", "wrong-password"));
-            Assert.True(service.UserForToken(token).Ok);
-            Assert.False(service.UserForToken("nope").Ok);
+    [PostgresFact]
+    public void PasswordUsersLiveInAnOrganization()
+    {
+        WithAccount((account, organizations, _) =>
+        {
+            var admin = AdminServer.ProvisionEnterpriseUser(account, "test-deployment",
+                "admin@example.com", "password123", "member", "", "");
+            // The first user of a deployment bootstraps the organization and
+            // becomes its administrator.
+            Assert.Equal("admin", admin.Role);
+            Assert.Single(organizations.Organizations());
+            Assert.Equal(admin.Org, organizations.OrganizationFor(admin.User.Id)?.Id);
+            Assert.Equal("free", admin.User.Plan);
+            Assert.Equal("active", admin.User.Status);
 
-            string code = service.CreateEnrollment(owner.Id, "owner pc");
+            var member = AdminServer.ProvisionEnterpriseUser(account, "test-deployment",
+                "member@example.com", "password123", "member", admin.Org, "");
+            Assert.Equal("member", member.Role);
+            Assert.Equal(admin.Org, member.Org);
+            Assert.Equal(admin.Org, organizations.OrganizationFor(member.User.Id)?.Id);
+
+            var roles = organizations.Members(admin.Org, admin.User.Id, 10, 0)
+                .ToDictionary(entry => entry.Id, entry => entry.Role);
+            Assert.Equal("admin", roles[admin.User.Id]);
+            Assert.Equal("member", roles[member.User.Id]);
+
+            // The same address cannot be provisioned twice.
+            AccountException duplicate = Assert.Throws<AccountException>(() =>
+                AdminServer.ProvisionEnterpriseUser(account, "test-deployment",
+                    "admin@example.com", "password123", "member", admin.Org, ""));
+            Assert.Equal(409, duplicate.Status);
+
+            // The credentials work.
+            AccountUser verified = account.VerifyCredentials("admin@example.com", "password123");
+            Assert.Equal(admin.User.Id, verified.Id);
+            Assert.Equal(16, verified.TenantId.Length);
+        });
+    }
+
+    [PostgresFact]
+    public void VerifyCredentialsDoesNotIssueSession()
+    {
+        WithAccount((account, _, _) =>
+        {
+            var created = AdminServer.ProvisionEnterpriseUser(account, "test-deployment",
+                "verify@example.com", "password123", "member", "", "");
+            int sessions = account.SessionCount;
+
+            AccountUser verified = account.VerifyCredentials(" Verify@Example.com ", "password123");
+            Assert.Equal(created.User.Id, verified.Id);
+            Assert.Equal(sessions, account.SessionCount);
+
+            AccountException wrong = Assert.Throws<AccountException>(() =>
+                account.VerifyCredentials("verify@example.com", "wrong-password"));
+            Assert.Equal(401, wrong.Status);
+            Assert.Equal(sessions, account.SessionCount);
+
+            AccountException unknown = Assert.Throws<AccountException>(() =>
+                account.VerifyCredentials("missing@example.com", "password123"));
+            Assert.Equal(401, unknown.Status);
+            Assert.Equal(sessions, account.SessionCount);
+
+            account.SetStatus(created.User.Id, "disabled");
+            AccountException disabled = Assert.Throws<AccountException>(() =>
+                account.VerifyCredentials("verify@example.com", "password123"));
+            Assert.Equal(403, disabled.Status);
+            Assert.Equal(sessions, account.SessionCount);
+        });
+    }
+
+    [PostgresFact]
+    public void SignInIssuesASessionAndLogoutRemovesIt()
+    {
+        WithAccount((account, _, _) =>
+        {
+            var created = AdminServer.ProvisionEnterpriseUser(account, "test-deployment",
+                "signin@example.com", "password123", "member", "", "");
+
+            (AccountUser user, string token) = account.SignInVerifiedMember(created.User.Id);
+            Assert.Equal(created.User.Id, user.Id);
+            Assert.Equal(1, account.SessionCount);
+
+            (AccountUser found, bool ok) = account.UserForToken(token);
+            Assert.True(ok);
+            Assert.Equal(created.User.Id, found.Id);
+            Assert.False(account.UserForToken("nope").Ok);
+            Assert.False(account.UserForToken("").Ok);
+
+            account.Logout(token);
+            Assert.False(account.UserForToken(token).Ok);
+            Assert.Equal(0, account.SessionCount);
+
+            // A disabled account cannot sign in.
+            account.SetStatus(created.User.Id, "disabled");
+            Assert.Throws<AccountException>(() => account.SignInVerifiedMember(created.User.Id));
+        });
+    }
+
+    [PostgresFact]
+    public void ClaimingADeviceNeedsAnOrganization()
+    {
+        WithAccount((account, organizations, _) =>
+        {
+            var member = AdminServer.ProvisionEnterpriseUser(account, "test-deployment",
+                "member@example.com", "password123", "member", "", "");
+
+            // An account without an organization cannot own a device.
+            AccountUser outsider = account.ProvisionUser("outsider@example.com", "password123", (tx, user) => user);
+            AccountException denied = Assert.Throws<AccountException>(() =>
+                account.ClaimDevice(outsider.Id, "pc", TestKeys.HostKey(), organizations));
+            Assert.Equal(403, denied.Status);
+
             byte[] hostKey = TestKeys.HostKey();
-            AccountClaim claim = service.Claim(code.ToLowerInvariant(), hostKey, "123456789");
-            Assert.Equal("123456789", claim.DeviceId);
-            Assert.Equal(owner.Id, claim.UserId);
+            AccountClaim claim = account.ClaimDevice(member.User.Id, "workstation", hostKey, organizations);
+            Assert.True(Protocol.ValidId(claim.DeviceId));
+            Assert.Equal(member.User.Id, claim.UserId);
             Assert.Equal("free", claim.Plan);
+            Assert.NotEmpty(claim.RefreshToken);
 
             byte[] cert = Convert.FromBase64String(claim.Cert);
             Assert.Equal(Wire.DeviceCertSize, cert.Length);
-            Assert.True(TestKeys.Verify(publicKey,
+            Assert.True(TestKeys.Verify(account.PublicKey,
                 cert.AsSpan(0, Wire.DeviceCertSignedSize), cert.AsSpan(Wire.DeviceCertSignedSize)));
             DeviceCertificate? decoded = Protocol.DecodeDeviceCert(cert);
             Assert.NotNull(decoded);
             Assert.Equal(claim.DeviceId, decoded!.DeviceId);
-            Assert.Equal(3, decoded.MaxBitrate);
+            Assert.Equal(2, decoded.MaxBitrate);
+            Assert.Equal(hostKey, decoded.HostKey);
+            // The certificate carries the organization of its owner.
+            Assert.Equal(Convert.FromHexString(member.Org), decoded.TenantId);
+            Assert.Equal(Convert.FromBase64String(claim.TenantId), decoded.TenantId);
+        });
+    }
 
-            Assert.Throws<AccountException>(() => service.Claim(code, hostKey, ""));
+    [PostgresFact]
+    public void RefreshCertIsBoundToTheHostKey()
+    {
+        WithAccount((account, organizations, _) =>
+        {
+            var member = AdminServer.ProvisionEnterpriseUser(account, "test-deployment",
+                "refresh@example.com", "password123", "member", "", "");
+            byte[] hostKey = TestKeys.HostKey();
+            AccountClaim claim = account.ClaimDevice(member.User.Id, "pc", hostKey, organizations);
 
-            // The refresh credential is bound to the host key.
-            byte[] badKey = (byte[])hostKey.Clone();
-            badKey[0] ^= 1;
-            Assert.Throws<AccountException>(() => service.RefreshCert(claim.DeviceId, claim.RefreshToken, badKey));
-            AccountRefreshResult refreshed = service.RefreshCert(claim.DeviceId, claim.RefreshToken, hostKey);
+            byte[] otherKey = (byte[])hostKey.Clone();
+            otherKey[0] ^= 1;
+            Assert.Throws<AccountException>(() =>
+                account.RefreshCert(claim.DeviceId, claim.RefreshToken, otherKey, organizations));
+            Assert.Throws<AccountException>(() =>
+                account.RefreshCert(claim.DeviceId, "wrong-token", hostKey, organizations));
+
+            AccountRefreshResult refreshed = account.RefreshCert(claim.DeviceId, claim.RefreshToken,
+                hostKey, organizations);
             Assert.Equal(claim.DeviceId, refreshed.DeviceId);
             Assert.Equal("free", refreshed.Plan);
+            DeviceCertificate? cert = Protocol.DecodeDeviceCert(Convert.FromBase64String(refreshed.Cert));
+            Assert.NotNull(cert);
+            Assert.Equal(claim.DeviceId, cert!.DeviceId);
 
-            List<AccountDeviceView> devices = service.DevicesFor(owner.Id);
-            Assert.Single(devices);
-            Assert.True(devices[0].Owner);
-            Assert.Equal(claim.DeviceId, devices[0].DeviceId);
-
-            AccountTicketResult ticketResult = service.TicketFor(owner.Id, claim.DeviceId);
-            byte[] ticket = Convert.FromBase64String(ticketResult.Ticket);
-            Assert.Equal(Wire.SessionTicketSize, ticket.Length);
-            Assert.True(TestKeys.Verify(publicKey,
-                ticket.AsSpan(0, Wire.SessionTicketSignedSize), ticket.AsSpan(Wire.SessionTicketSignedSize)));
-            SessionTicket? decodedTicket = Protocol.DecodeSessionTicket(ticket);
-            Assert.NotNull(decodedTicket);
-            Assert.Equal(claim.DeviceId, decodedTicket!.DeviceId);
-            Assert.Equal(3, decodedTicket.MaxBitrate);
-
-            // A second account cannot read the device until it is shared.
-            (AccountUser guest, string guestToken) = service.Signup("guest@example.com", "password123");
-            AccountException denied = Assert.Throws<AccountException>(() => service.TicketFor(guest.Id, claim.DeviceId));
-            Assert.Equal(403, denied.Status);
-            service.Share(owner.Id, claim.DeviceId, "guest@example.com", "view");
-            List<AccountDeviceView> shared = service.DevicesFor(guest.Id);
-            Assert.Single(shared);
-            Assert.False(shared[0].Owner);
-            Assert.Equal("view", shared[0].Permission);
-            service.TicketFor(guest.Id, claim.DeviceId);
-            Assert.Throws<AccountException>(() =>
-                service.Share(owner.Id, claim.DeviceId, "missing@example.com", "view"));
-            Assert.Throws<AccountException>(() =>
-                service.Share(owner.Id, claim.DeviceId, "guest@example.com", "admin"));
-
-            AccountAdminSnapshot snapshot = service.AdminSnapshot();
-            Assert.Equal(2, snapshot.Users.Count);
-            Assert.Single(snapshot.Devices);
-            AccountAdminShare sharedRow = Assert.Single(snapshot.Shares);
-            Assert.Equal(claim.DeviceId, sharedRow.DeviceId);
-            Assert.Equal(guest.Id, sharedRow.UserId);
-            Assert.Equal("guest@example.com", sharedRow.Email);
-            Assert.Equal("view", sharedRow.Permission);
-
-            service.RemoveShare(claim.DeviceId, guest.Id);
-            Assert.Empty(service.DevicesFor(guest.Id));
-            Assert.Throws<AccountException>(() => service.RemoveShare(claim.DeviceId, guest.Id));
-
-            service.SetPlan(owner.Id, "pro");
-            (AccountUser planUser, bool planOk) = service.UserForToken(token);
-            Assert.True(planOk);
-            Assert.Equal("pro", planUser.Plan);
-            AccountTicketResult proTicket = service.TicketFor(owner.Id, claim.DeviceId);
-            SessionTicket? proDecoded = Protocol.DecodeSessionTicket(Convert.FromBase64String(proTicket.Ticket));
-            Assert.NotNull(proDecoded);
-            Assert.Equal(30, proDecoded!.MaxBitrate);
-
-            service.SetStatus(guest.Id, "disabled");
-            Assert.False(service.UserForToken(guestToken).Ok);
-            Assert.Throws<AccountException>(() => service.Login("guest@example.com", "password123"));
-
-            service.DeleteDevice(claim.DeviceId);
-            Assert.Throws<AccountException>(() => service.TicketFor(owner.Id, claim.DeviceId));
-            service.Logout(token);
-            Assert.False(service.UserForToken(token).Ok);
-
-            // An admin password reset also revokes existing sessions.
-            Assert.Throws<AccountException>(() => service.SetPassword(owner.Id, "short"));
-            (AccountUser relogin, string resetToken) = service.Login("owner@example.com", "password123");
-            service.SetPassword(relogin.Id, "new-password-123");
-            Assert.False(service.UserForToken(resetToken).Ok);
-            Assert.Throws<AccountException>(() => service.Login("owner@example.com", "password123"));
-            service.Login("owner@example.com", "new-password-123");
-
-            // State survives a restart, and the key file is reused.
-            store.Dispose();
-            using Store reopened = Store.Open(Path.Combine(dir, "relay.db"))!;
-            var restarted = new AccountService(dir, 3600, reopened);
-            Assert.Equal(publicKey, restarted.PublicKey);
-            restarted.Login("owner@example.com", "new-password-123");
-            Assert.Equal(2, restarted.AdminSnapshot().Users.Count);
-        }
-        finally
-        {
-            store.Dispose();
-        }
-    }
-
-    [Fact]
-    public void RevocationUsesCutoffs()
-    {
-        (AccountService service, Store store, _) = NewService();
-        try
-        {
-            (AccountUser owner, _) = service.Signup("revoke@example.com", "password123");
-            byte[] hostKey = TestKeys.HostKey();
-            string code = service.CreateEnrollment(owner.Id, "revoked pc");
-            AccountClaim claim = service.Claim(code, hostKey, "223456789");
-            DeviceCertificate cert = Protocol.DecodeDeviceCert(Convert.FromBase64String(claim.Cert))!;
-            AccountTicketResult ticketResult = service.TicketFor(owner.Id, claim.DeviceId);
-            SessionTicket ticket = Protocol.DecodeSessionTicket(Convert.FromBase64String(ticketResult.Ticket))!;
-
-            Assert.False(service.RevokedCert(cert.DeviceId, cert.TenantId, cert.IssuedAt));
-            Assert.False(service.RevokedTicket(ticket.DeviceId, ticket.UserId, ticket.TenantId, ticket.IssuedAt));
-
-            // Deleting the device invalidates the certificate and every ticket
-            // issued for it before the deletion.
-            service.DeleteDevice(claim.DeviceId);
-            Assert.True(service.RevokedCert(cert.DeviceId, cert.TenantId, cert.IssuedAt));
-            Assert.True(service.RevokedTicket(ticket.DeviceId, ticket.UserId, ticket.TenantId, ticket.IssuedAt));
-
-            // Re-claiming the same id issues fresh credentials.
-            code = service.CreateEnrollment(owner.Id, "reclaimed pc");
-            claim = service.Claim(code, hostKey, claim.DeviceId);
-            cert = Protocol.DecodeDeviceCert(Convert.FromBase64String(claim.Cert))!;
-            ulong later = Protocol.NowSeconds() + 2;
-            Assert.False(service.RevokedCert(cert.DeviceId, cert.TenantId, later));
-
-            ticketResult = service.TicketFor(owner.Id, claim.DeviceId);
-            ticket = Protocol.DecodeSessionTicket(Convert.FromBase64String(ticketResult.Ticket))!;
-
-            // Disabling the account invalidates outstanding tenant credentials
-            // and blocks new enrolments, claims, refreshes and tickets.
-            service.SetStatus(owner.Id, "disabled");
-            Assert.True(service.RevokedCert(cert.DeviceId, cert.TenantId, cert.IssuedAt));
-            Assert.True(service.RevokedTicket(ticket.DeviceId, ticket.UserId, ticket.TenantId, ticket.IssuedAt));
-            code = service.CreateEnrollment(owner.Id, "blocked pc");
-            Assert.Throws<AccountException>(() => service.Claim(code, hostKey, ""));
-            Assert.Throws<AccountException>(() => service.RefreshCert(claim.DeviceId, claim.RefreshToken, hostKey));
-            Assert.Throws<AccountException>(() => service.TicketFor(owner.Id, claim.DeviceId));
-
-            // Re-enabling allows credentials issued after the cutoff but does
-            // not resurrect the ones revoked above.
-            service.SetStatus(owner.Id, "active");
-            service.TicketFor(owner.Id, claim.DeviceId);
-            later = Protocol.NowSeconds() + 2;
-            Assert.False(service.RevokedTicket(ticket.DeviceId, ticket.UserId, ticket.TenantId, later));
-        }
-        finally
-        {
-            store.Dispose();
-        }
-    }
-
-    [Fact]
-    public void OwnerDeletionReleasesPlanSlot()
-    {
-        (AccountService service, Store store, _) = NewService();
-        try
-        {
-            (AccountUser owner, _) = service.Signup("owner-delete@example.com", "password123");
-            byte[] hostKey = TestKeys.HostKey();
-            AccountClaim first = service.Claim(
-                service.CreateEnrollment(owner.Id, "first pc"), hostKey, "323456789");
-            DeviceCertificate cert = Protocol.DecodeDeviceCert(Convert.FromBase64String(first.Cert))!;
-
-            // A shared grantee or a stranger cannot unregister someone else's
-            // device; the owner can, and deletion revokes the old credentials.
-            Assert.Throws<AccountException>(() =>
-                service.DeleteDeviceForOwner("0123456789abcdef0123456789abcdef", first.DeviceId));
-            Assert.False(service.RevokedCert(cert.DeviceId, cert.TenantId, cert.IssuedAt));
-            service.DeleteDeviceForOwner(owner.Id, first.DeviceId);
-            Assert.Empty(service.DevicesFor(owner.Id));
-            Assert.True(service.RevokedCert(cert.DeviceId, cert.TenantId, cert.IssuedAt));
-
-            // Free allows two devices; the deleted one no longer counts.
-            service.Claim(service.CreateEnrollment(owner.Id, "second pc"), hostKey, "");
-            service.Claim(service.CreateEnrollment(owner.Id, "third pc"), hostKey, "");
-            Assert.Equal(2, service.DevicesFor(owner.Id).Count);
-            Assert.Throws<AccountException>(() =>
-                service.Claim(service.CreateEnrollment(owner.Id, "fourth pc"), hostKey, ""));
-        }
-        finally
-        {
-            store.Dispose();
-        }
-    }
-
-    [Fact]
-    public void VerifyCredentialsDoesNotIssueSession()
-    {
-        (AccountService service, Store store, _) = NewService();
-        try
-        {
-            (AccountUser owner, _) = service.Signup("verify@example.com", "password123");
-            int sessions = service.SessionCount;
-
-            AccountUser verified = service.VerifyCredentials(" verify@example.com ", "password123");
-            Assert.Equal(owner.Id, verified.Id);
-            Assert.Equal(sessions, service.SessionCount);
-            Assert.Throws<AccountException>(() => service.VerifyCredentials("verify@example.com", "wrong-password"));
-            Assert.Equal(sessions, service.SessionCount);
-
-            service.SetStatus(owner.Id, "disabled");
+            // A disabled account cannot refresh its certificate.
+            account.SetStatus(member.User.Id, "disabled");
             AccountException disabled = Assert.Throws<AccountException>(() =>
-                service.VerifyCredentials("verify@example.com", "password123"));
+                account.RefreshCert(claim.DeviceId, claim.RefreshToken, hostKey, organizations));
             Assert.Equal(403, disabled.Status);
-        }
-        finally
-        {
-            store.Dispose();
-        }
+        });
     }
 
-    [Fact]
+    [PostgresFact]
+    public void DeviceCredentialsAreCheckedWithoutChangingAnything()
+    {
+        WithAccount((account, organizations, _) =>
+        {
+            var member = AdminServer.ProvisionEnterpriseUser(account, "test-deployment",
+                "credential@example.com", "password123", "member", "", "");
+            byte[] hostKey = TestKeys.HostKey();
+            AccountClaim claim = account.ClaimDevice(member.User.Id, "pc", hostKey, organizations);
+
+            Assert.True(account.DeviceCredentialValid(claim.DeviceId, claim.RefreshToken, hostKey));
+
+            byte[] otherKey = (byte[])hostKey.Clone();
+            otherKey[0] ^= 1;
+            Assert.False(account.DeviceCredentialValid(claim.DeviceId, claim.RefreshToken, otherKey));
+            Assert.False(account.DeviceCredentialValid(claim.DeviceId, "wrong-token", hostKey));
+            Assert.False(account.DeviceCredentialValid("999999999", claim.RefreshToken, hostKey));
+        });
+    }
+
+    [PostgresFact]
+    public void RevokedCertUsesCutoffs()
+    {
+        WithAccount((account, organizations, _) =>
+        {
+            var member = AdminServer.ProvisionEnterpriseUser(account, "test-deployment",
+                "revoke@example.com", "password123", "member", "", "");
+            byte[] hostKey = TestKeys.HostKey();
+            AccountClaim claim = account.ClaimDevice(member.User.Id, "pc", hostKey, organizations);
+            DeviceCertificate cert = Protocol.DecodeDeviceCert(Convert.FromBase64String(claim.Cert))!;
+            AccountUser owner = account.VerifyCredentials("revoke@example.com", "password123");
+
+            Assert.False(account.RevokedCert(cert.DeviceId, cert.TenantId, cert.IssuedAt));
+
+            // Deleting the device invalidates the certificate it holds.
+            account.DeleteDevice(claim.DeviceId);
+            Assert.True(account.RevokedCert(cert.DeviceId, cert.TenantId, cert.IssuedAt));
+            // A certificate issued after the cutoff is still good.
+            Assert.False(account.RevokedCert(cert.DeviceId, cert.TenantId, Protocol.NowSeconds() + 2));
+
+            // Disabling the account cuts off the tenant of the account.
+            account.SetStatus(member.User.Id, "disabled");
+            Assert.True(account.RevokedCert(cert.DeviceId, owner.TenantId, cert.IssuedAt));
+            Assert.False(account.RevokedCert(cert.DeviceId, owner.TenantId, Protocol.NowSeconds() + 2));
+        });
+    }
+
+    [PostgresFact]
+    public void PlanStatusAndPasswordChanges()
+    {
+        WithAccount((account, _, _) =>
+        {
+            var created = AdminServer.ProvisionEnterpriseUser(account, "test-deployment",
+                "manage@example.com", "password123", "member", "", "");
+            string id = created.User.Id;
+
+            account.SetPlan(id, "pro");
+            Assert.Equal("pro", account.VerifyCredentials("manage@example.com", "password123").Plan);
+            Assert.Equal(400, Assert.Throws<AccountException>(() => account.SetPlan(id, "enterprise")).Status);
+            Assert.Equal(404, Assert.Throws<AccountException>(() => account.SetPlan("missing", "pro")).Status);
+
+            // Disabling an account revokes its sessions.
+            (_, string token) = account.SignInVerifiedMember(id);
+            Assert.True(account.UserForToken(token).Ok);
+            account.SetStatus(id, "disabled");
+            Assert.False(account.UserForToken(token).Ok);
+            Assert.Equal(0, account.SessionCount);
+            Assert.Equal(400, Assert.Throws<AccountException>(() => account.SetStatus(id, "deleted")).Status);
+            Assert.Equal(404, Assert.Throws<AccountException>(() => account.SetStatus("missing", "active")).Status);
+            account.SetStatus(id, "active");
+            Assert.Equal(id, account.VerifyCredentials("manage@example.com", "password123").Id);
+
+            // A password reset revokes the sessions as well.
+            (_, string token2) = account.SignInVerifiedMember(id);
+            Assert.Equal(400, Assert.Throws<AccountException>(() => account.SetPassword(id, "short")).Status);
+            account.SetPassword(id, "new-password-123");
+            Assert.False(account.UserForToken(token2).Ok);
+            Assert.Equal(401, Assert.Throws<AccountException>(() =>
+                account.VerifyCredentials("manage@example.com", "password123")).Status);
+            Assert.Equal(id, account.VerifyCredentials("manage@example.com", "new-password-123").Id);
+        });
+    }
+
+    [PostgresFact]
+    public void DevicesCanBeDeletedByTheOwnerAndByTheAdmin()
+    {
+        WithAccount((account, organizations, _) =>
+        {
+            var member = AdminServer.ProvisionEnterpriseUser(account, "test-deployment",
+                "delete@example.com", "password123", "member", "", "");
+            AccountClaim claim = account.ClaimDevice(member.User.Id, "pc", TestKeys.HostKey(), organizations);
+            DeviceCertificate cert = Protocol.DecodeDeviceCert(Convert.FromBase64String(claim.Cert))!;
+
+            // Another account cannot delete the device.
+            AccountException denied = Assert.Throws<AccountException>(() =>
+                account.DeleteDeviceForOwner("0123456789abcdef0123456789abcdef", claim.DeviceId));
+            Assert.Equal(404, denied.Status);
+            Assert.False(account.RevokedCert(cert.DeviceId, cert.TenantId, cert.IssuedAt));
+
+            account.DeleteDeviceForOwner(member.User.Id, claim.DeviceId);
+            Assert.Equal(0, account.Stats().Devices);
+            Assert.True(account.RevokedCert(cert.DeviceId, cert.TenantId, cert.IssuedAt));
+
+            // The admin path reports whether the device was there at all.
+            Assert.False(account.TryDeleteDevice(claim.DeviceId));
+            AccountClaim second = account.ClaimDevice(member.User.Id, "pc-2", TestKeys.HostKey(), organizations);
+            Assert.True(account.TryDeleteDevice(second.DeviceId));
+            Assert.Equal(0, account.Stats().Devices);
+
+            // Deleting an unknown device is an error for the admin path.
+            Assert.Equal(404, Assert.Throws<AccountException>(() => account.DeleteDevice("999999999")).Status);
+        });
+    }
+
+    [PostgresFact]
+    public void AdminSnapshotAndStats()
+    {
+        WithAccount((account, organizations, _) =>
+        {
+            var member = AdminServer.ProvisionEnterpriseUser(account, "test-deployment",
+                "snapshot@example.com", "password123", "member", "", "");
+            AccountClaim claim = account.ClaimDevice(member.User.Id, "pc", TestKeys.HostKey(), organizations);
+
+            AccountAdminSnapshot snapshot = account.AdminSnapshot();
+            AccountAdminUser user = Assert.Single(snapshot.Users);
+            Assert.Equal(member.User.Id, user.Id);
+            Assert.Equal("snapshot@example.com", user.Email);
+            Assert.Equal("free", user.Plan);
+            Assert.Equal("active", user.Status);
+            AccountAdminDevice device = Assert.Single(snapshot.Devices);
+            Assert.Equal(claim.DeviceId, device.DeviceId);
+            Assert.Equal(member.User.Id, device.UserId);
+            Assert.Equal("pc", device.Name);
+
+            AccountStats stats = account.Stats();
+            Assert.Equal(1, stats.Users);
+            Assert.Equal(1, stats.Devices);
+
+            AccountPublicUser publicUser = account.PublicUser(
+                account.VerifyCredentials("snapshot@example.com", "password123"));
+            Assert.Equal("snapshot@example.com", publicUser.Email);
+            Assert.Equal(2, publicUser.MaxBitrateMbps);
+        });
+    }
+
+    [PostgresFact]
+    public void PruneDropsExpiredSessionsAndStaleCutoffs()
+    {
+        Postgres.WithSchema(options =>
+        {
+            TempDirectory directory = NewDirectory();
+            using Store store = Store.OpenPostgres(options.ConnectionString, "prune-test");
+            // An expired session and a cutoff whose certificates have all
+            // expired are written straight into the account tables.
+            AccountData data = AccountData.Create();
+            data.Sessions["expired"] = new AccountSession { UserId = "user", CreatedAt = 1, ExpiresAt = 2 };
+            data.RevokedDevices["123456789"] = 1;
+            store.SaveAccount(data);
+
+            var account = new AccountService(directory.Root, store);
+            Assert.Equal(0, account.SessionCount);
+            AccountData loaded = store.LoadAccount();
+            Assert.Empty(loaded.Sessions);
+            Assert.Empty(loaded.RevokedDevices);
+            // Pruning again changes nothing.
+            account.Prune();
+            Assert.Equal(0, account.SessionCount);
+        });
+    }
+
+    [PostgresFact]
     public void RejectsMalformedInput()
     {
-        (AccountService service, Store store, _) = NewService();
-        try
+        WithAccount((account, organizations, _) =>
         {
-            (AccountUser owner, _) = service.Signup("bad-input@example.com", "password123");
-            Assert.Throws<AccountException>(() => service.Claim("", TestKeys.HostKey(), ""));
-            Assert.Throws<AccountException>(() => service.Claim("ABCDEF-ABCDEF-ABCDEF", new byte[3], ""));
-            Assert.Throws<AccountException>(() => service.SetPlan(owner.Id, "enterprise"));
-            Assert.Throws<AccountException>(() => service.SetStatus(owner.Id, "deleted"));
-            Assert.Throws<AccountException>(() => service.SetStatus("missing", "active"));
-            Assert.Throws<AccountException>(() => service.DeleteDevice("999999999"));
+            var member = AdminServer.ProvisionEnterpriseUser(account, "test-deployment",
+                "input@example.com", "password123", "member", "", "");
 
-            string code = service.CreateEnrollment(owner.Id, new string('x', 200));
-            AccountClaim claim = service.Claim(code, TestKeys.HostKey(), "");
+            // A host key of the wrong size is not a device.
+            AccountException badKey = Assert.Throws<AccountException>(() =>
+                account.ClaimDevice(member.User.Id, "pc", new byte[3], organizations));
+            Assert.Equal(400, badKey.Status);
+
+            // An unknown device cannot be deleted.
+            Assert.Equal(404, Assert.Throws<AccountException>(() => account.DeleteDevice("999999999")).Status);
+
+            // A long device name is capped.
+            AccountClaim claim = account.ClaimDevice(member.User.Id, new string('x', 200),
+                TestKeys.HostKey(), organizations);
             Assert.True(Protocol.ValidId(claim.DeviceId));
-            Assert.Equal(AccountService.MaxNameLength, service.DevicesFor(owner.Id)[0].Name.Length);
-        }
-        finally
-        {
-            store.Dispose();
-        }
+            Assert.Equal(AccountService.MaxNameLength, account.AdminSnapshot().Devices[0].Name.Length);
+
+            // A password that is too short is refused.
+            Assert.Equal(400, Assert.Throws<AccountException>(() =>
+                account.SetPassword(member.User.Id, "short")).Status);
+
+            // A malformed address never becomes a user.
+            Assert.Equal(400, Assert.Throws<AccountException>(() =>
+                account.ProvisionUser("not-an-address", "password123", (tx, user) => user)).Status);
+            Assert.Equal(400, Assert.Throws<AccountException>(() =>
+                account.ProvisionUser("weak@example.com", "short", (tx, user) => user)).Status);
+        });
     }
 }

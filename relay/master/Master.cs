@@ -166,6 +166,7 @@ public sealed class Master
     public AccountService? Account { get; set; }
     public AuditLog Audit { get; } = new();
     public LoginLimiter Logins { get; } = new();
+    public RequestLimiter Requests { get; } = new();
 
     // -------------------------------------------------------------- lifecycle
 
@@ -436,120 +437,78 @@ public sealed class Master
         }
     }
 
+    /// <summary>
+    /// Verifies the account tail of a complete Register message. The tail
+    /// covers the credential part only: the host-signed register proof that
+    /// follows it is outside the account signature, so the whole message must
+    /// never be handed to the tail verifier.
+    /// </summary>
+    internal static bool TryVerifyRegisterTail(ReadOnlySpan<byte> message, ReadOnlySpan<byte> accountPublicKey,
+        out AuthInfo info)
+    {
+        int accountRegisterSize = Wire.RegisterSize + Wire.AuthHeaderSize + Wire.DeviceCertSize;
+        info = default;
+        return message.Length == accountRegisterSize + Wire.RegisterProofSize &&
+               Protocol.TryVerifyAuth(message[..accountRegisterSize], Wire.RegisterSize, accountPublicKey, out info);
+    }
+
     private (RegisterAuth Auth, ReplyStatus Status, bool Ok) AuthorizeRegister(
         byte[] message, string id, ReadOnlySpan<byte> hostKey)
     {
-        byte[] credential = message;
-        if (_config.AccountPublicKey.Length > 0)
-        {
-            int accountRegisterSize = Wire.RegisterSize + Wire.AuthHeaderSize + Wire.DeviceCertSize;
-            if (message.Length != accountRegisterSize + Wire.RegisterProofSize)
-            {
-                return (default, ReplyStatus.Unauthorized, false);
-            }
-            credential = message[..accountRegisterSize];
-        }
-        if (!Protocol.TryVerifyAuth(credential, Wire.RegisterSize, _config.AccessKey,
-                _config.AccountPublicKey, out AuthInfo info))
+        // Register carries a device certificate from the account control plane
+        // plus a proof of possession signed by the host key. Nothing else is
+        // accepted: this master has no open or access-key mode.
+        if (!TryVerifyRegisterTail(message, _config.AccountPublicKey, out AuthInfo info))
         {
             return (default, ReplyStatus.Unauthorized, false);
         }
-
-        if (_config.AccountPublicKey.Length > 0)
-        {
-            if (info.Mode != AuthMode.Account)
-            {
-                return (default, ReplyStatus.Unauthorized, false);
-            }
-            DeviceCertificate? cert = Protocol.DecodeDeviceCert(info.Payload);
-            ulong now = Protocol.NowSeconds();
-            if (cert is null || cert.DeviceId != id ||
-                !cert.HostKey.AsSpan().SequenceEqual(hostKey) ||
-                cert.IssuedAt > now + Wire.AuthTimestampSkewSeconds ||
-                cert.NotAfter <= cert.IssuedAt || cert.NotAfter < now)
-            {
-                return (default, ReplyStatus.Unauthorized, false);
-            }
-            if ((Account is not null && Account.RevokedCert(cert.DeviceId, cert.TenantId, cert.IssuedAt)) ||
-                (_config.Enterprise && Organizations?.RegisteredDevice(cert.DeviceId, cert.HostKey) != true))
-            {
-                return (default, ReplyStatus.Unauthorized, false);
-            }
-            if (info.Timestamp < now - RegisterProofSkewSeconds ||
-                info.Timestamp > now + RegisterProofSkewSeconds)
-            {
-                return (default, ReplyStatus.Unauthorized, false);
-            }
-            ReadOnlySpan<byte> unsigned = message.AsSpan(0, message.Length - Wire.SignatureSize);
-            ReadOnlySpan<byte> signature = message.AsSpan(message.Length - Wire.SignatureSize);
-            if (!Ed25519Ops.Verify(hostKey, unsigned, signature))
-            {
-                return (default, ReplyStatus.Unauthorized, false);
-            }
-            if (!RememberRequest(unsigned, info.Timestamp + RegisterProofSkewSeconds))
-            {
-                return (default, ReplyStatus.Discard, false);
-            }
-            return (new RegisterAuth(true, cert.TenantId, cert.MaxBitrate), ReplyStatus.Ok, true);
-        }
-
-        if (_config.AccessKey.Length > 0 && info.Mode != AuthMode.AccessKey)
+        DeviceCertificate? cert = Protocol.DecodeDeviceCert(info.Payload);
+        ulong now = Protocol.NowSeconds();
+        if (cert is null || cert.DeviceId != id ||
+            !cert.HostKey.AsSpan().SequenceEqual(hostKey) ||
+            cert.IssuedAt > now + Wire.AuthTimestampSkewSeconds ||
+            cert.NotAfter <= cert.IssuedAt || cert.NotAfter < now)
         {
             return (default, ReplyStatus.Unauthorized, false);
         }
-        if (info.Mode == AuthMode.AccessKey &&
-            !RememberRequest(message, info.Timestamp + Wire.AuthTimestampSkewSeconds))
+        if ((Account is not null && Account.RevokedCert(cert.DeviceId, cert.TenantId, cert.IssuedAt)) ||
+            Organizations?.RegisteredDevice(cert.DeviceId, cert.HostKey) != true)
+        {
+            return (default, ReplyStatus.Unauthorized, false);
+        }
+        if (info.Timestamp < now - RegisterProofSkewSeconds ||
+            info.Timestamp > now + RegisterProofSkewSeconds)
+        {
+            return (default, ReplyStatus.Unauthorized, false);
+        }
+        ReadOnlySpan<byte> unsigned = message.AsSpan(0, message.Length - Wire.SignatureSize);
+        ReadOnlySpan<byte> signature = message.AsSpan(message.Length - Wire.SignatureSize);
+        if (!Ed25519Ops.Verify(hostKey, unsigned, signature))
+        {
+            return (default, ReplyStatus.Unauthorized, false);
+        }
+        if (!RememberRequest(unsigned, info.Timestamp + RegisterProofSkewSeconds))
         {
             return (default, ReplyStatus.Discard, false);
         }
-        return (default, ReplyStatus.Ok, true);
+        return (new RegisterAuth(true, cert.TenantId, cert.MaxBitrate), ReplyStatus.Ok, true);
     }
 
     private (RegisterAuth Auth, ReplyStatus Status, bool Ok) AuthorizeLookup(byte[] message, string id)
     {
-        if (!Protocol.TryVerifyAuth(message, Wire.LookupIdSize, _config.AccessKey,
-                _config.AccountPublicKey, out AuthInfo info))
+        // A lookup is answered only for a controller that holds a session grant
+        // the organization still accepts.
+        if (!Protocol.TryVerifyAuth(message, Wire.LookupIdSize, _config.AccountPublicKey, out AuthInfo info))
         {
             return (default, ReplyStatus.Unauthorized, false);
         }
-        if (_config.AccountPublicKey.Length > 0)
-        {
-            if (info.Mode != AuthMode.Account)
-            {
-                return (default, ReplyStatus.Unauthorized, false);
-            }
-            ulong now = Protocol.NowSeconds();
-            if (_config.Enterprise)
-            {
-                var grant = SessionGrant.DecodeVerified(info.Payload, _config.AccountPublicKey, _config.DeploymentId, id, now);
-                if (grant is null || Organizations?.MayUseGrant(grant, id) != true)
-                    return (default, ReplyStatus.Unauthorized, false);
-                return (new RegisterAuth(true, Convert.FromHexString(grant.Organization), 0, grant.HostHash), ReplyStatus.Ok, true);
-            }
-            SessionTicket? ticket = Protocol.DecodeSessionTicket(info.Payload);
-            if (ticket is null || ticket.DeviceId != id ||
-                ticket.IssuedAt > now + Wire.AuthTimestampSkewSeconds ||
-                ticket.NotAfter <= ticket.IssuedAt || ticket.NotAfter < now)
-            {
-                return (default, ReplyStatus.Unauthorized, false);
-            }
-            if (Account is not null &&
-                Account.RevokedTicket(ticket.DeviceId, ticket.UserId, ticket.TenantId, ticket.IssuedAt))
-            {
-                return (default, ReplyStatus.Unauthorized, false);
-            }
-            return (new RegisterAuth(true, ticket.TenantId, ticket.MaxBitrate), ReplyStatus.Ok, true);
-        }
-        if (_config.AccessKey.Length > 0 && info.Mode != AuthMode.AccessKey)
+        ulong now = Protocol.NowSeconds();
+        var grant = SessionGrant.DecodeVerified(info.Payload, _config.AccountPublicKey, _config.DeploymentId, id, now);
+        if (grant is null || Organizations?.MayUseGrant(grant, id) != true)
         {
             return (default, ReplyStatus.Unauthorized, false);
         }
-        if (info.Mode == AuthMode.AccessKey &&
-            !RememberRequest(message, info.Timestamp + Wire.AuthTimestampSkewSeconds))
-        {
-            return (default, ReplyStatus.Discard, false);
-        }
-        return (default, ReplyStatus.Ok, true);
+        return (new RegisterAuth(true, Convert.FromHexString(grant.Organization), 0, grant.HostHash), ReplyStatus.Ok, true);
     }
 
     // --------------------------------------------------------------------- UDP
@@ -1251,7 +1210,7 @@ public sealed class Master
                 Pairs = _pairs,
                 Bindings = _bindings.Count,
                 AccountConfigured = Account is not null,
-                CreateUsers = _config.Enterprise && _config.OidcIssuer.Length == 0,
+                CreateUsers = _config.OidcIssuer.Length == 0,
                 HostsUdp = HostStatuses(_hostsUdp, nowMs),
                 HostsTcp = HostStatuses(_hostsTcp, nowMs),
                 ForwardersUdp = ForwarderStatuses(_fwdUdp, nowMs),

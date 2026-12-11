@@ -21,11 +21,11 @@ constexpr uint64_t kTcpRaceDelayUs = 600'000;
 // TCP candidate exists (or UDP activates and the standby timer takes over).
 constexpr uint64_t kTcpRetryUs = 2'000'000;
 
-size_t writeLookup(uint8_t* out, const std::string& id, std::span<const uint8_t> ticket, const std::string& key) {
+size_t writeLookup(uint8_t* out, const std::string& id, std::span<const uint8_t> grant, const std::string& key) {
     const size_t n = relay::writeLookupId(out, id.c_str());
-    if (ticket.size() == relay::kSessionTicketSize || ticket.size() == kGrantSize)
-        return relay::appendAccountAuth(out, n, ticket.data(), ticket.size());
-    if (!ticket.empty())
+    if (grant.size() == kGrantSize)
+        return relay::appendAccountAuth(out, n, grant.data(), grant.size());
+    if (!grant.empty())
         return 0;
     return key.empty() ? n : relay::appendAccessKeyAuth(out, n, key);
 }
@@ -48,8 +48,8 @@ void StreamClient::NetSession::pumpRendezvous(uint64_t now) {
         const bool stalePair = udpPairedAtUs != 0 && now - udpPairedAtUs >= 5'000'000 && !anyUdpProofed();
         if ((expired || stalePair) && (!forwardTofu() || !latestUdpCandidate(&Candidate::relay))) {
             uint8_t msg[relay::kLookupIdSize + relay::kAuthHeaderSize + kGrantSize];
-            const auto ticket = forwardTofu() ? std::vector<uint8_t>{} : client.accountTicketSnapshot();
-            const size_t sz = writeLookup(msg, client.deviceId_, ticket, client.relayKey_);
+            const auto grant = forwardTofu() ? std::vector<uint8_t>{} : client.sessionGrantSnapshot();
+            const size_t sz = writeLookup(msg, client.deviceId_, grant, client.relayKey_);
             if (sz)
                 client.sock_.send(masterUdp, {msg, sz});
             udpLookupSentUs = now;
@@ -333,7 +333,7 @@ void StreamClient::NetSession::startTcpLookup() {
     std::weak_ptr<TcpConn> connWeak(job->conn);
     const std::string id = client.deviceId_;
     const std::string relayKey = client.relayKey_;
-    const auto accountTicket = forwardTofu() ? std::vector<uint8_t>{} : client.accountTicketSnapshot();
+    const auto sessionGrant = forwardTofu() ? std::vector<uint8_t>{} : client.sessionGrantSnapshot();
     const auto finish = [this, jobWeak, connWeak] {
         auto job = jobWeak.lock();
         auto conn = connWeak.lock();
@@ -345,12 +345,12 @@ void StreamClient::NetSession::startTcpLookup() {
     };
     const bool ok = job->conn->start(
         destination,
-        [connWeak, id, relayKey, accountTicket] {
+        [connWeak, id, relayKey, sessionGrant] {
             auto conn = connWeak.lock();
             if (!conn || !conn->connected())
                 return;
             uint8_t rec[relay::kLookupIdSize + relay::kAuthHeaderSize + kGrantSize];
-            const size_t n = writeLookup(rec, id, accountTicket, relayKey);
+            const size_t n = writeLookup(rec, id, sessionGrant, relayKey);
             if (n)
                 conn->sendRecord({rec, n});
         },

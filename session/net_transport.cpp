@@ -463,7 +463,7 @@ void StreamClient::NetSession::dispatchControlRecord(Candidate& c, const uint8_t
             return;
         if (managed()) {
             SessionGrant grant;
-            if (!parseSessionGrant(client.accountTicketSnapshot(), grant) ||
+            if (!parseSessionGrant(client.sessionGrantSnapshot(), grant) ||
                 grant.host != grantHash(reply.identityKey) || !deriveManagedSessionKeys(c.ch.keys, shared, false))
                 return;
             c.grantHandshake = grantHandshakeHash(c.kp.publicKey, reply);

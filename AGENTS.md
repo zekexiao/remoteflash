@@ -49,7 +49,7 @@ remoteflash 是远程桌面项目：Windows/Linux（X11）主机 C++20，Windows
 
 ## Android
 
-- `rf_start` 在 .NET 线程池执行，停止和表面切换在 UI 线程；原生解码线程独立持有 `ANativeWindow` 引用并按代次更新。
+- `rf_start_v2` 在 .NET 线程池执行，停止和表面切换在 UI 线程；原生解码线程独立持有 `ANativeWindow` 引用并按代次更新。
 - MediaCodec 在输入队列等待超时后仍要继续排空输出，静止画面的最后一帧也要显示。
 - 退到后台时降低媒体配置，前台恢复预设并请求关键帧。
 - 剪贴板读写必须由用户动作触发。

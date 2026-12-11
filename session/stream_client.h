@@ -147,7 +147,7 @@ struct OpDesc {
 // InputOp / clipboard / file messages with authorization revisions.
 class StreamClient {
 public:
-    enum class Deployment { Legacy, DirectIp, Forward, Enterprise };
+    enum class Deployment { DirectIp, Forward, Enterprise };
 
     StreamClient() = default;
     ~StreamClient() { stop(); }
@@ -160,33 +160,27 @@ public:
     // master/forwarder ports; IP mode stays UDP-direct only.
     bool start(const std::string& host, uint16_t port, std::string password, const std::string& relay = "",
                const std::string& id = "", bool forceRelay = false, bool relayTcpOnly = false, TcpProxy proxy = {},
-               RelayProxyResolver relayProxyResolver = nullptr, Deployment deployment = Deployment::Legacy,
+               RelayProxyResolver relayProxyResolver = nullptr, Deployment deployment = Deployment::DirectIp,
                std::string deploymentId = {});
     // Optional relay credential. `relayKey` is the deployment access key used
-    // when the master has --access-key; `accountTicket` is a control-plane
-    // signed session ticket used when the master has --account-pubkey. Call
-    // before start; an account ticket takes precedence.
-    void setRelayCredential(std::string relayKey, std::vector<uint8_t> accountTicket) {
+    // by a standalone forwarder; `sessionGrant` is the control-plane signed
+    // session grant an Enterprise lookup presents. Call before start; a session
+    // grant takes precedence.
+    void setRelayCredential(std::string relayKey, std::vector<uint8_t> sessionGrant) {
         relayKey_ = std::move(relayKey);
-        setAccountTicket(std::move(accountTicket));
+        setSessionGrant(std::move(sessionGrant));
     }
-    // Replaces the signed ticket used by later rendezvous lookups. Thread-safe:
-    // the platform refreshes it while the session runs so a reconnect after the
-    // original hour-long ticket expired still works.
-    void setAccountTicket(std::vector<uint8_t> ticket) {
-        std::lock_guard lk(ticketMutex_);
-        accountTicket_ = std::move(ticket);
+    // Replaces the signed session grant used by later rendezvous lookups.
+    // Thread-safe: the platform renews it while the session runs so a
+    // reconnect after the original lease expired still works.
+    void setSessionGrant(std::vector<uint8_t> grant) {
+        std::lock_guard lk(grantMutex_);
+        sessionGrant_ = std::move(grant);
     }
     bool prepareManagedController(std::span<uint8_t> publicKey);
-    std::vector<uint8_t> accountTicketSnapshot() const {
-        std::lock_guard lk(ticketMutex_);
-        return accountTicket_;
-    }
-    // Ticket file the control center rewrites on refresh. The session reloads
-    // it before/while rendezvousing; an empty path uses the in-memory ticket.
-    void setAccountTicketFile(std::string path) {
-        std::lock_guard lk(ticketMutex_);
-        accountTicketPath_ = std::move(path);
+    std::vector<uint8_t> sessionGrantSnapshot() const {
+        std::lock_guard lk(grantMutex_);
+        return sessionGrant_;
     }
     void stop();
 
@@ -316,10 +310,6 @@ private:
     // runs the actual networking (same pattern as the host).
     class NetSession;
     void netLoop();
-    // Reads accountTicketPath_ (when set) into accountTicket_. Called at start
-    // and periodically by the net loop; a missing or empty file leaves the
-    // current ticket alone, so a truncated write never wipes a valid one.
-    bool loadAccountTicketFile();
 
     // More than this many frames waiting for the decoder means we are falling
     // behind: drop them all and resync on a key frame instead of adding delay.
@@ -336,13 +326,12 @@ private:
     std::string hostName_;
     uint16_t hostPort_ = 0;
     std::string relaySpec_;
-    Deployment deployment_ = Deployment::Legacy;
+    Deployment deployment_ = Deployment::DirectIp;
     std::string password_;
     IdentityKey managedController_;
     std::string relayKey_;
-    mutable std::mutex ticketMutex_;
-    std::vector<uint8_t> accountTicket_;
-    std::string accountTicketPath_;
+    mutable std::mutex grantMutex_;
+    std::vector<uint8_t> sessionGrant_;
     std::string stateDir_;
     std::string pinKey_;
     std::thread net_;

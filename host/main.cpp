@@ -796,7 +796,7 @@ int main(int argc, char** argv) {
             "usage: remoteflash_host [--port N] [--fps N] [--bitrate Mbps] [--codec hevc|h264] [--monitor N] "
             "[--password xxxxxx] [--permanent-password pw] [--temp-password-mode after-use|daily] [--id 9digits] "
             "[--relay host[:port]] [--relay-key key] [--account-cert file] [--state-dir dir] [--force-relay] "
-            "[--server-mode legacy|direct-ip|forward|enterprise] [--issuer-key hex] [--deployment-id id] "
+            "[--server-mode direct-ip|forward|enterprise] [--issuer-key hex] [--deployment-id id] "
             "[--no-adaptive] [--no-harden-state]\n"
             "       remoteflash_host --init-identity [--state-dir dir] [--no-harden-state]\n");
         return 2;
@@ -925,7 +925,7 @@ int main(int argc, char** argv) {
     std::vector<uint8_t> accountCert;
     std::optional<GrantBinding> managed;
     std::string certPath = opt.accountCert.empty() ? remoteflash::state::file("account.cert") : opt.accountCert;
-    if (!certPath.empty() && (opt.serverMode == "legacy" || opt.serverMode == "enterprise")) {
+    if (!certPath.empty() && opt.serverMode == "enterprise") {
         std::ifstream in(certPath, std::ios::binary);
         accountCert.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
         if (accountCert.empty() && !std::filesystem::exists(certPath)) {

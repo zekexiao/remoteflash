@@ -246,7 +246,7 @@ size_t StreamClient::NetSession::managedOpen(Candidate& c, std::span<uint8_t> ou
 void StreamClient::NetSession::pumpManagedLease() {
     if (!managed() || !active)
         return;
-    const auto ticket = client.accountTicketSnapshot();
+    const auto ticket = client.sessionGrantSnapshot();
     SessionGrant previous, next;
     if (!parseSessionGrant(ticket, next) || !parseSessionGrant(managedGrant, previous) || previous.jti != next.jti ||
         next.expires <= previous.expires)
@@ -276,10 +276,10 @@ void StreamClient::NetSession::openOnPending() {
         uint8_t m[kManagedOpenSize];
         size_t mn = 0;
         if (managed()) {
-            const auto ticket = client.accountTicketSnapshot();
-            if (ticket.size() != managedGrant.size())
+            const auto grant = client.sessionGrantSnapshot();
+            if (grant.size() != managedGrant.size())
                 return;
-            std::copy(ticket.begin(), ticket.end(), managedGrant.begin());
+            std::copy(grant.begin(), grant.end(), managedGrant.begin());
             mn = managedOpen(*pending, m, managedGrant);
         } else {
             mn = buildSessionOpen(m, myCaps, localAllow, sessionNonce);
@@ -594,14 +594,6 @@ void StreamClient::NetSession::pumpPendingOpen(uint64_t now) {
 
 void StreamClient::NetSession::housekeeping() {
     const uint64_t now = nowUs();
-
-    // The control center rewrites the ticket file before it expires; pick the
-    // new bytes up for later lookups. Cheap enough to poll every 10 s, which
-    // keeps the session ahead of a server configured with a short ticket TTL.
-    if (now - lastTicketCheckUs >= 10'000'000) {
-        lastTicketCheckUs = now;
-        client.loadAccountTicketFile();
-    }
 
     handleNetworkChange(now);
     publishConnectStage();

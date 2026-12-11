@@ -71,24 +71,14 @@ RF_API void rf_destroy(void* h) {
     }
 }
 
-RF_API int rf_start(void* h, const char* host, int port, const char* password, const char* relay, const char* relay_key,
-                    const char* id, const void* account_ticket, int account_ticket_len, int force_relay, int codec_caps,
-                    int relay_tcp_only, const char* proxy_host, int proxy_port, int proxy_socks5,
-                    rf_relay_proxy_resolver relay_proxy_resolver) {
-    return rf_start_v2(h, host, port, password, relay, relay_key, id, account_ticket, account_ticket_len, force_relay,
-                       codec_caps, relay_tcp_only, proxy_host, proxy_port, proxy_socks5, relay_proxy_resolver,
-                       RF_DEPLOYMENT_LEGACY, nullptr);
-}
-
 RF_API int rf_start_v2(void* h, const char* host, int port, const char* password, const char* relay,
-                       const char* relay_key, const char* id, const void* account_ticket, int account_ticket_len,
+                       const char* relay_key, const char* id, const void* session_grant, int session_grant_len,
                        int force_relay, int codec_caps, int relay_tcp_only, const char* proxy_host, int proxy_port,
                        int proxy_socks5, rf_relay_proxy_resolver relay_proxy_resolver, int deployment_mode,
                        const char* deployment_id) {
     using Deployment = remoteflash::StreamClient::Deployment;
     Deployment deployment;
     switch (deployment_mode) {
-    case RF_DEPLOYMENT_LEGACY: deployment = Deployment::Legacy; break;
     case RF_DEPLOYMENT_DIRECT_IP: deployment = Deployment::DirectIp; break;
     case RF_DEPLOYMENT_FORWARD: deployment = Deployment::Forward; break;
     case RF_DEPLOYMENT_ENTERPRISE: deployment = Deployment::Enterprise; break;
@@ -103,11 +93,11 @@ RF_API int rf_start_v2(void* h, const char* host, int port, const char* password
     auto& client = s->client;
     if (codec_caps != 0)
         client.setCodecCaps(static_cast<uint8_t>(codec_caps));
-    std::vector<uint8_t> ticket;
-    if (account_ticket && account_ticket_len > 0)
-        ticket.assign(static_cast<const uint8_t*>(account_ticket),
-                      static_cast<const uint8_t*>(account_ticket) + account_ticket_len);
-    client.setRelayCredential(relay_key ? relay_key : "", std::move(ticket));
+    std::vector<uint8_t> grant;
+    if (session_grant && session_grant_len > 0)
+        grant.assign(static_cast<const uint8_t*>(session_grant),
+                     static_cast<const uint8_t*>(session_grant) + session_grant_len);
+    client.setRelayCredential(relay_key ? relay_key : "", std::move(grant));
     const bool ok = client.start(host ? host : "", static_cast<uint16_t>(port), password ? password : "",
                                  relay ? relay : "", id ? id : "", force_relay != 0, relay_tcp_only != 0,
                                  {proxy_host ? proxy_host : "", static_cast<uint16_t>(proxy_port), proxy_socks5 != 0},
@@ -173,12 +163,12 @@ RF_API int rf_prepare_managed_controller(void* h, void* public_key, int public_k
     return s->client.prepareManagedController({static_cast<uint8_t*>(public_key), static_cast<size_t>(public_key_len)});
 }
 
-RF_API void rf_set_account_ticket(void* h, const void* account_ticket, int account_ticket_len) {
+RF_API void rf_set_account_ticket(void* h, const void* session_grant, int session_grant_len) {
     auto s = acquireSession(h);
-    if (!s || !account_ticket || account_ticket_len <= 0)
+    if (!s || !session_grant || session_grant_len <= 0)
         return;
-    const auto* bytes = static_cast<const uint8_t*>(account_ticket);
-    s->client.setAccountTicket(std::vector<uint8_t>(bytes, bytes + account_ticket_len));
+    const auto* bytes = static_cast<const uint8_t*>(session_grant);
+    s->client.setSessionGrant(std::vector<uint8_t>(bytes, bytes + session_grant_len));
 }
 
 RF_API void rf_mouse_move(void* h, double x, double y) {

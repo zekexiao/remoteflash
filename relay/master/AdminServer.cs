@@ -1,4 +1,7 @@
-// Legacy shares a listener; enterprise maps public and private routes on separate listeners.
+// The private console and the public customer API are separate listeners: the
+// console serves the deployment and organization administration endpoints, the
+// public listener serves what hosts and controllers need to sign in, register
+// through a join link and obtain session grants.
 
 using System.Net;
 using System.Security.Cryptography;
@@ -23,6 +26,25 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
     private static readonly byte[] EnterpriseJs = LoadResource("enterprise.js");
     private const string AdminSessionCookie = "__Host-rf-admin";
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    /// <summary>
+    /// Per-address limits for the endpoints an unauthenticated caller can reach
+    /// and that cost password hashing, account writes or audit rows. Read-only
+    /// endpoints, and endpoints that already need a high-entropy credential, are
+    /// limited loosely or not at all: a fleet behind one NAT polls its policy
+    /// every minute and must not lock itself out.
+    /// </summary>
+    private static readonly Dictionary<string, (int Max, TimeSpan Window)> PublicWriteLimits =
+        new(StringComparer.Ordinal)
+        {
+            ["/v1/signin"] = (120, TimeSpan.FromMinutes(1)),
+            ["/v1/signin/start"] = (120, TimeSpan.FromMinutes(1)),
+            ["/v1/signin/poll"] = (120, TimeSpan.FromMinutes(1)),
+            ["/v1/join"] = (120, TimeSpan.FromMinutes(1)),
+            ["/v1/join/claim"] = (60, TimeSpan.FromMinutes(1)),
+            ["/v1/devices/refresh"] = (600, TimeSpan.FromMinutes(1)),
+            ["/v1/device/policy"] = (600, TimeSpan.FromMinutes(1)),
+        };
 
     private readonly Config _config = master.Config;
     private WebApplication? _app;
@@ -97,7 +119,7 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
         string get = HttpMethods.Get, post = HttpMethods.Post, delete = HttpMethods.Delete, put = HttpMethods.Put;
 
         // Match all verbs so each endpoint can preserve its 404/405 body and auth precedence.
-        void Map(string pattern, string? method, RequestDelegate handler, bool legacyAdmin = false,
+        void Map(string pattern, string? method, RequestDelegate handler, bool console = false,
             bool hideOtherMethods = false)
         {
             string[] segments = pattern.Split('/');
@@ -107,13 +129,13 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
                 {
                     return NotFound(context);
                 }
-                if (legacyAdmin && !AdminAllowed(context))
+                if (console && !AdminAllowed(context))
                 {
                     return Text(context, 401, "unauthorized\n");
                 }
                 if (method is not null && !HttpMethods.Equals(context.Request.Method, method))
                 {
-                    return hideOtherMethods ? NotFound(context) : legacyAdmin
+                    return hideOtherMethods ? NotFound(context) : console
                         ? Text(context, 405, "method not allowed\n")
                         : Json(context, new ErrorResponse("method_not_allowed", "请求方法不支持"), 405);
                 }
@@ -129,15 +151,15 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
             Map("/admin.css", null, c => Asset(c, AdminCss, "text/css; charset=utf-8"));
             Map("/admin.js", null, c => Asset(c, AdminJs, "text/javascript; charset=utf-8"));
             Map("/alpine-csp.js", null, c => Asset(c, AlpineJs, "text/javascript; charset=utf-8"));
-            Map("/api/status", null, c => Json(c, master.Status()), legacyAdmin: true);
+            Map("/api/status", null, c => Json(c, master.Status()), console: true);
             Map("/api/audit", get, c => Json(c, new AuditResponse(master.Audit.Recent(
                 int.TryParse(c.Request.Query["limit"], out int limit) ? Math.Clamp(limit, 1, 500) : 100))),
-                legacyAdmin: true);
-            Map("/api/forget-id", post, ForgetIdAsync, legacyAdmin: true);
-            Map("/api/forwarders/drain", post, ForwarderDrainAsync, legacyAdmin: true);
+                console: true);
+            Map("/api/forget-id", post, ForgetIdAsync, console: true);
+            Map("/api/forwarders/drain", post, ForwarderDrainAsync, console: true);
             if (master.Organizations is EnterpriseDirectory joinDirectory)
             {
-                Map("/api/orgs", get, c => Json(c, joinDirectory.Organizations()), legacyAdmin: true);
+                Map("/api/orgs", get, c => Json(c, joinDirectory.Organizations()), console: true);
                 Map("/api/join-links", null, async c =>
                 {
                     if (HttpMethods.IsGet(c.Request.Method))
@@ -155,14 +177,14 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
                     using JsonDocument body = await ReadBodyAsync(c).ConfigureAwait(false);
                     await CreateJoinLinkAsync(c, joinDirectory, Field(body, "org"), "deployment-admin", adminKey: true)
                         .ConfigureAwait(false);
-                }, legacyAdmin: true);
+                }, console: true);
                 Map("/api/join-links/revoke", post, async c =>
                 {
                     using var body = await ReadBodyAsync(c, limit: 4096).ConfigureAwait(false);
                     string org = Field(body, "org"), id = Field(body, "id");
                     joinDirectory.RevokeJoinLink(org, "deployment-admin", id, adminKey: true);
                     await AdminOk(c, "join-link-revoke " + id).ConfigureAwait(false);
-                }, legacyAdmin: true);
+                }, console: true);
                 Map("/api/devices/control", post, async c =>
                 {
                     using var body = await ReadBodyAsync(c, limit: 4096).ConfigureAwait(false);
@@ -170,20 +192,20 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
                     joinDirectory.SetDeviceControl(Field(body, "org"), "deployment-admin", device,
                         BoolField(body, "allow_control"), adminKey: true);
                     await AdminOk(c, "device-control " + device).ConfigureAwait(false);
-                }, legacyAdmin: true);
+                }, console: true);
             }
             if (master.Organizations is EnterpriseDirectory leases)
             {
                 Map("/api/sessions", get, c => Json(c, new SessionsResponse(leases.ListAllSessions(
                     int.TryParse(c.Request.Query["limit"], out int limit) ? Math.Clamp(limit, 1, 500) : 200))),
-                    legacyAdmin: true);
+                    console: true);
                 Map("/api/sessions/revoke", post, async c =>
                 {
                     using JsonDocument body = await ReadBodyAsync(c, limit: 4096).ConfigureAwait(false);
                     string id = Field(body, "id");
                     leases.RevokeSessionAsDeploymentAdmin(id);
                     await AdminOk(c, "session-revoke " + id).ConfigureAwait(false);
-                }, legacyAdmin: true);
+                }, console: true);
             }
         }
         // Load balancers and container health checks probe this. It reports
@@ -198,11 +220,11 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
             }
             return Json(c, health, health.Ok ? 200 : 503);
         });
-        if (_config.Enterprise && !publicListener)
+        if (!publicListener)
         {
             if (master.Account is AccountService privateAccount)
             {
-                MapLegacyAdmin(privateAccount);
+                MapAdminAccount(privateAccount);
                 MapOrganizations(privateAccount, master.Organizations!);
                 if (oidc is not null)
                 {
@@ -236,60 +258,92 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
             }
             return;
         }
-        Map("/v1/meta", get, c =>
-        {
-            bool accountAuth = _config.AccountPublicKey.Length > 0;
-            bool accessKey = !accountAuth && _config.AccessKey.Length > 0;
-            return Json(c, new MetaResponse(master.Account is not null, accountAuth, accessKey,
-                !accountAuth && !accessKey, _config.TicketTtl, AccountService.EnrollmentTtl,
-                _config.Enterprise ? "enterprise" : null, _config.Enterprise ? _config.DeploymentId : null,
-                _config.Enterprise ? true : null,
-                _config.Enterprise ? Convert.ToHexString(_config.AccountPublicKey).ToLowerInvariant() : null,
-                _config.Enterprise ? oidc is not null : null,
-                _config.Enterprise ? _config.PublicRelay : null,
-                _config.Enterprise ? _config.PublicOrigin : null));
-        });
+        Map("/v1/meta", get, c => Json(c, new MetaResponse("enterprise", _config.DeploymentId, true,
+            Convert.ToHexString(_config.AccountPublicKey).ToLowerInvariant(), oidc is not null, _config.PublicRelay,
+            _config.PublicOrigin)));
 
-        if (master.Account is not AccountService account)
+        if (master.Account is not AccountService account || master.Organizations is not EnterpriseDirectory orgs)
         {
             return;
         }
 
-        if (_config.Enterprise && publicListener)
+        Map("/v1/signin/start", post, async c =>
         {
-            Map("/v1/signin/start", post, async c =>
-            {
-                OidcStart start = oidc is not null
-                    ? await oidc.Start(c.RequestAborted).ConfigureAwait(false)
-                    : password!.Start();
-                await Json(c, start).ConfigureAwait(false);
-            });
-            Map("/v1/signin/poll", post, async c =>
-            {
-                using var body = await ReadBodyAsync(c).ConfigureAwait(false);
-                var session = oidc is not null
-                    ? CompleteOidc(account, Field(body, "poll"))
-                    : CompletePassword(c, account, password!, Field(body, "poll"));
-                if (session is null)
-                    c.Response.StatusCode = 204;
-                else
-                    await Json(c, session).ConfigureAwait(false);
-            });
-            if (oidc is null && password is not null)
-                Map("/v1/signin", null, c => SignInPageAsync(c, account, password));
-            MapJoin(account, master.Organizations!);
-        }
-        if (!_config.Enterprise)
+            OidcStart start = oidc is not null
+                ? await oidc.Start(c.RequestAborted).ConfigureAwait(false)
+                : password!.Start();
+            await Json(c, start).ConfigureAwait(false);
+        });
+        Map("/v1/signin/poll", post, async c =>
         {
-            Map("/v1/signup", post, async c =>
+            using var body = await ReadBodyAsync(c).ConfigureAwait(false);
+            var session = oidc is not null
+                ? CompleteOidc(account, Field(body, "poll"))
+                : CompletePassword(c, account, password!, Field(body, "poll"));
+            if (session is null)
+                c.Response.StatusCode = 204;
+            else
+                await Json(c, session).ConfigureAwait(false);
+        });
+        if (oidc is null && password is not null)
+            Map("/v1/signin", null, c => SignInPageAsync(c, account, password));
+        if (oidc is not null)
+            MapOidcCallback();
+        MapJoin(account, orgs);
+        Map("/v1/logout", post, c =>
+        {
+            account.Logout(BearerToken(c));
+            return Ok(c);
+        });
+        Map("/v1/me", get, c => Json(c, new UserResponse(account.PublicUser(RequireUser(c, account)))));
+        Map("/v1/devices/refresh", post, async c =>
+        {
+            using JsonDocument body = await ReadBodyAsync(c).ConfigureAwait(false);
+            byte[] hostKey = HostKey(body);
+            var request = new RefreshRequest(Field(body, "device_id"), Field(body, "refresh_token"), hostKey);
+            if (!orgs.RegisteredDevice(request.DeviceId))
+                throw new AccountException(403, "forbidden", "Device is not enrolled in an organization");
+            await Json(c, account.RefreshCert(request.DeviceId, request.RefreshToken, request.HostKey, orgs))
+                .ConfigureAwait(false);
+        });
+        Map("/v1/devices", get, c =>
+        {
+            AccountUser user = RequireUser(c, account);
+            List<AccountDeviceView> devices = orgs.VisibleDevices(user.Id).Select(d => new AccountDeviceView
             {
-                using JsonDocument body = await ReadBodyAsync(c).ConfigureAwait(false);
-                var request = new Credentials(Field(body, "email"), Field(body, "password"));
-                (AccountUser user, string token) = account.Signup(request.Email, request.Password);
-                Record(c, "signup", user.Email, "account created");
-                await Json(c, new SessionResponse(token, account.PublicUser(user)), 201).ConfigureAwait(false);
-            });
-        }
+                DeviceId = d.Id, Name = d.Name, Owner = d.Owner == user.Id, Permission = d.Permission,
+            }).ToList();
+            return Json(c, new DevicesResponse(devices));
+        });
+        Map("/v1/devices/{deviceId}", delete, c =>
+        {
+            AccountUser user = RequireUser(c, account);
+            string id = Route(c, "deviceId");
+            orgs.RequireEnrollmentRole(user.Id);
+            account.DeleteDeviceForOwner(user.Id, id);
+            master.ForgetId(id);
+            orgs.RecordActor(user.Id, "device_delete", id, admin: true);
+            Record(c, "device_delete", user.Email, "device " + id);
+            return Ok(c);
+        }, hideOtherMethods: true);
+        Map("/v2/devices/{deviceId}/session-grants", post, async c =>
+        {
+            AccountUser actor = RequireUser(c, account);
+            using var body = await ReadBodyAsync(c).ConfigureAwait(false);
+            byte[] controller;
+            try
+            {
+                controller = Convert.FromBase64String(Field(body, "controller_key"));
+            }
+            catch (FormatException)
+            {
+                throw new AccountException(400, "bad_controller_key", "Invalid controller public key");
+            }
+            byte[] grant = orgs.IssueGrant(account, _config.DeploymentId, actor.Id, Route(c, "deviceId"), controller,
+                Field(body, "session_id"));
+            await Json(c, new { grant = Convert.ToBase64String(grant) }, 201).ConfigureAwait(false);
+        });
+
         void MapOidcCallback()
         {
             Map("/v1/oidc/callback", null, async c =>
@@ -323,130 +377,6 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
                 }
             });
         }
-        if (!_config.Enterprise)
-        {
-            if (oidc is null)
-                Map("/v1/login", post, c => LoginAsync(c, account));
-            else
-            {
-                Map("/v1/oidc/start", post, async c => await Json(c, await oidc.Start(c.RequestAborted)).ConfigureAwait(false));
-                MapOidcCallback();
-                Map("/v1/oidc/poll", post, async c =>
-                {
-                    using var body = await ReadBodyAsync(c).ConfigureAwait(false);
-                    var session = CompleteOidc(account, Field(body, "poll"));
-                    if (session is null)
-                        c.Response.StatusCode = 204;
-                    else
-                        await Json(c, session).ConfigureAwait(false);
-                });
-            }
-        }
-        else if (oidc is not null)
-        {
-            MapOidcCallback();
-        }
-        Map("/v1/logout", post, c =>
-        {
-            account.Logout(BearerToken(c));
-            return Ok(c);
-        });
-        Map("/v1/me", get, c => Json(c, new UserResponse(account.PublicUser(RequireUser(c, account)))));
-        Map("/v1/enrollments", post, async c =>
-        {
-            AccountUser user = RequireUser(c, account);
-            master.Organizations?.RequireEnrollmentRole(user.Id);
-            using JsonDocument body = await ReadBodyAsync(c).ConfigureAwait(false);
-            var request = new EnrollmentRequest(Field(body, "name"));
-            string code = account.CreateEnrollment(user.Id, request.Name);
-            master.Organizations?.RecordActor(user.Id, "enrollment_create", "", admin: true);
-            await Json(c, new EnrollmentResponse(code, AccountService.EnrollmentTtl), 201).ConfigureAwait(false);
-        });
-        Map("/v1/claim", post, async c =>
-        {
-            using JsonDocument body = await ReadBodyAsync(c).ConfigureAwait(false);
-            byte[] hostKey = HostKey(body);
-            var request = new ClaimRequest(Field(body, "code"), Field(body, "device_id"), hostKey);
-            await Json(c, account.Claim(request.Code, request.HostKey, request.DeviceId, master.Organizations), 201)
-                .ConfigureAwait(false);
-        });
-        Map("/v1/devices/refresh", post, async c =>
-        {
-            using JsonDocument body = await ReadBodyAsync(c).ConfigureAwait(false);
-            byte[] hostKey = HostKey(body);
-            var request = new RefreshRequest(Field(body, "device_id"), Field(body, "refresh_token"), hostKey);
-            if (master.Organizations is { } orgs && !orgs.RegisteredDevice(request.DeviceId))
-                throw new AccountException(403, "forbidden", "Device is not enrolled in an organization");
-            await Json(c, account.RefreshCert(request.DeviceId, request.RefreshToken, request.HostKey, master.Organizations))
-                .ConfigureAwait(false);
-        });
-        Task Devices(HttpContext c)
-        {
-            AccountUser user = RequireUser(c, account);
-            List<AccountDeviceView> devices = master.Organizations is { } orgs
-                ? orgs.VisibleDevices(user.Id).Select(d => new AccountDeviceView
-                {
-                    DeviceId = d.Id, Name = d.Name, Owner = d.Owner == user.Id, Permission = d.Permission,
-                }).ToList()
-                : account.DevicesFor(user.Id);
-            return Json(c, new DevicesResponse(devices));
-        }
-        Map("/v1/devices", get, Devices);
-        Map("/v1/addressbook", get, Devices);
-        Map("/v1/devices/{deviceId}", delete, c =>
-        {
-            AccountUser user = RequireUser(c, account);
-            string id = Route(c, "deviceId");
-            if (master.Organizations is { } orgs)
-                orgs.RequireEnrollmentRole(user.Id);
-            account.DeleteDeviceForOwner(user.Id, id);
-            master.ForgetId(id);
-            master.Organizations?.RecordActor(user.Id, "device_delete", id, admin: true);
-            Record(c, "device_delete", user.Email, "device " + id);
-            return Ok(c);
-        }, hideOtherMethods: true);
-        Map("/v1/devices/{deviceId}/ticket", post, c =>
-        {
-            AccountUser user = RequireUser(c, account);
-            string id = Route(c, "deviceId");
-            bool enterprise = master.Organizations is { };
-            if (master.Organizations is { } orgs)
-            {
-                if (orgs.VisibleDevices(user.Id, id).SingleOrDefault()?.Permission != "control")
-                    throw new AccountException(403, "forbidden", "A legacy ticket requires control permission");
-                orgs.RecordActor(user.Id, "ticket_issue", id);
-            }
-            return Json(c, account.TicketFor(user.Id, id, enterpriseAcl: enterprise));
-        });
-        if (master.Organizations is { } grantDirectory)
-            Map("/v2/devices/{deviceId}/session-grants", post, async c =>
-            {
-                AccountUser actor = RequireUser(c, account);
-                using var body = await ReadBodyAsync(c).ConfigureAwait(false);
-                byte[] controller;
-                try
-                {
-                    controller = Convert.FromBase64String(Field(body, "controller_key"));
-                }
-                catch (FormatException)
-                {
-                    throw new AccountException(400, "bad_controller_key", "Invalid controller public key");
-                }
-                byte[] grant = grantDirectory.IssueGrant(account, _config.DeploymentId, actor.Id,
-                    Route(c, "deviceId"), controller, Field(body, "session_id"));
-                await Json(c, new { grant = Convert.ToBase64String(grant) }, 201).ConfigureAwait(false);
-            });
-        if (!_config.Enterprise) Map("/v1/devices/{deviceId}/share", post, async c =>
-        {
-            AccountUser user = RequireUser(c, account);
-            using JsonDocument body = await ReadBodyAsync(c).ConfigureAwait(false);
-            string permission = Field(body, "permission");
-            var request = new ShareRequest(Field(body, "email"), permission.Length == 0 ? "control" : permission);
-            account.Share(user.Id, Route(c, "deviceId"), request.Email, request.Permission);
-            await Ok(c).ConfigureAwait(false);
-        });
-        if (!publicListener)
-            MapLegacyAdmin(account);
 
         void MapJoin(AccountService account, EnterpriseDirectory orgs)
         {
@@ -459,7 +389,7 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
                 JoinTarget target = orgs.ResolveJoinLink(Field(body, "token"));
                 await Json(c, new JoinResponse("enterprise", _config.DeploymentId,
                     Convert.ToHexString(_config.AccountPublicKey).ToLowerInvariant(), _config.PublicRelay,
-                    _config.PublicOrigin, target.OrganizationName, target.Name, target.AllowControl,
+                    _config.PublicOrigin, target.OrganizationName, target.Name,
                     Math.Max(0, target.Expires - (long)Protocol.NowSeconds()))).ConfigureAwait(false);
             });
             Map("/v1/join/claim", post, async c =>
@@ -468,7 +398,11 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
                 byte[] hostKey = HostKey(body);
                 if (hostKey.Length != Wire.IdentityKeySize)
                     throw new AccountException(400, "bad_host_key", "主机公钥长度不正确");
-                JoinClaim claim = orgs.ClaimJoinLink(account, Field(body, "token"), hostKey, Field(body, "name"));
+                // Whether this computer may control other computers is the
+                // host's own setting and travels with the claim; the link
+                // itself carries no policy.
+                JoinClaim claim = orgs.ClaimJoinLink(account, Field(body, "token"), hostKey, Field(body, "name"),
+                    BoolField(body, "allow_control"));
                 Record(c, "join_claim", claim.Claim.UserId, "device " + claim.Claim.DeviceId);
                 await Json(c, new JoinClaimResponse(claim.Claim.DeviceId, claim.Claim.Cert, claim.Claim.RefreshToken,
                     claim.Claim.UserId, claim.Claim.TenantId, claim.Claim.Plan, claim.AllowControl,
@@ -603,14 +537,13 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
             });
         }
 
-        void MapLegacyAdmin(AccountService account)
+        void MapAdminAccount(AccountService account)
         {
             Map("/v1/admin/users", null, c =>
             {
-                bool postEnabled = _config.Enterprise && oidc is null;
                 bool get = HttpMethods.IsGet(c.Request.Method);
-                bool post = HttpMethods.IsPost(c.Request.Method);
-                if (!get && !(post && postEnabled))
+                bool post = HttpMethods.IsPost(c.Request.Method) && oidc is null;
+                if (!get && !post)
                 {
                     return Json(c, new ErrorResponse("method_not_allowed", "请求方法不支持"), 405);
                 }
@@ -626,12 +559,6 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
                 account.DeleteDevice(id);
                 master.ForgetId(id);
                 return AdminOk(c, "delete-device " + id);
-            }), hideOtherMethods: true);
-            Map("/v1/admin/shares/{deviceId}/{userId}", delete, Admin(c =>
-            {
-                string deviceId = Route(c, "deviceId"), userId = Route(c, "userId");
-                account.RemoveShare(deviceId, userId);
-                return AdminOk(c, $"remove-share {deviceId}/{userId}");
             }), hideOtherMethods: true);
         }
     }
@@ -694,6 +621,10 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
         string path = context.Request.Path.Value ?? "/";
         try
         {
+            if (await ThrottledAsync(context, path).ConfigureAwait(false))
+            {
+                return;
+            }
             await next(context).ConfigureAwait(false);
         }
         catch (AccountException error)
@@ -710,6 +641,30 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
                 await Json(context, new ErrorResponse("internal", "服务器内部错误"), 500).ConfigureAwait(false);
             }
         }
+    }
+
+    /// <summary>
+    /// Answers 429 when this caller used up its window for a public write
+    /// endpoint. The reply happens before the handler runs, so an
+    /// unauthenticated flood never reaches password hashing, the account tables
+    /// or the audit log.
+    /// </summary>
+    private async Task<bool> ThrottledAsync(HttpContext context, string path)
+    {
+        if (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method) ||
+            !PublicWriteLimits.TryGetValue(path, out (int Max, TimeSpan Window) limit))
+        {
+            return false;
+        }
+        string remote = HttpAudit.RequestHost(context, _config.TrustedProxies);
+        TimeSpan wait = master.Requests.Take(path + "/" + remote, limit.Max, limit.Window, DateTimeOffset.UtcNow);
+        if (wait <= TimeSpan.Zero)
+        {
+            return false;
+        }
+        context.Response.Headers.RetryAfter = HttpAudit.RetryAfterHeader(wait);
+        await Json(context, new ErrorResponse("rate_limited", "尝试过于频繁，请稍后再试"), 429).ConfigureAwait(false);
+        return true;
     }
 
     private async Task ForgetIdAsync(HttpContext context)
@@ -812,24 +767,17 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
             """;
     }
 
-    private async Task LoginAsync(HttpContext context, AccountService account)
-    {
-        using JsonDocument body = await ReadBodyAsync(context).ConfigureAwait(false);
-        string email = Field(body, "email").Trim().ToLowerInvariant();
-        AccountUser user = VerifyLoginCredentials(context, account, email, Field(body, "password"));
-        var session = CompleteLogin(context, account, user.Email, () => account.SignInVerifiedMember(user.Id));
-        await Json(context, session).ConfigureAwait(false);
-    }
-
     private AccountUser VerifyLoginCredentials(HttpContext context, AccountService account, string email, string password)
     {
         email = email.Trim().ToLowerInvariant();
-        string remote = HttpAudit.RequestHost(context);
+        string remote = HttpAudit.RequestHost(context, _config.TrustedProxies);
         DateTimeOffset now = DateTimeOffset.UtcNow;
         TimeSpan wait = master.Logins.RetryAfter(email, remote, now);
         if (wait > TimeSpan.Zero)
         {
-            Record(context, "login_blocked", email, "attempt while blocked", quiet: true);
+            // No audit row while blocked: the block itself was recorded when it
+            // started, and an unauthenticated flood must not turn into a stream
+            // of database writes.
             throw RateLimited(context, wait);
         }
         try
@@ -963,7 +911,7 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
     {
         if (_config.AdminKey.Length == 0)
         {
-            return HttpAudit.RemoteIsLoopback(HttpAudit.RequestHost(context));
+            return HttpAudit.RemoteIsLoopback(HttpAudit.RequestHost(context, _config.TrustedProxies));
         }
         string key = BearerToken(context);
         if (key.Length == 0)
@@ -1032,7 +980,8 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
 
     private void Record(HttpContext context, string kind, string actor, string detail, bool quiet = false)
     {
-        var audit = new AuditEvent { Kind = kind, Actor = actor, Detail = detail, Remote = HttpAudit.RequestHost(context) };
+        var audit = new AuditEvent { Kind = kind, Actor = actor, Detail = detail,
+            Remote = HttpAudit.RequestHost(context, _config.TrustedProxies) };
         if (quiet)
         {
             master.Audit.Add(audit);
@@ -1053,10 +1002,10 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
         }
         using JsonDocument body = await ReadBodyAsync(context).ConfigureAwait(false);
         JoinLinkIssue issue = orgs.CreateJoinLink(org, actor, Field(body, "name"), IntField(body, "max_uses", 1),
-            IntField(body, "expires_in", 0), BoolField(body, "allow_control"), adminKey);
+            IntField(body, "expires_in", 0), adminKey);
         await Json(context, new JoinLinkResponse(issue.Link.Id, $"{_config.PublicOrigin}/join#{issue.Token}",
             issue.Token, issue.Link.Name, Math.Max(0, issue.Link.Expires - (long)Protocol.NowSeconds()),
-            issue.Link.MaxUses, issue.Link.AllowControl), 201).ConfigureAwait(false);
+            issue.Link.MaxUses), 201).ConfigureAwait(false);
     }
 
     // Opened in a browser by someone who clicked the link instead of pasting
@@ -1162,36 +1111,21 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
         return context.Response.WriteAsync(text);
     }
 
-    private sealed record Credentials(string Email, string Password);
-    private sealed record EnrollmentRequest(string Name);
-    private sealed record ClaimRequest(string Code, string DeviceId, byte[] HostKey);
     private sealed record RefreshRequest(string DeviceId, string RefreshToken, byte[] HostKey);
-    private sealed record ShareRequest(string Email, string Permission);
     private sealed record UserChangeRequest(string Value);
     internal sealed record EnterpriseCreatedUser(AccountAdminUser User, string Org, string Role);
     private sealed record ForgetIdRequest(string Id);
 
-    private sealed record MetaResponse(bool Account,
-        [property: JsonPropertyName("account_auth")] bool AccountAuth,
-        [property: JsonPropertyName("access_key")] bool AccessKey, bool Open,
-        [property: JsonPropertyName("ticket_ttl")] int TicketTtl,
-        [property: JsonPropertyName("enrollment_ttl")] int EnrollmentTtl,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Mode,
-        [property: JsonPropertyName("deployment_id"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-            string? DeploymentId,
-        [property: JsonPropertyName("account_required"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-            bool? AccountRequired,
-        [property: JsonPropertyName("issuer_key"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-            string? IssuerKey,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Oidc,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Relay,
-        [property: JsonPropertyName("account_origin"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-            string? AccountOrigin);
+    private sealed record MetaResponse(string Mode,
+        [property: JsonPropertyName("deployment_id")] string DeploymentId,
+        [property: JsonPropertyName("account_required")] bool AccountRequired,
+        [property: JsonPropertyName("issuer_key")] string IssuerKey,
+        bool Oidc, string Relay,
+        [property: JsonPropertyName("account_origin")] string AccountOrigin);
     private sealed record JoinResponse(string Mode,
         [property: JsonPropertyName("deployment_id")] string DeploymentId,
         [property: JsonPropertyName("issuer_key")] string IssuerKey, string Relay,
         [property: JsonPropertyName("account_origin")] string AccountOrigin, string Organization, string Name,
-        [property: JsonPropertyName("allow_control")] bool AllowControl,
         [property: JsonPropertyName("expires_in")] long ExpiresIn);
     private sealed record JoinClaimResponse(
         [property: JsonPropertyName("device_id")] string DeviceId, string Cert,
@@ -1201,8 +1135,7 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
         [property: JsonPropertyName("allow_control")] bool AllowControl, string Organization);
     private sealed record JoinLinkResponse(string Id, string Url, string Token, string Name,
         [property: JsonPropertyName("expires_in")] long ExpiresIn,
-        [property: JsonPropertyName("max_uses")] int MaxUses,
-        [property: JsonPropertyName("allow_control")] bool AllowControl);
+        [property: JsonPropertyName("max_uses")] int MaxUses);
     private sealed record DevicePolicyResponse(
         [property: JsonPropertyName("allow_control")] bool AllowControl, string Organization);
     private sealed record OkResponse(bool Ok);
@@ -1211,6 +1144,5 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
     private sealed record AuditResponse(List<AuditEvent> Events);
     private sealed record SessionResponse(string Token, AccountPublicUser User);
     private sealed record UserResponse(AccountPublicUser User);
-    private sealed record EnrollmentResponse(string Code, [property: JsonPropertyName("expires_in")] int ExpiresIn);
     private sealed record DevicesResponse(List<AccountDeviceView> Devices);
 }

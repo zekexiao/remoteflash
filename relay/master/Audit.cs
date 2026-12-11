@@ -1,6 +1,6 @@
 // Security audit trail and login throttling for the admin HTTP listener.
 //
-// Events are appended to the master SQLite database and the newest
+// Events are appended to the master PostgreSQL database and the newest
 // AuditLog.MaxEvents rows are kept so the table cannot grow without bound.
 // Login throttling stays in memory: it only mirrors recent failures and needs
 // no durability across a restart. Security-relevant transitions (successful
@@ -344,18 +344,58 @@ public static class HttpAudit
     }
 
     /// <summary>
-    /// The audit identity of an HTTP caller. X-Forwarded-For is deliberately
-    /// ignored: without a trusted-proxy configuration it is just a
-    /// client-supplied string.
+    /// The audit identity of an HTTP caller. X-Forwarded-For is only read when
+    /// the immediate peer is one of the configured trusted proxies: without
+    /// that configuration the header is just a client-supplied string, and
+    /// trusting it would let any caller pick its own throttling bucket or pass
+    /// the loopback admin check. With trusted proxies the rightmost address
+    /// that is not itself a trusted proxy is the client.
     /// </summary>
-    public static string RequestHost(Microsoft.AspNetCore.Http.HttpContext context)
+    public static string RequestHost(Microsoft.AspNetCore.Http.HttpContext context,
+        IReadOnlyList<IPNetwork>? trustedProxies = null)
     {
         IPAddress? address = context.Connection.RemoteIpAddress;
         if (address is null)
         {
             return "";
         }
-        return address.IsIPv4MappedToIPv6 ? address.MapToIPv4().ToString() : address.ToString();
+        address = Unmap(address);
+        if (trustedProxies is null || trustedProxies.Count == 0 || !IsTrusted(address, trustedProxies))
+        {
+            return address.ToString();
+        }
+        string forwarded = context.Request.Headers["X-Forwarded-For"].ToString();
+        string[] hops = forwarded.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        for (int i = hops.Length - 1; i >= 0; i--)
+        {
+            // A malformed hop makes the whole chain untrustworthy, so fall back
+            // to the peer address instead of guessing which entry was real.
+            if (!IPAddress.TryParse(hops[i], out IPAddress? hop))
+            {
+                break;
+            }
+            hop = Unmap(hop);
+            if (!IsTrusted(hop, trustedProxies))
+            {
+                return hop.ToString();
+            }
+        }
+        return address.ToString();
+    }
+
+    private static IPAddress Unmap(IPAddress address) =>
+        address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
+
+    private static bool IsTrusted(IPAddress address, IReadOnlyList<IPNetwork> trustedProxies)
+    {
+        foreach (IPNetwork network in trustedProxies)
+        {
+            if (network.Contains(address))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static bool RemoteIsLoopback(string remote)
@@ -365,5 +405,96 @@ public static class HttpAudit
             return IPAddress.IsLoopback(address);
         }
         return false;
+    }
+}
+
+/// <summary>
+/// Fixed-window per-address throttle for the public write endpoints. An
+/// unauthenticated caller must not be able to drive unbounded password
+/// hashing, account writes or audit rows, so every such request takes a slot
+/// here before it reaches the handler. The map is bounded and in memory: it
+/// only mirrors recent traffic and needs no durability across a restart.
+/// </summary>
+public sealed class RequestLimiter
+{
+    public const int MaxEntries = 8192;
+
+    private sealed class Window
+    {
+        public long StartMs;
+        public int Count;
+    }
+
+    private readonly object _gate = new();
+    private readonly Dictionary<string, Window> _windows = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Takes one slot for <paramref name="key"/> and reports how long the caller
+    /// must wait when the window is full. Zero means the request may proceed.
+    /// </summary>
+    public TimeSpan Take(string key, int max, TimeSpan window, DateTimeOffset now)
+    {
+        if (key.Length == 0 || max <= 0 || window <= TimeSpan.Zero)
+        {
+            return TimeSpan.Zero;
+        }
+        long nowMs = now.ToUnixTimeMilliseconds();
+        long windowMs = (long)window.TotalMilliseconds;
+        lock (_gate)
+        {
+            if (!_windows.TryGetValue(key, out Window? entry))
+            {
+                if (_windows.Count >= MaxEntries)
+                {
+                    Trim(nowMs, windowMs);
+                }
+                entry = new Window { StartMs = nowMs };
+                _windows[key] = entry;
+            }
+            else if (nowMs - entry.StartMs >= windowMs)
+            {
+                entry.StartMs = nowMs;
+                entry.Count = 0;
+            }
+            entry.Count++;
+            return entry.Count <= max
+                ? TimeSpan.Zero
+                : TimeSpan.FromMilliseconds(entry.StartMs + windowMs - nowMs);
+        }
+    }
+
+    public int Entries
+    {
+        get { lock (_gate) { return _windows.Count; } }
+    }
+
+    /// <summary>Drops windows that are already over, then the oldest ones.</summary>
+    private void Trim(long nowMs, long windowMs)
+    {
+        foreach (var (key, entry) in _windows.ToList())
+        {
+            if (nowMs - entry.StartMs >= windowMs)
+            {
+                _windows.Remove(key);
+            }
+        }
+        while (_windows.Count >= MaxEntries)
+        {
+            string? oldestKey = null;
+            long oldest = long.MaxValue;
+            foreach (var (key, entry) in _windows)
+            {
+                if (entry.StartMs < oldest)
+                {
+                    oldest = entry.StartMs;
+                    oldestKey = key;
+                }
+            }
+            if (oldestKey is null)
+            {
+                return;
+            }
+            _windows.Remove(oldestKey);
+        }
     }
 }

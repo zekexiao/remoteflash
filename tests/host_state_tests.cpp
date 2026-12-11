@@ -201,11 +201,14 @@ void testCursorPosition() {
 void testServiceSettings() {
     using namespace service;
     HostConfig config;
-    CHECK(parseStart("start port=47900 relay=127.0.0.1 relayKey=test-key forceRelay=2 adaptive=0", config));
+    CHECK(config.serverMode == "direct-ip");
+    CHECK(parseStart("start serverMode=forward port=47900 relay=127.0.0.1 relayKey=test-key forceRelay=2 adaptive=0",
+                     config));
     CHECK(config.port == 47900 && config.forceRelay && !config.adaptive);
     HostConfig roundTrip;
     CHECK(parseStart(serializeStart(config), roundTrip) && roundTrip.sameHostArgs(config));
     CHECK(!parseStart("start unknown=1", roundTrip));
+    CHECK(!parseStart("start serverMode=legacy relay=127.0.0.1", roundTrip));
     CHECK(!parseStart("start serverMode=forward relay=127.0.0.1", roundTrip));
     CHECK(parseStart("start serverMode=forward relay=127.0.0.1 relayKey=test-key", roundTrip));
     CHECK(!parseStart("start serverMode=direct-ip relay=127.0.0.1", roundTrip));
@@ -220,9 +223,9 @@ void testServiceSettings() {
     CHECK(readConfigField(roundTrip, "forceRelay", "2", ConfigFormat::Ini) && !roundTrip.forceRelay);
 
     auto args = hostArgs(config);
-    CHECK(args ==
-          (std::vector<std::string>{"--port", "47900", "--monitor", "0", "--no-adaptive", "--relay", "127.0.0.1",
-                                    "--relay-key", "test-key", "--force-relay", "--temp-password-mode", "after-use"}));
+    CHECK(args == (std::vector<std::string>{"--port", "47900", "--monitor", "0", "--no-adaptive", "--relay",
+                                            "127.0.0.1", "--relay-key", "test-key", "--server-mode", "forward",
+                                            "--force-relay", "--temp-password-mode", "after-use"}));
     std::vector<char*> argv;
     for (auto& arg : args)
         argv.push_back(arg.data());
