@@ -231,6 +231,16 @@ public sealed class StoreTests : IDisposable
             directory.RevokeJoinLink(admin.Org, admin.User.Id, issue.Link.Id);
             Assert.Throws<AccountException>(() => directory.ResolveJoinLink(issue.Token));
             Assert.Equal(2, Assert.Single(directory.JoinLinks(admin.Org, admin.User.Id, 10, 0)).Uses);
+
+            // A deployment administrator who is not a member issues the link on
+            // behalf of an active organization administrator, so it can be claimed.
+            JoinLinkIssue consoleIssue = directory.CreateJoinLink(admin.Org, "deployment-admin", "console", 1, 3600,
+                adminKey: true);
+            Assert.Equal(admin.User.Id, consoleIssue.Link.CreatedBy);
+            JoinClaim enrolled = directory.ClaimJoinLink(account, consoleIssue.Token, Binding("423456789"), "pc-4",
+                true);
+            Assert.True(enrolled.AllowControl);
+            Assert.True(directory.PolicyFor(enrolled.Claim.DeviceId).AllowControl);
         });
     }
 

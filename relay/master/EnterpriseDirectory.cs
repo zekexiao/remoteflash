@@ -552,6 +552,10 @@ public sealed class EnterpriseDirectory(Store store)
         bool adminKey = false) => store.EnterpriseTransaction(tx =>
     {
         RequireIssuer(tx, org, actor, adminKey);
+        // A link only resolves while its owner is an active member, so a
+        // deployment administrator who is not a member issues it on behalf of an
+        // active organization administrator.
+        string owner = adminKey ? LinkOwner(tx, org, actor) : actor;
         name = name.Trim();
         if (name.Length > AccountService.MaxNameLength)
             throw new AccountException(400, "bad_name", "Invalid name");
@@ -565,11 +569,33 @@ public sealed class EnterpriseDirectory(Store store)
             INSERT INTO enterprise_join_links(id, org, token_hash, name, created_by, created, expires, max_uses,
                 uses, revoked)
             VALUES (@p0,@p1,@p2,@p3,@p4,@p5,@p6,@p7,0,FALSE)
-            """, id, org, AccountService.Sha256Hex(token), name, actor, now, now + ttl, maxUses);
+            """, id, org, AccountService.Sha256Hex(token), name, owner, now, now + ttl, maxUses);
         Record(tx, org, actor, "join_link_create", id);
         return new JoinLinkIssue(
-            new JoinLink(id, org, name, actor, now, now + ttl, maxUses, 0, false), token);
+            new JoinLink(id, org, name, owner, now, now + ttl, maxUses, 0, false), token);
     });
+
+    /// <summary>
+    /// Who owns a link the deployment administrator issues: the actor when it is
+    /// an active member of the organization, otherwise an active organization
+    /// administrator. Without one there is nobody to own the enrolled computers.
+    /// </summary>
+    private static string LinkOwner(DbTransaction tx, string org, string actor)
+    {
+        string? member = Query(tx, """
+            SELECT m.member FROM enterprise_members m JOIN account_users u ON u.id = m.member
+            WHERE m.org = @p0 AND m.member = @p1 AND u.status = 'active'
+            """, r => r.GetString(0), org, actor).SingleOrDefault();
+        if (member is not null)
+            return member;
+        return Query(tx, """
+            SELECT m.member FROM enterprise_members m JOIN account_users u ON u.id = m.member
+            WHERE m.org = @p0 AND m.role = 'admin' AND u.status = 'active'
+            ORDER BY m.member LIMIT 1
+            """, r => r.GetString(0), org).SingleOrDefault()
+            ?? throw new AccountException(409, "no_organization_admin",
+                "The organization has no active administrator to own the link");
+    }
 
     public List<JoinLink> JoinLinks(string org, string actor, int limit, int offset) =>
         store.EnterpriseTransaction(tx =>
