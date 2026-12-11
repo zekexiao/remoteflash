@@ -49,7 +49,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty, NotifyPropertyChangedFor(nameof(ShowTabStrip), nameof(ShowTopBar))]
     private bool _tabStripHidden;
 
-    public bool ShowTabStrip => HasSessions && !(TabStripHidden && ActiveSession is not null);
+    // The strip always carries the control center tab on desktop, even before
+    // the first session exists; Android keeps it session-only since its
+    // control center lives in the bottom nav.
+    public bool ShowTabStrip => (HasSessions || !IsAndroid) && !(TabStripHidden && ActiveSession is not null);
     public bool ShowTopBar => !IsAndroid || ShowTabStrip;
 
     private SessionViewModel? _sheetSession;
