@@ -89,14 +89,14 @@ public sealed class AuditTests
         Assert.True(limiter.IpEntries <= LoginLimiter.MaxEntries);
     }
 
-    [PostgresFact]
+    [Fact]
     public void AuditLogStaysBounded()
     {
-        // The audit trail lives in the PostgreSQL database, so the bounded log
-        // needs a database of its own.
-        Postgres.WithSchema(options =>
+        // The audit trail lives in the database, so the bounded log needs a
+        // database of its own.
+        Databases.Each(open =>
         {
-            using Store store = Store.OpenPostgres(options.ConnectionString, "audit-test");
+            using Store store = open("audit-test");
             var log = new AuditLog();
             log.UseStore(store);
             for (int i = 0; i < AuditLog.MaxEvents + 17; i++)

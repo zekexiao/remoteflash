@@ -28,14 +28,14 @@ public sealed class AccountTests : IDisposable
 
     /// <summary>
     /// Runs a body with a fresh database, an account service and an
-    /// organization directory.
+    /// organization directory, once per backend the checkout can reach.
     /// </summary>
     private void WithAccount(Action<AccountService, EnterpriseDirectory, Store> body)
     {
-        Postgres.WithSchema(options =>
+        Databases.Each(open =>
         {
             TempDirectory directory = NewDirectory();
-            using Store store = Store.OpenPostgres(options.ConnectionString, "test-deployment");
+            using Store store = open("test-deployment");
             // Keep the tests fast; every user record stores the iteration count
             // it was hashed with, so the stored hash still verifies.
             var account = new AccountService(directory.Root, store) { Iterations = 1000 };
@@ -44,7 +44,7 @@ public sealed class AccountTests : IDisposable
         });
     }
 
-    [PostgresFact]
+    [Fact]
     public void PasswordUsersLiveInAnOrganization()
     {
         WithAccount((account, organizations, _) =>
@@ -83,7 +83,7 @@ public sealed class AccountTests : IDisposable
         });
     }
 
-    [PostgresFact]
+    [Fact]
     public void VerifyCredentialsDoesNotIssueSession()
     {
         WithAccount((account, _, _) =>
@@ -114,7 +114,7 @@ public sealed class AccountTests : IDisposable
         });
     }
 
-    [PostgresFact]
+    [Fact]
     public void SignInIssuesASessionAndLogoutRemovesIt()
     {
         WithAccount((account, _, _) =>
@@ -142,7 +142,7 @@ public sealed class AccountTests : IDisposable
         });
     }
 
-    [PostgresFact]
+    [Fact]
     public void ClaimingADeviceNeedsAnOrganization()
     {
         WithAccount((account, organizations, _) =>
@@ -151,7 +151,7 @@ public sealed class AccountTests : IDisposable
                 "member@example.com", "password123", "member", "", "");
 
             // An account without an organization cannot own a device.
-            AccountUser outsider = account.ProvisionUser("outsider@example.com", "password123", (tx, user) => user);
+            AccountUser outsider = account.ProvisionUser("outsider@example.com", "password123", (db, user) => user);
             AccountException denied = Assert.Throws<AccountException>(() =>
                 account.ClaimDevice(outsider.Id, "pc", TestKeys.HostKey(), organizations));
             Assert.Equal(403, denied.Status);
@@ -178,7 +178,7 @@ public sealed class AccountTests : IDisposable
         });
     }
 
-    [PostgresFact]
+    [Fact]
     public void RefreshCertIsBoundToTheHostKey()
     {
         WithAccount((account, organizations, _) =>
@@ -211,7 +211,7 @@ public sealed class AccountTests : IDisposable
         });
     }
 
-    [PostgresFact]
+    [Fact]
     public void DeviceCredentialsAreCheckedWithoutChangingAnything()
     {
         WithAccount((account, organizations, _) =>
@@ -231,7 +231,7 @@ public sealed class AccountTests : IDisposable
         });
     }
 
-    [PostgresFact]
+    [Fact]
     public void RevokedCertUsesCutoffs()
     {
         WithAccount((account, organizations, _) =>
@@ -258,7 +258,7 @@ public sealed class AccountTests : IDisposable
         });
     }
 
-    [PostgresFact]
+    [Fact]
     public void PlanStatusAndPasswordChanges()
     {
         WithAccount((account, _, _) =>
@@ -294,7 +294,7 @@ public sealed class AccountTests : IDisposable
         });
     }
 
-    [PostgresFact]
+    [Fact]
     public void DevicesCanBeDeletedByTheOwnerAndByTheAdmin()
     {
         WithAccount((account, organizations, _) =>
@@ -325,7 +325,7 @@ public sealed class AccountTests : IDisposable
         });
     }
 
-    [PostgresFact]
+    [Fact]
     public void AdminSnapshotAndStats()
     {
         WithAccount((account, organizations, _) =>
@@ -356,13 +356,13 @@ public sealed class AccountTests : IDisposable
         });
     }
 
-    [PostgresFact]
+    [Fact]
     public void PruneDropsExpiredSessionsAndStaleCutoffs()
     {
-        Postgres.WithSchema(options =>
+        Databases.Each(open =>
         {
             TempDirectory directory = NewDirectory();
-            using Store store = Store.OpenPostgres(options.ConnectionString, "prune-test");
+            using Store store = open("prune-test");
             // An expired session and a cutoff whose certificates have all
             // expired are written straight into the account tables.
             AccountData data = AccountData.Create();
@@ -381,7 +381,7 @@ public sealed class AccountTests : IDisposable
         });
     }
 
-    [PostgresFact]
+    [Fact]
     public void RejectsMalformedInput()
     {
         WithAccount((account, organizations, _) =>
@@ -409,9 +409,9 @@ public sealed class AccountTests : IDisposable
 
             // A malformed address never becomes a user.
             Assert.Equal(400, Assert.Throws<AccountException>(() =>
-                account.ProvisionUser("not-an-address", "password123", (tx, user) => user)).Status);
+                account.ProvisionUser("not-an-address", "password123", (db, user) => user)).Status);
             Assert.Equal(400, Assert.Throws<AccountException>(() =>
-                account.ProvisionUser("weak@example.com", "short", (tx, user) => user)).Status);
+                account.ProvisionUser("weak@example.com", "short", (db, user) => user)).Status);
         });
     }
 }

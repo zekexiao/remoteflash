@@ -3,9 +3,9 @@ using Xunit;
 namespace Remoteflash.Master.Tests;
 
 /// <summary>
-/// The master is enterprise-only: a deployment id, an account directory, a
-/// PostgreSQL connection, a forwarder secret and an admin key are always
-/// required, and the legacy flags are gone.
+/// The master is enterprise-only: a deployment id, an account directory, one
+/// database (PostgreSQL or SQLite), a forwarder secret and an admin key are
+/// always required, and the legacy flags are gone.
 /// </summary>
 [Collection("config-environment")]
 public sealed class ConfigTests
@@ -16,6 +16,7 @@ public sealed class ConfigTests
         "REMOTEFLASH_TOKEN_SECRET",
         "REMOTEFLASH_ADMIN_KEY",
         "REMOTEFLASH_POSTGRES",
+        "REMOTEFLASH_SQLITE",
     ];
 
     /// <summary>The smallest configuration that starts an enterprise master.</summary>
@@ -203,6 +204,22 @@ public sealed class ConfigTests
     {
         ConfigException error = Assert.Throws<ConfigException>(() => Parse([.. Baseline(), flag, "value"]));
         Assert.Contains($"unknown flag {flag}", error.Message);
+    }
+
+    [Fact]
+    public void SqliteTakesThePlaceOfPostgres()
+    {
+        Config config = Parse(Baseline(), ("REMOTEFLASH_POSTGRES", null), ("REMOTEFLASH_SQLITE", "state.db"));
+        Assert.Equal("state.db", config.Sqlite);
+        Assert.Equal("", config.Postgres);
+    }
+
+    [Fact]
+    public void TwoDatabasesAreRejected()
+    {
+        ConfigException error = Assert.Throws<ConfigException>(() =>
+            Parse(Baseline(), ("REMOTEFLASH_SQLITE", "state.db")));
+        Assert.Contains("cannot be combined", error.Message);
     }
 
     [Fact]

@@ -3,10 +3,8 @@
 // never queries the account store while forwarding traffic.
 //
 // The ed25519 key is stored as a raw 32-byte seed in account.ed25519. Users,
-// sessions, devices and revocation cutoffs live in the master PostgreSQL
-// database.
+// sessions, devices and revocation cutoffs live in the master database.
 
-using System.Data.Common;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -335,24 +333,24 @@ public sealed partial class AccountService
         };
     }
 
-    internal T ProvisionUser<T>(string email, string password, Func<DbTransaction, AccountUser, T> provision)
+    internal T ProvisionUser<T>(string email, string password, Func<MasterDbContext, AccountUser, T> provision)
     {
         var user = CreateUser(email, password);
         lock (_gate)
         {
             if (FindUserByEmailLocked(user.Email) is not null)
                 throw new AccountException(409, "email_taken", "该邮箱已注册");
-            var result = _store.EnterpriseTransaction(tx =>
+            var result = _store.EnterpriseTransaction(db =>
             {
-                _store.InsertAccountUser(tx, user);
-                return provision(tx, user);
+                Store.InsertAccountUser(db, user);
+                return provision(db, user);
             });
             _data.Users.Add(user.Id, user);
             return result;
         }
     }
 
-    internal T ProvisionOidcUser<T>(string email, Func<DbTransaction, AccountUser, T> provision) =>
+    internal T ProvisionOidcUser<T>(string email, Func<MasterDbContext, AccountUser, T> provision) =>
         ProvisionUser(email, Convert.ToHexString(RandomNumberGenerator.GetBytes(24)), provision);
 
     public AccountUser VerifyCredentials(string email, string password)

@@ -1,12 +1,14 @@
 using System.Text.Json;
+using Microsoft.Data.Sqlite;
 using Npgsql;
 using Xunit;
 
 namespace Remoteflash.Master.Tests;
 
 /// <summary>
-/// The master keeps its state in PostgreSQL only: there is no SQLite file and
-/// no import of one any more.
+/// The master keeps its state in one relational database, PostgreSQL or
+/// SQLite. Every test here runs on both: SQLite always, PostgreSQL when
+/// REMOTEFLASH_TEST_POSTGRES names a server.
 /// </summary>
 public sealed class StoreTests : IDisposable
 {
@@ -66,54 +68,78 @@ public sealed class StoreTests : IDisposable
         });
     }
 
-    [PostgresFact]
-    public void PostgresMigrationAndPersistence()
+    [Fact]
+    public void PersistenceSurvivesReopenAndKeepsASecondMasterOut()
     {
-        Postgres.WithSchema(options =>
+        Databases.Each(open =>
         {
-            Store Open() => Store.OpenPostgres(options.ConnectionString, "test-deployment");
-            CheckAccountTablesRoundTrip(Open);
+            CheckAccountTablesRoundTrip(() => open("test-deployment"));
             var key = Binding("123456789");
-            using (Store store = Open())
+            using (Store store = open("test-deployment"))
             {
                 store.SaveBinding("123456789", key);
                 store.AddAudit(new AuditEvent { Time = 12, Kind = "test" });
+                Assert.Null(store.CheckHealth());
                 // The deployment lock keeps a second master out.
-                Assert.Throws<InvalidOperationException>(() => Open());
+                Assert.Throws<InvalidOperationException>(() => open("test-deployment"));
             }
-            using (Store store = Open())
+            using (Store store = open("test-deployment"))
             {
-                Assert.Equal("PostgreSQL", store.Path);
+                Assert.Contains(store.Path, new[] { "PostgreSQL", "SQLite" });
                 Assert.Equal(key, store.LoadBindings()["123456789"]);
                 Assert.Equal("test", Assert.Single(store.RecentAudit(1)).Kind);
             }
             // A database of another deployment is refused.
-            Assert.Throws<InvalidOperationException>(() => Store.OpenPostgres(options.ConnectionString, "other"));
+            Assert.Throws<InvalidOperationException>(() => open("other"));
         });
     }
 
-    [PostgresFact]
-    public void TheSchemaEndsUpAtTheCurrentVersion()
+    [Fact]
+    public void TheDeploymentMarkerNamesTheOwnerAndTheSchemaVersion()
     {
-        Postgres.WithSchema(options =>
+        string path = Path.Combine(NewDirectory().Root, "state.db");
+        using (Store store = Store.OpenSqlite(path, "marker-test"))
         {
-            using Store store = Store.OpenPostgres(options.ConnectionString, "version-test");
+            Assert.Equal("SQLite", store.Path);
+        }
 
-            using var connection = new NpgsqlConnection(options.ConnectionString);
+        using var connection = new SqliteConnection($"Data Source={path}");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT deployment, version FROM remoteflash_deployment";
+        using var reader = command.ExecuteReader();
+        Assert.True(reader.Read());
+        Assert.Equal("marker-test", reader.GetString(0));
+        Assert.Equal(Store.SchemaVersion, reader.GetInt32(1));
+    }
+
+    [Fact]
+    public void ADatabaseOfAnotherSchemaIsRefused()
+    {
+        // The model changed with the move to EF Core and nothing migrates an
+        // older database, so a file that holds tables this master did not
+        // create must be refused instead of opened against the wrong model.
+        string path = Path.Combine(NewDirectory().Root, "foreign.db");
+        using (var connection = new SqliteConnection($"Data Source={path}"))
+        {
             connection.Open();
             using var command = connection.CreateCommand();
-            command.CommandText = "SELECT version FROM remoteflash_schema";
-            Assert.Equal(Store.SchemaVersion, Convert.ToInt32(command.ExecuteScalar()));
-        });
+            command.CommandText = "CREATE TABLE unrelated (id INTEGER PRIMARY KEY)";
+            command.ExecuteNonQuery();
+        }
+
+        InvalidOperationException error =
+            Assert.Throws<InvalidOperationException>(() => Store.OpenSqlite(path, "foreign-test"));
+        Assert.Contains("did not create", error.Message);
     }
 
-    [PostgresFact]
+    [Fact]
     public void EnablingOidcDiscardsPasswordSessionsAndPinsTheIdentityProvider()
     {
-        Postgres.WithSchema(options =>
+        Databases.Each(open =>
         {
             string root = NewDirectory().Root;
-            using Store store = Store.OpenPostgres(options.ConnectionString, "oidc-test");
+            using Store store = open("oidc-test");
             var directory = new EnterpriseDirectory(store);
             var account = new AccountService(root, store) { Iterations = 1000 };
             var created = AdminServer.ProvisionEnterpriseUser(account, "oidc-test",
@@ -138,13 +164,13 @@ public sealed class StoreTests : IDisposable
         });
     }
 
-    [PostgresFact]
+    [Fact]
     public void AdminCreatedPasswordUsersJoinEnterpriseOrganization()
     {
-        Postgres.WithSchema(options =>
+        Databases.Each(open =>
         {
             string root = NewDirectory().Root;
-            using Store store = Store.OpenPostgres(options.ConnectionString, "password-users-test");
+            using Store store = open("password-users-test");
             var directory = new EnterpriseDirectory(store);
             var account = new AccountService(root, store) { Iterations = 1000 };
             var first = AdminServer.ProvisionEnterpriseUser(account, "password-users-test",
@@ -171,13 +197,13 @@ public sealed class StoreTests : IDisposable
         });
     }
 
-    [PostgresFact]
+    [Fact]
     public void JoinLinksEnrollDevicesAndCarryTheControlPolicy()
     {
-        Postgres.WithSchema(options =>
+        Databases.Each(open =>
         {
             string root = NewDirectory().Root;
-            using Store store = Store.OpenPostgres(options.ConnectionString, "join-links-test");
+            using Store store = open("join-links-test");
             var directory = new EnterpriseDirectory(store);
             var account = new AccountService(root, store) { Iterations = 1000 };
             var admin = AdminServer.ProvisionEnterpriseUser(account, "join-links-test",

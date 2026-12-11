@@ -37,7 +37,9 @@ internal static class Program
         Store? store = null;
         try
         {
-            store = Store.OpenPostgres(config.Postgres, config.DeploymentId);
+            store = config.Postgres.Length > 0
+                ? Store.OpenPostgres(config.Postgres, config.DeploymentId)
+                : Store.OpenSqlite(config.Sqlite, config.DeploymentId);
             var organizations = new EnterpriseDirectory(store);
             organizations.BindIdentityProvider(config.OidcIssuer, config.OidcClient);
 

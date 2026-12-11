@@ -57,7 +57,9 @@ curl --fail --retry 10 --retry-connrefused http://127.0.0.1:8080/healthz
 master 启动后自带管理控制台，监听在私有地址 `--admin-addr` 上。企业模式的启动项一个都不能少：
 
 ```bash
-# 本地直接运行：REMOTEFLASH_POSTGRES 由环境变量提供（Npgsql 连接串）
+# 本地直接运行：数据库由环境变量提供，二选一
+#   REMOTEFLASH_POSTGRES=Npgsql 连接串（PostgreSQL）
+#   REMOTEFLASH_SQLITE=数据库文件路径（SQLite，无需数据库服务）
 dotnet run --project relay/master -- \
   --deployment-id local-dev \
   --public-addr 127.0.0.1:8080 \
@@ -70,7 +72,7 @@ dotnet run --project relay/master -- \
 http://127.0.0.1:8081/
 ```
 
-`--public-addr` 和 `--admin-addr` 必须用不同端口：前者是给客户 API 的，要经 HTTPS 反向代理发布；后者是私有控制台，留在回环或私网，绝不能从客户代理转发。`--admin-addr` 不是回环地址时必须提供 `--admin-key`（或 `--admin-key-file`）。缺少 `--deployment-id`、`--account-dir`、转发密钥、管理密钥或 `REMOTEFLASH_POSTGRES` 时 master 直接退出；未知参数同样直接退出。
+`--public-addr` 和 `--admin-addr` 必须用不同端口：前者是给客户 API 的，要经 HTTPS 反向代理发布；后者是私有控制台，留在回环或私网，绝不能从客户代理转发。`--admin-addr` 不是回环地址时必须提供 `--admin-key`（或 `--admin-key-file`）。缺少 `--deployment-id`、`--account-dir`、转发密钥、管理密钥或数据库环境变量时 master 直接退出；同时设置 `REMOTEFLASH_POSTGRES` 和 `REMOTEFLASH_SQLITE` 也直接退出；未知参数同样直接退出。
 
 控制台提供概览（运行时间、在线主机、可用转发服务、累计配对、ID 绑定数量、健康检查）、中继（主机和转发服务列表、心跳、身份指纹、解除绑定、排空、活跃会话租约）、账号（用户和设备、切换 free/pro、停用账号、删除设备）、注册链接和审计（登录成功/失败、登录封禁、管理员操作，关键事件同时写入 master 进程日志）。
 
@@ -78,7 +80,9 @@ http://127.0.0.1:8081/
 
 ### 账号与组织
 
-账号控制面是企业 master 的一部分，没有单独的账号服务，也没有开放中继或访问密钥模式。`--account-dir` 指向的目录保存账号签名密钥：`account.ed25519`（32 字节私钥 seed，权限 0600）和 `account.pub`（对应的 base64 公钥）。用户、设备、组织、控制策略、会话授权、撤销时间点和审计都在 PostgreSQL 里；启动时自动创建版本化 schema，同一数据库只允许一个 master 写入，同库同 schema 上的并行 master 会被拒绝。
+账号控制面是企业 master 的一部分，没有单独的账号服务，也没有开放中继或访问密钥模式。`--account-dir` 指向的目录保存账号签名密钥：`account.ed25519`（32 字节私钥 seed，权限 0600）和 `account.pub`（对应的 base64 公钥）。用户、设备、组织、控制策略、会话授权、撤销时间点和审计都在 PostgreSQL 或 SQLite 里；启动时在空库上自动建表并写入部署标记，同一数据库只允许一个 master 写入，并行的 master 会被拒绝。
+
+**持久层换成 EF Core 后表结构与旧版不兼容，master 不迁移旧库**：启动时发现库里已有本 master 没建过的表会直接退出，需要换用空库并从备份恢复数据。升级前先备份数据库。
 
 客户 API（`--public-addr`）提供 `GET /v1/meta`（无鉴权能力发现）、`POST /v1/signin/start`、`POST /v1/signin/poll`、`GET|POST /v1/signin`（未配置 OIDC 时的密码登录页）、`/v1/oidc/callback`（仅 IdP 重定向地址）、`GET /join`、`POST /v1/join`、`POST /v1/join/claim`、`POST /v1/devices/refresh`、`POST /v1/device/policy`、`GET /v1/devices`、`DELETE /v1/devices/{deviceId}`、`POST /v2/devices/{deviceId}/session-grants`、`POST /v1/logout` 和 `GET /v1/me`。旧的注册、登录、登记码、领取、地址簿、设备票据和设备共享接口都已移除。
 

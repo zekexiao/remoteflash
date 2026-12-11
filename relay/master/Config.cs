@@ -35,6 +35,7 @@ public sealed class Config
     public string PublicOrigin { get; private set; } = "";
     public string PublicRelay { get; private set; } = "";
     public string Postgres { get; private set; } = "";
+    public string Sqlite { get; private set; } = "";
     public string OidcIssuer { get; private set; } = "";
     public string OidcClient { get; private set; } = "";
     public string OidcRedirect { get; private set; } = "";
@@ -183,6 +184,7 @@ public sealed class Config
             "REMOTEFLASH_ADMIN_KEY", config.AdminKey);
 
         config.Postgres = Environment.GetEnvironmentVariable("REMOTEFLASH_POSTGRES") ?? "";
+        config.Sqlite = Environment.GetEnvironmentVariable("REMOTEFLASH_SQLITE") ?? "";
         config.OidcSecret = Environment.GetEnvironmentVariable("REMOTEFLASH_OIDC_SECRET") ?? "";
         if (values.Keys.Any(k => k.StartsWith("oidc-", StringComparison.Ordinal)) &&
             (string.IsNullOrWhiteSpace(config.OidcClient) || !OidcLogin.SafeUri(config.OidcIssuer) ||
@@ -190,10 +192,18 @@ public sealed class Config
              new Uri(config.OidcRedirect).AbsolutePath != "/v1/oidc/callback" ||
              !OidcLogin.SafeUri(config.OidcAdminOrigin) || new Uri(config.OidcAdminOrigin).AbsolutePath != "/"))
             throw new ConfigException("OIDC requires --oidc-issuer, --oidc-client, --oidc-redirect and --oidc-admin-origin");
-        if (string.IsNullOrWhiteSpace(config.AccountDir) || string.IsNullOrWhiteSpace(config.Postgres) ||
+        // Exactly one database: a deployment is either PostgreSQL or a SQLite
+        // file, never both, so a stray variable cannot silently move the state
+        // of a running deployment to another backend.
+        if (config.Postgres.Length > 0 && config.Sqlite.Length > 0)
+        {
+            throw new ConfigException("REMOTEFLASH_POSTGRES and REMOTEFLASH_SQLITE cannot be combined");
+        }
+        if (string.IsNullOrWhiteSpace(config.AccountDir) ||
+            (string.IsNullOrWhiteSpace(config.Postgres) && string.IsNullOrWhiteSpace(config.Sqlite)) ||
             string.IsNullOrWhiteSpace(config.ForwarderSecret) || string.IsNullOrWhiteSpace(config.AdminKey))
         {
-            throw new ConfigException("the master requires --account-dir, REMOTEFLASH_POSTGRES, " +
+            throw new ConfigException("the master requires --account-dir, REMOTEFLASH_POSTGRES or REMOTEFLASH_SQLITE, " +
                                       "--forwarder-secret and --admin-key");
         }
         if (config.DeploymentId.Length is < 1 or > 128 ||
@@ -439,7 +449,8 @@ public static class Usage
           --oidc-client <id>         OpenID Connect client ID
           --oidc-redirect <uri>      registered public /v1/oidc/callback URI
           --oidc-admin-origin <uri>  HTTPS origin serving the private browser console
-                                     enterprise DB connection: REMOTEFLASH_POSTGRES
+                                     database: REMOTEFLASH_POSTGRES (Npgsql connection string)
+                                     or REMOTEFLASH_SQLITE (database file); exactly one
           --port <n>                 UDP and TCP listen port (default 47810)
           --forwarder-secret <s>     shared secret for forwarder Hello authentication
           --forwarder-secret-file <f> read the shared secret from a file

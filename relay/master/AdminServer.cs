@@ -435,7 +435,7 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
                 if (oidc is not null && (subject.Length is < 1 or > 256 || subject.Any(char.IsControl)))
                     throw new AccountException(400, "bad_subject", "Identity provider subject required");
                 var organization = member.Length == 0 && oidc is not null && email.Length > 0
-                    ? account.ProvisionOidcUser(email, (tx, user) => EnterpriseDirectory.Bootstrap(tx, name, user.Id, subject))
+                    ? account.ProvisionOidcUser(email, (db, user) => EnterpriseDirectory.Bootstrap(db, name, user.Id, subject))
                     : orgs.Bootstrap(name, member, subject);
                 await Json(c, organization, 201).ConfigureAwait(false);
             });
@@ -468,9 +468,9 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
                     using var body = await ReadBodyAsync(c).ConfigureAwait(false);
                     string subject = Field(body, "subject");
                     orgs.RequireOrganizationAdmin(org, actor);
-                    var user = account.ProvisionOidcUser(Field(body, "email"), (tx, user) =>
+                    var user = account.ProvisionOidcUser(Field(body, "email"), (db, user) =>
                     {
-                        EnterpriseDirectory.AddMember(tx, org, actor, user.Id, subject);
+                        EnterpriseDirectory.AddMember(db, org, actor, user.Id, subject);
                         return user;
                     });
                     await Json(c, account.PublicUser(user), 201).ConfigureAwait(false);
@@ -844,27 +844,27 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
             role = "member";
         if (role is not ("admin" or "member"))
             throw new AccountException(400, "bad_role", "Invalid member role");
-        return account.ProvisionUser(email, password, (tx, user) =>
+        return account.ProvisionUser(email, password, (db, user) =>
         {
             string org;
             string effectiveRole = role;
             if (requestedOrg.Length > 0)
             {
                 org = requestedOrg;
-                EnterpriseDirectory.AddPasswordMember(tx, org, user.Id, effectiveRole);
+                EnterpriseDirectory.AddPasswordMember(db, org, user.Id, effectiveRole);
             }
             else
             {
-                var organizations = EnterpriseDirectory.Organizations(tx);
+                var organizations = EnterpriseDirectory.Organizations(db);
                 if (organizations.Count == 1)
                 {
                     org = organizations[0].Id;
-                    EnterpriseDirectory.AddPasswordMember(tx, org, user.Id, effectiveRole);
+                    EnterpriseDirectory.AddPasswordMember(db, org, user.Id, effectiveRole);
                 }
                 else if (organizations.Count == 0)
                 {
                     string name = OrganizationName(orgName.Length > 0 ? orgName : deploymentId);
-                    var organization = EnterpriseDirectory.Bootstrap(tx, name, user.Id, "");
+                    var organization = EnterpriseDirectory.Bootstrap(db, name, user.Id, "");
                     org = organization.Id;
                     effectiveRole = "admin";
                 }
