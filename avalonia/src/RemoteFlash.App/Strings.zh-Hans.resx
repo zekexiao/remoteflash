@@ -18,14 +18,8 @@
   <data name="Account" xml:space="preserve">
     <value>账号</value>
   </data>
-  <data name="AccountCreated" xml:space="preserve">
-    <value>账号已注册并登录 {0} · {1}</value>
-  </data>
   <data name="AccountDevice" xml:space="preserve">
     <value>账号设备</value>
-  </data>
-  <data name="AccountDeviceSyncHelp" xml:space="preserve">
-    <value>登录后，账号下的设备会出现在「设备」页，换一台手机或电脑登录就能看到同一份列表。</value>
   </data>
   <data name="AccountDevicesRefreshed" xml:space="preserve">
     <value>账号设备已刷新（{0}）</value>
@@ -47,9 +41,6 @@
   </data>
   <data name="AccountServerTimedOut" xml:space="preserve">
     <value>账号服务器超时</value>
-  </data>
-  <data name="AccountShareHelp" xml:space="preserve">
-    <value>对方用自己的账号登录后，就能在设备列表里看到这台电脑。</value>
   </data>
   <data name="AccountUnlinkedPending" xml:space="preserve">
     <value>已解除账号绑定，下次启动共享生效</value>
@@ -110,9 +101,6 @@
   </data>
   <data name="ApplyPermanentPassword" xml:space="preserve">
     <value>应用永久密码</value>
-  </data>
-  <data name="AtLeastCharacters" xml:space="preserve">
-    <value>至少 8 个字符</value>
   </data>
   <data name="AuthenticatingHandshake" xml:space="preserve">
     <value>握手认证</value>
@@ -369,15 +357,6 @@
   <data name="CouldNotWriteTheDeviceCertificate" xml:space="preserve">
     <value>写入设备证书失败</value>
   </data>
-  <data name="CreateAccount" xml:space="preserve">
-    <value>注册账号</value>
-  </data>
-  <data name="CreatingAccount" xml:space="preserve">
-    <value>正在注册账号...</value>
-  </data>
-  <data name="CreatingDeviceEnrollmentCode" xml:space="preserve">
-    <value>正在创建设备登记码...</value>
-  </data>
   <data name="CrossNetworkDeviceId" xml:space="preserve">
     <value>设备 ID（跨网络）</value>
   </data>
@@ -435,9 +414,6 @@
   <data name="DeviceNameLength" xml:space="preserve">
     <value>设备名称需为 1–64 个字符</value>
   </data>
-  <data name="DeviceSharedWith" xml:space="preserve">
-    <value>已分享设备 {0} 给 {1}</value>
-  </data>
   <data name="Devices" xml:space="preserve">
     <value>设备</value>
   </data>
@@ -486,14 +462,8 @@
   <data name="ElevationHelperExitCode" xml:space="preserve">
     <value>管理员助手退出码 {0}</value>
   </data>
-  <data name="Email" xml:space="preserve">
-    <value>邮箱</value>
-  </data>
   <data name="EncryptionHelp" xml:space="preserve">
     <value>会话内容端到端加密，中继服务器只负责转发流量。</value>
-  </data>
-  <data name="Enroll" xml:space="preserve">
-    <value>登记本机</value>
   </data>
   <data name="EnrollThisComputer" xml:space="preserve">
     <value>把本机登记到账号</value>
@@ -512,9 +482,6 @@
   </data>
   <data name="EnterTheMasterServerAddressFirst" xml:space="preserve">
     <value>请先填写 Master 地址</value>
-  </data>
-  <data name="EnterTheRecipientSAccountEmail" xml:space="preserve">
-    <value>请输入对方账号邮箱</value>
   </data>
   <data name="ExampleComputer" xml:space="preserve">
     <value>例如：办公室电脑</value>
@@ -726,9 +693,6 @@
   <data name="MissingDeviceCertificate" xml:space="preserve">
     <value>账号服务器没有返回设备证书</value>
   </data>
-  <data name="MissingEnrollmentCode" xml:space="preserve">
-    <value>账号服务器没有返回设备登记码</value>
-  </data>
   <data name="MissingEnrollmentOrRefreshCredential" xml:space="preserve">
     <value>本机尚未登记到账号，或缺少刷新凭据</value>
   </data>
@@ -897,9 +861,6 @@
   <data name="RecentConnections" xml:space="preserve">
     <value>最近连接</value>
   </data>
-  <data name="RecipientSAccountEmail" xml:space="preserve">
-    <value>对方账号邮箱</value>
-  </data>
   <data name="Reconnecting" xml:space="preserve">
     <value>重连中</value>
   </data>
@@ -1062,12 +1023,6 @@
   <data name="SessionSocketRetry" xml:space="preserve">
     <value>无法启动会话（网络套接字创建失败），稍后重试</value>
   </data>
-  <data name="SessionTicketRefreshFailed" xml:space="preserve">
-    <value>会话票据刷新失败，稍后重试</value>
-  </data>
-  <data name="SessionTicketRefreshed" xml:space="preserve">
-    <value>会话票据已刷新</value>
-  </data>
   <data name="Settings" xml:space="preserve">
     <value>设置</value>
   </data>
@@ -1079,12 +1034,6 @@
   </data>
   <data name="SettingsWithoutRelay" xml:space="preserve">
     <value>这台电脑的连接和共享设置。</value>
-  </data>
-  <data name="Share" xml:space="preserve">
-    <value>分享</value>
-  </data>
-  <data name="ShareDevice" xml:space="preserve">
-    <value>分享 {0}</value>
   </data>
   <data name="ShareLink" xml:space="preserve">
     <value>分享链接</value>
@@ -1107,9 +1056,6 @@
   <data name="ShareThisComputer" xml:space="preserve">
     <value>共享本机</value>
   </data>
-  <data name="ShareWithAnAccount" xml:space="preserve">
-    <value>分享给账号</value>
-  </data>
   <data name="SharedWithYou" xml:space="preserve">
     <value>他人分享</value>
   </data>
@@ -1130,9 +1076,6 @@
   </data>
   <data name="ShowStatistics" xml:space="preserve">
     <value>显示统计信息</value>
-  </data>
-  <data name="SignIn" xml:space="preserve">
-    <value>登录</value>
   </data>
   <data name="SignInBeforeUnlinking" xml:space="preserve">
     <value>请先登录账号，再解除绑定：服务器上的设备记录需要账号授权删除</value>
@@ -1229,15 +1172,6 @@
   </data>
   <data name="TheServerChangedSignInAgain" xml:space="preserve">
     <value>服务器已更改，请重新登录</value>
-  </data>
-  <data name="TheServerDoesNotRestrictAccess" xml:space="preserve">
-    <value>服务器不限制接入</value>
-  </data>
-  <data name="TheServerSupportsAccounts" xml:space="preserve">
-    <value>服务器已启用账号</value>
-  </data>
-  <data name="TheServerUsesAnAccessKey" xml:space="preserve">
-    <value>服务器使用访问密钥</value>
   </data>
   <data name="ThisComputerHasBeenUnlinked" xml:space="preserve">
     <value>已解除本机账号绑定</value>
@@ -1343,9 +1277,6 @@
   <data name="HostBitrateAdaptive" xml:space="preserve">
     <value> · 自适应</value>
   </data>
-  <data name="AccountBadCode" xml:space="preserve">
-    <value>注册码无效或已过期</value>
-  </data>
   <data name="AccountBadCredentials" xml:space="preserve">
     <value>邮箱或密码错误</value>
   </data>
@@ -1370,9 +1301,6 @@
   <data name="AccountDisabled" xml:space="preserve">
     <value>账号已停用</value>
   </data>
-  <data name="AccountEmailTaken" xml:space="preserve">
-    <value>该邮箱已注册</value>
-  </data>
   <data name="AccountForbidden" xml:space="preserve">
     <value>没有该设备的访问权限</value>
   </data>
@@ -1381,9 +1309,6 @@
   </data>
   <data name="AccountInternalError" xml:space="preserve">
     <value>账号服务器内部错误</value>
-  </data>
-  <data name="AccountInvalidEmail" xml:space="preserve">
-    <value>邮箱格式不正确</value>
   </data>
   <data name="AccountMethodNotAllowed" xml:space="preserve">
     <value>账号服务器不支持此请求方法</value>
@@ -1397,14 +1322,8 @@
   <data name="AccountRateLimited" xml:space="preserve">
     <value>尝试过于频繁，请稍后再试</value>
   </data>
-  <data name="AccountSelfShare" xml:space="preserve">
-    <value>不能共享给自己</value>
-  </data>
   <data name="AccountUnauthorized" xml:space="preserve">
     <value>请先登录</value>
-  </data>
-  <data name="AccountWeakPassword" xml:space="preserve">
-    <value>密码至少 8 位</value>
   </data>
   <data name="FreePlan" xml:space="preserve">
     <value>免费版</value>
@@ -1520,7 +1439,6 @@
   <data name="ConnectViaEnterpriseService" xml:space="preserve"><value>通过企业服务连接</value></data>
   <data name="UseServerForDeviceId" xml:space="preserve"><value>启用服务器</value></data>
   <data name="ServerType" xml:space="preserve"><value>服务器类型</value></data>
-  <data name="LegacyServerProfileHelp" xml:space="preserve"><value>当前仍在使用原有服务器。若要切换，请选择中继服务或企业服务。</value></data>
   <data name="ConnectionModeForward" xml:space="preserve"><value>中继服务</value></data>
   <data name="ConnectionModeEnterprise" xml:space="preserve"><value>企业服务</value></data>
   <data name="ForwardAccessKeyRequired" xml:space="preserve"><value>中继服务需要服务器访问密钥。</value></data>

@@ -11,7 +11,6 @@ public sealed class ServerToggleTests
 {
     [Theory]
     [InlineData(ServerMode.Enterprise)]
-    [InlineData(ServerMode.Legacy)]
     [InlineData(ServerMode.Forward)]
     public void ServerToggleRestoresTheSavedProfileAndCredentialsAfterRestart(ServerMode mode)
     {
@@ -28,9 +27,7 @@ public sealed class ServerToggleTests
                 mode == ServerMode.Enterprise ? "https://127.0.0.1:1" : "");
             var settings = new ControlSettings
             {
-                ServerProfile = mode == ServerMode.Legacy ? null : profile,
-                RelayAddress = mode == ServerMode.Legacy ? address : "",
-                RelayKeyBlob = mode == ServerMode.Legacy ? "test:access-key" : "",
+                ServerProfile = profile,
                 AccountTokenBlob = mode == ServerMode.Forward ? "" : "test:account-token",
                 AccountServerAddress = profile.AccountServer,
                 AccountDeploymentId = mode == ServerMode.Enterprise ? "deployment" : "",

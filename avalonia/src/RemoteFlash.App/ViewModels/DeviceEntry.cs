@@ -1,5 +1,4 @@
 using RemoteFlash.App.Services;
-using RemoteFlash.Native;
 
 namespace RemoteFlash.App.ViewModels;
 
@@ -33,9 +32,7 @@ public sealed class DeviceEntry
     public AccountDevice? Account { get; init; }
     public RecentConnection? Recent { get; init; }
 
-    internal ServerMode ServerMode { get; init; }
     internal string DeploymentScope { get; init; } = "";
-    public bool CanShare => Account is not null && ServerMode == ServerMode.Legacy;
 
     public ConnectionTargetKind TargetKind =>
         DeviceId.Length > 0 ? ConnectionTargetKind.DeviceId : ConnectionTargetKind.Direct;
@@ -44,7 +41,7 @@ public sealed class DeviceEntry
 
     public bool CanDelete => Saved is not null || Recent is not null;
     public bool ShowLastSeen => LastSeenText.Length > 0;
-    public bool HasActions => CanShare || CanDelete || HasSavedPassword;
+    public bool HasActions => CanDelete || HasSavedPassword;
 
     public bool Compact => OperatingSystem.IsAndroid();
 }

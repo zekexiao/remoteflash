@@ -4,16 +4,16 @@ using RemoteFlash.Native;
 
 namespace RemoteFlash.App.Services;
 
-// A deployment can hand out one pasteable string that carries the master's
-// relay endpoint and its optional access key. Two forms are accepted:
+// A deployment can hand out one pasteable string that carries the relay
+// endpoint and its access key. Two forms are accepted:
 //
-//   relay.example.com:47810#access-key
-//   remoteflash://master?host=relay.example.com&port=47810&key=access-key
+//   relay.example.com:47811#access-key
+//   remoteflash://forward?host=relay.example.com&port=47811&key=access-key
 //
 // The compact form is the canonical output because it is short enough for a
 // chat message; the URI form mirrors remoteflash://connect links and keeps the
 // key separate from the endpoint when it contains punctuation.
-public sealed record RelayLink(string Address, string Key, ServerMode Mode = ServerMode.Legacy);
+public sealed record RelayLink(string Address, string Key, ServerMode Mode = ServerMode.Forward);
 
 public static class RelayLinkFormat
 {
@@ -42,9 +42,8 @@ public static class RelayLinkFormat
         {
             ServerMode.Forward => $"{ForwardPrefix}host={Uri.EscapeDataString(host)}&port={port}",
             // An enterprise server is joined with a registration link, which
-            // carries the whole configuration; there is no relay string to copy.
-            ServerMode.Enterprise => "",
-            ServerMode.Legacy => Format(profile.Endpoint, ""),
+            // carries the whole configuration; there is no relay string to
+            // copy, and a direct connection has no server to name.
             _ => "",
         };
     }
@@ -91,9 +90,17 @@ public static class RelayLinkFormat
             error = Strings.EnterpriseRequiresRegistrationLink;
             return false;
         }
-        var mode = value.StartsWith(ForwardPrefix, StringComparison.OrdinalIgnoreCase) ? ServerMode.Forward :
-                   ServerMode.Legacy;
-        var prefix = mode == ServerMode.Forward ? ForwardPrefix : UriPrefix;
+        if (value.StartsWith(UriPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            // The master no longer serves an open or access-key relay, so its
+            // old connection string is no longer a way in either.
+            error = Strings.EnterpriseRequiresRegistrationLink;
+            return false;
+        }
+        // The relay service is the only surviving relay: an untyped host or a
+        // forward URI both describe it.
+        var mode = ServerMode.Forward;
+        var prefix = ForwardPrefix;
         if (value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
         {
             foreach (var part in value[prefix.Length..].Split('&', StringSplitOptions.RemoveEmptyEntries))
@@ -175,7 +182,7 @@ public static class RelayLinkFormat
         }
 
         key ??= "";
-        if (key.Any(char.IsWhiteSpace) || (mode == ServerMode.Enterprise && key.Length > 0))
+        if (key.Any(char.IsWhiteSpace))
         {
             error = Strings.InvalidRelayConnectionAccessKey;
             return false;
@@ -184,7 +191,7 @@ public static class RelayLinkFormat
         var address = parsedHost.Contains(':')
             ? $"[{parsedHost}]:{parsedPort}"
             : $"{parsedHost}:{parsedPort}";
-        if (mode != ServerMode.Legacy && NormalizeEndpoint(address, mode).Length == 0)
+        if (NormalizeEndpoint(address, mode).Length == 0)
         {
             error = Strings.InvalidRelayConnectionServer;
             return false;

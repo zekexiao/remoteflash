@@ -185,12 +185,6 @@
                       Click="PasteShareLink_Click" />
             </StackPanel>
 
-            <StackPanel Spacing="6" IsVisible="{Binding SheetIsShare}">
-              <TextBlock Text="{x:Static loc:Strings.RecipientSAccountEmail}" Classes="section" />
-              <TextBox Name="SheetEmail" Text="{Binding SheetInput}" PlaceholderText="friend@example.com"
-                       KeyDown="SheetInput_KeyDown" />
-            </StackPanel>
-
             <TextBlock Text="{Binding SheetError}" Classes="error"
                        IsVisible="{Binding SheetError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
 

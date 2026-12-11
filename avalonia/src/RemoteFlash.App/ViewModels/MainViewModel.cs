@@ -70,7 +70,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _sheetVisible;
     [ObservableProperty] private bool _sheetIsConnect;
     [ObservableProperty] private bool _sheetIsQuick;
-    [ObservableProperty] private bool _sheetIsShare;
     [ObservableProperty] private bool _sheetIsConfirm;
     [ObservableProperty] private bool _sheetIsDanger;
     [ObservableProperty] private string _sheetTitle = "";
@@ -80,7 +79,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _sheetError = "";
     [ObservableProperty] private string _sheetPrimaryText = Strings.Confirm;
     private Func<Task>? _sheetPrimary;
-    private DeviceEntry? _sheetShareDevice;
 
     public string AppVersion { get; } =
         typeof(MainViewModel).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
@@ -278,7 +276,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         if (ReferenceEquals(ClipboardOwner, session))
             ClipboardOwner = null;
         session.StopPolling();
-        if (!Sessions.Any(other => other.UsesAccountTicket))
+        if (!Sessions.Any(other => other.UsesServerTicket))
             Preferences.StopAccountRefresh();
         // The view detaches with the tab and destroys the video host on this
         // pass; free the native session after that.
@@ -335,7 +333,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         if (BlockRemoteOthers())
             return false;
         var current = Preferences.Server;
-        var parsed = ShareLink.Parse(link, current, Settings.ServerKeyBlobs.ContainsKey);
+        var parsed = ShareLink.Parse(link, current);
         if (parsed is null)
             return false;
         ApplyParsedShareLink(parsed);
@@ -361,7 +359,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         DeviceList.Notice = Strings.ShareLinkPrefilled;
     }
 
-    private enum SheetKind { Connect, Quick, Share, Confirm }
+    private enum SheetKind { Connect, Quick, Confirm }
 
     public bool SheetNeedsPassword => !Preferences.IsEnterprise || !RemoteSession.ConnectByDeviceId;
 
@@ -387,7 +385,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _sheetSession = null;
         SheetIsConnect = kind == SheetKind.Connect;
         SheetIsQuick = kind == SheetKind.Quick;
-        SheetIsShare = kind == SheetKind.Share;
         SheetIsConfirm = kind == SheetKind.Confirm;
         SheetError = "";
         OnPropertyChanged(nameof(SheetNeedsPassword));
@@ -442,9 +439,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
         ShowSheet(SheetKind.Connect, ConnectFromSheetAsync);
-        // Fetch the account ticket while the user is typing the password, so
-        // the first connect does not wait for an extra round trip.
-        _ = Preferences.PrefetchTicketAsync(entry.DeviceId);
     }
 
     internal static bool CanSkipPasswordSheet(bool needsPassword, string password) =>
@@ -466,20 +460,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         RemoteSession.Password = "";
         RemoteSession.ConnectByDeviceId = Preferences.RelayEnabled && ConnectionTarget.ValidDeviceId(RemoteSession.DeviceId.Trim());
         ShowSheet(SheetKind.Quick, ConnectFromSheetAsync);
-    }
-
-    [RelayCommand]
-    private void OpenShareSheet(DeviceEntry? entry)
-    {
-        if (entry is not { CanShare: true } || !DeviceList.IsCurrent(entry))
-            return;
-        _sheetShareDevice = entry;
-        SheetIsDanger = false;
-        SheetTitle = Strings.Format(Strings.ShareDevice, entry.Title);
-        SheetMessage = Strings.AccountShareHelp;
-        SheetInput = "";
-        SheetPrimaryText = Strings.Share;
-        ShowSheet(SheetKind.Share, ShareFromSheetAsync);
     }
 
     public void ConfirmDisconnect(SessionViewModel session)
@@ -601,23 +581,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _ = ConnectNewSessionAsync(_pendingDisplayName, rememberedDevice);
     }
 
-    private async Task ShareFromSheetAsync()
-    {
-        if (_sheetShareDevice is not { Account: { } device } entry || !DeviceList.IsCurrent(entry))
-        {
-            SheetError = Strings.ServerProfileMismatch;
-            return;
-        }
-        var email = SheetInput.Trim();
-        if (email.Length == 0 || !email.Contains('@'))
-        {
-            SheetError = Strings.EnterTheRecipientSAccountEmail;
-            return;
-        }
-        SheetVisible = false;
-        await Preferences.ShareAccountDeviceAsync(device, email, "control");
-    }
-
     // Automation/CI hook: the desktop head can prefill and connect without
     // driving the UI. Unset variables keep the interactive defaults.
     public bool ApplyEnvironment()
@@ -641,7 +604,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         var relay = Environment.GetEnvironmentVariable("REMOTEFLASH_RELAY");
         var relayKey = Environment.GetEnvironmentVariable("REMOTEFLASH_RELAY_KEY");
         var accountEmail = Environment.GetEnvironmentVariable("REMOTEFLASH_ACCOUNT_EMAIL");
-        var accountPassword = Environment.GetEnvironmentVariable("REMOTEFLASH_ACCOUNT_PASSWORD");
         if (string.IsNullOrEmpty(host) && string.IsNullOrEmpty(id))
             return false;
         if (!string.IsNullOrEmpty(host))
@@ -661,8 +623,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             Preferences.RelayKey = relayKey;
         if (!string.IsNullOrEmpty(accountEmail))
             Preferences.AccountEmail = accountEmail;
-        if (!string.IsNullOrEmpty(accountPassword))
-            Preferences.AccountPassword = accountPassword;
         RemoteSession.AutoAcceptFingerprint = Environment.GetEnvironmentVariable("REMOTEFLASH_ACCEPT_FINGERPRINT") == "1";
         return !string.IsNullOrEmpty(password);
     }

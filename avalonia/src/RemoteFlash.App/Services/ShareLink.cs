@@ -15,7 +15,7 @@ internal sealed record ShareLink(ServerMode Mode, string Host, int Port, string 
             ServerMode.DirectIp => "direct-ip",
             ServerMode.Forward => "forward",
             ServerMode.Enterprise => "enterprise",
-            _ => "legacy",
+            _ => "direct-ip",
         };
         var query = new List<string> { "mode=" + mode, "port=" + Port.ToString(CultureInfo.InvariantCulture) };
         if (Host.Length > 0)
@@ -30,7 +30,7 @@ internal sealed record ShareLink(ServerMode Mode, string Host, int Port, string 
         return Prefix + string.Join("&", query);
     }
 
-    internal static ShareLink? Parse(string text, ServerProfile current, Func<string, bool> knownForward)
+    internal static ShareLink? Parse(string text, ServerProfile current)
     {
         text = text.Trim();
         if (!text.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase))
@@ -55,10 +55,13 @@ internal sealed record ShareLink(ServerMode Mode, string Host, int Port, string 
             "direct-ip" => ServerMode.DirectIp,
             "forward" => ServerMode.Forward,
             "enterprise" => ServerMode.Enterprise,
-            "legacy" => ServerMode.Legacy,
+            // A legacy link describes a deployment that no longer exists. It
+            // becomes a direct connection when it carries an address, and is
+            // rejected when it only points at a relay or a device id.
+            "legacy" => ServerMode.DirectIp,
             null when relay.Length == 0 => ServerMode.DirectIp,
             null when current.Mode != ServerMode.DirectIp => current.Mode,
-            null => InferRelayMode(relay, knownForward),
+            null => ServerMode.Forward,
             _ => null,
         };
         if (mode is null)
@@ -90,14 +93,5 @@ internal sealed record ShareLink(ServerMode Mode, string Host, int Port, string 
         if (endpoint.Length == 0 || (current.Mode == ServerMode.Enterprise && endpoint != current.Endpoint))
             return null;
         return new ShareLink(mode.Value, "", port, device, endpoint, accountOrigin);
-    }
-
-    private static ServerMode InferRelayMode(string relay, Func<string, bool> knownForward)
-    {
-        var legacy = new ServerProfile(ServerMode.Legacy, relay).Endpoint;
-        var forward = new ServerProfile(ServerMode.Forward, relay);
-        return forward.Endpoint.Length > 0 &&
-               (legacy.EndsWith(":47811", StringComparison.Ordinal) || knownForward(forward.CredentialScope))
-            ? ServerMode.Forward : ServerMode.Legacy;
     }
 }

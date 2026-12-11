@@ -22,8 +22,14 @@ public static class ServiceProtocol
             HasWhitespace(config.RelayKey) || HasWhitespace(config.IssuerKey) || HasWhitespace(config.DeploymentId))
             return null;
 
+        // The host knows three server modes and its own default is direct-ip.
+        // The line must never name a mode it no longer accepts.
+        var mode = config.ModeArgument;
+        if (mode is not ("direct-ip" or "forward" or "enterprise"))
+            return null;
+
         return string.Create(CultureInfo.InvariantCulture,
-            $"start port={config.Port} fps={config.Fps} bitrate={config.BitrateMbps} codec={config.Codec} chroma={config.Chroma} monitor={config.Monitor} adaptive={(config.Adaptive ? 1 : 0)} relay={config.Relay} relayKey={config.RelayKey} forceRelay={(config.ForceRelay ? 1 : 0)} tempmode={config.TempPasswordMode} serverMode={config.ModeArgument} issuerKey={config.IssuerKey}") +
+            $"start port={config.Port} fps={config.Fps} bitrate={config.BitrateMbps} codec={config.Codec} chroma={config.Chroma} monitor={config.Monitor} adaptive={(config.Adaptive ? 1 : 0)} relay={config.Relay} relayKey={config.RelayKey} forceRelay={(config.ForceRelay ? 1 : 0)} tempmode={config.TempPasswordMode} serverMode={mode} issuerKey={config.IssuerKey}") +
             (config.DeploymentId.Length == 0 ? "" : $" deploymentId={config.DeploymentId}");
     }
 

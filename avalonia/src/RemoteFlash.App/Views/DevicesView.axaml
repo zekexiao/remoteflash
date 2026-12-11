@@ -148,7 +148,6 @@
                                 IsVisible="{Binding !Compact}">
                       <StackPanel Orientation="Horizontal" Spacing="6" Classes="rowSecondary">
                         <Button Content="{x:Static loc:Strings.Details}" Classes="ghost sm" Click="Detail_Click" />
-                        <Button Content="{x:Static loc:Strings.Share}" Classes="ghost sm" Click="Share_Click" IsVisible="{Binding CanShare}" />
                         <Button Content="{x:Static loc:Strings.ClearPassword}" Classes="ghost sm" Click="ForgetPassword_Click"
                                 IsVisible="{Binding HasSavedPassword}" />
                         <Button Content="{x:Static loc:Strings.Remove}" Classes="ghost sm" Click="Delete_Click" IsVisible="{Binding CanDelete}" />
@@ -160,7 +159,6 @@
                     <StackPanel Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Orientation="Horizontal"
                                 HorizontalAlignment="Right" Spacing="6" Margin="0,8,0,0"
                                 IsVisible="{Binding Compact}">
-                      <Button Content="{x:Static loc:Strings.Share}" Classes="ghost sm" Click="Share_Click" IsVisible="{Binding CanShare}" />
                       <Button Content="{x:Static loc:Strings.ClearPassword}" Classes="ghost sm" Click="ForgetPassword_Click"
                               IsVisible="{Binding HasSavedPassword}" />
                       <Button Content="{x:Static loc:Strings.Remove}" Classes="ghost sm" Click="Delete_Click" IsVisible="{Binding CanDelete}" />
@@ -278,8 +276,6 @@
           <StackPanel Spacing="8" Margin="0,4,0,0"
                       IsVisible="{Binding SelectedDevice.HasActions}">
             <TextBlock Text="{x:Static loc:Strings.ThisDevice}" Classes="section" Margin="2,0,0,0" />
-            <Button Content="{x:Static loc:Strings.ShareWithAnAccount}" Classes="ghost" HorizontalAlignment="Left"
-                    Click="DetailShare_Click" IsVisible="{Binding SelectedDevice.CanShare}" />
             <Button Content="{x:Static loc:Strings.ClearSavedPassword}" Classes="ghost" HorizontalAlignment="Left"
                     Click="DetailForgetPassword_Click" IsVisible="{Binding SelectedDevice.HasSavedPassword}" />
             <Button Content="{x:Static loc:Strings.RemoveFromDeviceList}" Classes="danger" HorizontalAlignment="Left"

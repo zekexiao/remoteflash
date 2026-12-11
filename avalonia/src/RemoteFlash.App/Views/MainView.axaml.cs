@@ -116,8 +116,6 @@ public partial class MainView : UserControl
                 SheetPassword.Focus();
             else if (sheet.SheetIsQuick)
                 SheetQuickPassword.Focus();
-            else if (sheet.SheetIsShare)
-                SheetEmail.Focus();
         }, DispatcherPriority.Input);
     }
 

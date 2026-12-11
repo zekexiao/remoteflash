@@ -4,9 +4,11 @@ namespace RemoteFlash.Native;
 // the one shown on the host before any encrypted traffic starts.
 public sealed record HostKeyPrompt(string Target, string Fingerprint);
 
+// The values match the native RF_DEPLOYMENT_* constants. The legacy mode is
+// gone, so 0 is not a valid deployment: a profile that still carries one is
+// migrated to DirectIp before it reaches the native layer.
 public enum ServerMode
 {
-    Legacy = 0,
     DirectIp = 1,
     Forward = 2,
     Enterprise = 3,
@@ -21,7 +23,7 @@ public sealed class ConnectionProfile
     public string Password { get; init; } = "";
     public string Relay { get; init; } = "";
     public string RelayKey { get; init; } = "";
-    public ServerMode ServerMode { get; init; }
+    public ServerMode ServerMode { get; init; } = ServerMode.DirectIp;
     public string DeploymentId { get; init; } = "";
     public bool ForceRelay { get; init; }
     public bool RelayTcpOnly { get; init; }

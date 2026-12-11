@@ -1,0 +1,170 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using RemoteFlash.App.Services;
+using RemoteFlash.App.ViewModels;
+using RemoteFlash.Native;
+using Xunit;
+
+namespace RemoteFlash.App.Tests;
+
+public sealed class JoinFlowTests
+{
+    private const string Token = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"; // 43 chars, base64url alphabet
+    private const string IssuerKey =
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    [Fact]
+    public async Task TheJoinClaimCarriesThisComputersOwnControlSwitch()
+    {
+        if (HostManager.ServiceInstalled)
+            return; // The installed service owns the host identity, not the state directory.
+
+        const string stateVariable = "REMOTEFLASH_STATE_DIR";
+        const string hostVariable = "REMOTEFLASH_HOST_APPDATA";
+        var previousState = Environment.GetEnvironmentVariable(stateVariable);
+        var previousHost = Environment.GetEnvironmentVariable(hostVariable);
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            Environment.SetEnvironmentVariable(stateVariable, directory.FullName);
+            Environment.SetEnvironmentVariable(hostVariable, directory.FullName);
+            // The host identity the claim is made with.
+            var state = Directory.CreateDirectory(HostManager.PortableStateDirectory);
+            await File.WriteAllBytesAsync(Path.Combine(state.FullName, "identity.key"),
+                Enumerable.Range(0, 96).Select(i => (byte)i).ToArray());
+
+            await using var master = new TestMaster();
+            var settings = new ControlSettings
+            {
+                AutomaticUpdateChecks = false,
+                ServerProfile = new ServerProfile(ServerMode.Enterprise, "relay.example:47810", master.Origin),
+                RelayAddress = "relay.example:47810",
+            };
+            using var app = new MainViewModel(settings);
+            app.Preferences.AccountHostName = "Office PC";
+            // This computer does not want to control other computers.
+            app.Preferences.ServerAllowControl = false;
+            app.Preferences.JoinLinkInput = master.Origin + "/join#" + Token;
+
+            await app.Preferences.JoinServerCommand.ExecuteAsync(null);
+
+            var claim = Assert.Single(master.Requests, request => request.Path == "/v1/join/claim");
+            using var request = JsonDocument.Parse(claim.Body);
+            Assert.Equal(Token, request.RootElement.GetProperty("token").GetString());
+            Assert.Equal("Office PC", request.RootElement.GetProperty("name").GetString());
+            Assert.False(request.RootElement.GetProperty("allow_control").GetBoolean());
+            // The reply echoes the policy the server stored; it never replaces
+            // this computer's own switch.
+            Assert.False(app.Preferences.ServerAllowControl);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(stateVariable, previousState);
+            Environment.SetEnvironmentVariable(hostVariable, previousHost);
+            directory.Delete(recursive: true);
+        }
+    }
+
+    // A tiny stand-in for the master: it answers the two join endpoints and
+    // the capability probe, and records what the controller sent.
+    private sealed class TestMaster : IAsyncDisposable
+    {
+        private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+        private readonly CancellationTokenSource _stop = new();
+        private readonly List<(string Path, string Body)> _requests = [];
+        private readonly Task _accept;
+
+        public TestMaster()
+        {
+            _listener.Start();
+            _accept = Task.Run(AcceptAsync);
+        }
+
+        public string Origin => $"http://127.0.0.1:{((IPEndPoint)_listener.LocalEndpoint).Port}";
+
+        public IReadOnlyList<(string Path, string Body)> Requests
+        {
+            get
+            {
+                lock (_requests)
+                    return _requests.ToList();
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await _stop.CancelAsync();
+            _listener.Stop();
+            try
+            {
+                await _accept;
+            }
+            catch (Exception)
+            {
+            }
+            _stop.Dispose();
+        }
+
+        private async Task AcceptAsync()
+        {
+            while (!_stop.IsCancellationRequested)
+            {
+                TcpClient client;
+                try
+                {
+                    client = await _listener.AcceptTcpClientAsync(_stop.Token);
+                }
+                catch (Exception)
+                {
+                    return;
+                }
+                _ = Task.Run(() => HandleAsync(client));
+            }
+        }
+
+        private async Task HandleAsync(TcpClient client)
+        {
+            using (client)
+            {
+                using var stream = client.GetStream();
+                using var reader = new StreamReader(stream, Encoding.UTF8, leaveOpen: true);
+                var requestLine = await reader.ReadLineAsync();
+                if (requestLine is null)
+                    return;
+                var path = requestLine.Split(' ')[1];
+                var length = 0;
+                while (await reader.ReadLineAsync() is { Length: > 0 } line)
+                    if (line.StartsWith("Content-Length: ", StringComparison.OrdinalIgnoreCase))
+                        length = int.Parse(line.AsSpan("Content-Length: ".Length));
+                var body = new char[length];
+                if (length > 0)
+                    await reader.ReadBlockAsync(body.AsMemory());
+                lock (_requests)
+                    _requests.Add((path, new string(body)));
+
+                var response = Response(path);
+                await stream.WriteAsync(Encoding.UTF8.GetBytes(response));
+                await stream.FlushAsync();
+            }
+        }
+
+        private string Response(string path) => path switch
+        {
+            "/v1/join" => Json($$"""
+                {"mode":"enterprise","deployment_id":"deployment","issuer_key":"{{IssuerKey}}","relay":"relay.example:47810","account_origin":"{{Origin}}","organization":"Org","name":"Office PC","expires_in":600}
+                """),
+            "/v1/join/claim" => Json($$"""
+                {"device_id":"123456789","cert":"{{Convert.ToBase64String(new byte[140])}}","refresh_token":"refresh-token","plan":"pro","allow_control":true,"organization":"Org"}
+                """),
+            "/v1/meta" => Json($$"""
+                {"mode":"enterprise","deployment_id":"deployment","account_required":true,"issuer_key":"{{IssuerKey}}","oidc":false,"relay":"relay.example:47810","account_origin":"{{Origin}}"}
+                """),
+            _ => "{\"error\":\"not_found\"}",
+        };
+
+        private string Json(string body) =>
+            $"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {Encoding.UTF8.GetByteCount(body)}\r\n\r\n{body}";
+    }
+}

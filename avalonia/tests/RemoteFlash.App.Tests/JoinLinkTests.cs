@@ -45,7 +45,7 @@ public sealed class JoinLinkTests
         Assert.False(RelayLinkFormat.TryParse("remoteflash://enterprise?host=relay.example.com", out _, out var error));
         Assert.Equal(Strings.EnterpriseRequiresRegistrationLink, error);
         Assert.Equal("", RelayLinkFormat.Format(new ServerProfile(ServerMode.Enterprise, "relay.example.com:47810")));
-        // Relay and legacy deployments keep their pasteable strings.
+        // The relay service keeps its pasteable strings.
         Assert.Equal("remoteflash://forward?host=relay.example.com&port=47810",
             RelayLinkFormat.Format(new ServerProfile(ServerMode.Forward, "relay.example.com:47810")));
     }

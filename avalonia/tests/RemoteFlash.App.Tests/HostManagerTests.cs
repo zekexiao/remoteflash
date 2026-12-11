@@ -1,11 +1,36 @@
 using System.Buffers.Binary;
 using RemoteFlash.App.Services;
+using RemoteFlash.Native;
 using Xunit;
 
 namespace RemoteFlash.App.Tests;
 
 public sealed class HostManagerTests
 {
+    [Theory]
+    [InlineData(ServerMode.DirectIp, "direct-ip")]
+    [InlineData(ServerMode.Forward, "forward")]
+    [InlineData(ServerMode.Enterprise, "enterprise")]
+    public void TheServiceStartLineNamesOnlyServerModesTheHostStillKnows(ServerMode mode, string expected)
+    {
+        var config = new HostConfig(47800, 0, 0, "auto", "auto", 0, true, "relay.example:47810", "", false, 0, mode);
+
+        var line = ServiceProtocol.SerializeStart(config);
+        Assert.NotNull(line);
+        Assert.Contains("serverMode=" + expected, line);
+        Assert.DoesNotContain("legacy", line, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void AHostWithoutAConfiguredServerModeStartsAsADirectConnection()
+    {
+        var config = new HostConfig(47800, 0, 0, "auto", "auto", 0, true, "", "", false, 0);
+
+        var line = ServiceProtocol.SerializeStart(config);
+        Assert.NotNull(line);
+        Assert.Contains("serverMode=direct-ip", line);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

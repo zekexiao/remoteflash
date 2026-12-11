@@ -99,17 +99,14 @@ public sealed class ControlSettings : IJsonOnDeserialized
     public int Appearance { get; set; }
     public AppLanguage Language { get; set; }
 
-    // Optional account control plane. The token and cached session ticket are
-    // stored as keystore blobs, never as plaintext.
+    // Optional account control plane. The token is stored as a keystore blob,
+    // never as plaintext.
     public string AccountEmail { get; set; } = "";
     public string AccountPlan { get; set; } = "";
     public string AccountTokenBlob { get; set; } = "";
     // Which master issued AccountTokenBlob. A token is server-scoped, so a
     // different relay address must start with a fresh login.
     public string AccountServerAddress { get; set; } = "";
-    public string AccountTicketBlob { get; set; } = "";
-    public string AccountTicketDevice { get; set; } = "";
-    public long AccountTicketExpiresAt { get; set; }
 
     // Label used when enrolling this computer. The enrollment itself
     // (account.cert/account.id/account.refresh) belongs to the host state
@@ -121,8 +118,7 @@ public sealed class ControlSettings : IJsonOnDeserialized
     public Dictionary<string, string> PasswordBlobs { get; set; } = [];
 
     // The relay access key is a deployment secret; keep it encrypted too.
-    public string RelayKeyBlob { get; set; } = "";
-
+    // It is stored per server scope in ServerKeyBlobs.
     public List<ManagedDevice> Devices { get; set; } = [];
     public List<RecentConnection> Recents { get; set; } = [];
 
@@ -156,10 +152,15 @@ public sealed class ControlSettings : IJsonOnDeserialized
         HostSessionOptions ??= [];
         Devices ??= [];
         Recents ??= [];
+        // A profile saved before the legacy deployment was removed still names
+        // a mode that does not exist any more. It becomes a direct connection
+        // instead of being handed to the native layer, which rejects it.
+        if (ServerProfile is { } profile)
+            ServerProfile = profile with { Mode = profile.Mode.Normalize() };
     }
 
     internal ServerProfile EffectiveServer => ServerProfile ??
-        new(RelayAddress.Length == 0 ? ServerMode.DirectIp : ServerMode.Legacy, RelayAddress);
+        new(RelayAddress.Length == 0 ? ServerMode.DirectIp : ServerMode.Forward, RelayAddress);
 
     internal SessionOptions GetSessionOptions(ConnectionTarget target) =>
         HostSessionOptions.TryGetValue(target.Key.ToLowerInvariant(), out var options) ? options

@@ -19,7 +19,6 @@ public sealed partial class DevicesViewModel : ObservableObject
             Devices.Add(device);
         foreach (var recent in Main.Settings.Recents)
             Recents.Add(recent);
-        ScopeLegacyRecords(Main.Settings.EffectiveServer);
     }
 
     internal void ObserveCollections()
@@ -107,20 +106,6 @@ public sealed partial class DevicesViewModel : ObservableObject
 
     internal static bool MatchesScopedDevice(string deviceId, string scope, string expectedId, string expectedScope) =>
         deviceId.Length > 0 && scope.Length > 0 && scope == expectedScope && deviceId == expectedId;
-
-    internal void ScopeLegacyRecords(ServerProfile server)
-    {
-        var scope = LegacyDeviceScope(server);
-        if (scope.Length == 0)
-            return;
-        foreach (var device in Devices.Where(device => device.Id.Length > 0 && device.DeploymentScope.Length == 0))
-            device.DeploymentScope = scope;
-        foreach (var recent in Recents.Where(recent => recent.DeviceId.Length > 0 && recent.DeploymentScope.Length == 0))
-            recent.DeploymentScope = scope;
-    }
-
-    internal static string LegacyDeviceScope(ServerProfile server) =>
-        server.Mode == ServerMode.Legacy ? server.DeviceScope("") : "";
 
     internal bool IsCurrent(DeviceEntry entry) => !entry.IsDeviceId ||
         MatchesScopedDevice(entry.DeviceId, entry.DeploymentScope, entry.DeviceId, CurrentDeviceScope);
@@ -218,8 +203,7 @@ public sealed partial class DevicesViewModel : ObservableObject
                 LastSeenText = DescribeLastSeen(seenAt),
                 HasSavedPassword = Main.Settings.PasswordBlobs.ContainsKey(PasswordKey(key)),
                 DeviceId = deviceId, Host = host, PortText = port.ToString(CultureInfo.InvariantCulture),
-                Saved = saved, Account = account, ServerMode = Main.Preferences.ConnectionMode,
-                DeploymentScope = deviceId.Length == 0 ? "" : scope,
+                Saved = saved, Account = account, DeploymentScope = deviceId.Length == 0 ? "" : scope,
                 Recent = recent,
             }));
         }

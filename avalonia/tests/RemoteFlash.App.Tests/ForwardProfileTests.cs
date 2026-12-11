@@ -12,8 +12,8 @@ public sealed class ForwardProfileTests
     [InlineData(ServerMode.Enterprise, "", "", false)]
     [InlineData(ServerMode.Enterprise, "deployment", "deployment", true)]
     [InlineData(ServerMode.Enterprise, "deployment", "other", false)]
-    [InlineData(ServerMode.Legacy, "", "", true)]
-    [InlineData(ServerMode.Legacy, "deployment", "", false)]
+    [InlineData(ServerMode.Forward, "", "", false)]
+    [InlineData(ServerMode.DirectIp, "", "", false)]
     public void RefreshRequiresTheEnrollmentToMatchTheSelectedServer(
         ServerMode mode, string enrolled, string current, bool matches)
     {
@@ -33,26 +33,24 @@ public sealed class ForwardProfileTests
             SettingsViewModel.GetEnrollmentUnlink(true, mode, "current", "current"));
     }
 
-    [Theory]
-    [InlineData(ServerMode.Legacy, true)]
-    [InlineData(ServerMode.Enterprise, false)]
-    public void AccountDeviceEmailShareIsLegacyOnly(ServerMode mode, bool canShare)
+    [Fact]
+    public void TheDefaultIsDirectAndARelayAddressIsTheRelayService()
     {
-        var device = new DeviceEntry
-        {
-            Account = new AccountDevice("123456789", "Host", true, "control", null),
-            ServerMode = mode,
-        };
-        Assert.Equal(canShare, device.CanShare);
+        Assert.Equal(ServerMode.DirectIp, new ControlSettings().EffectiveServer.Mode);
+        Assert.Equal(ServerMode.Forward, new ControlSettings { RelayAddress = "example.com:47811" }.EffectiveServer.Mode);
+        Assert.True(RelayLinkFormat.TryParse("example.com:47811#access-key", out var link, out _));
+        Assert.Equal(ServerMode.Forward, link.Mode);
     }
 
     [Fact]
-    public void DefaultIsDirectAndConfiguredLegacyDoesNotBecomeForwardByPort()
+    public void TheMasterNoLongerAcceptsItsOwnRelayConnectionString()
     {
-        Assert.Equal(ServerMode.DirectIp, new ControlSettings().EffectiveServer.Mode);
-        Assert.Equal(ServerMode.Legacy, new ControlSettings { RelayAddress = "example.com:47811" }.EffectiveServer.Mode);
-        Assert.True(RelayLinkFormat.TryParse("example.com:47811#legacy-key", out var link, out _));
-        Assert.Equal(ServerMode.Legacy, link.Mode);
+        // The master is enterprise-only now: its old access-key relay string
+        // is not a way in any more.
+        Assert.False(RelayLinkFormat.TryParse("remoteflash://master?host=example.com&key=imported",
+            out _, out var error));
+        Assert.NotEqual("", error);
+        Assert.False(RelayLinkFormat.TryParse("remoteflash://enterprise?host=example.com", out _, out _));
     }
 
     [Fact]
@@ -65,7 +63,6 @@ public sealed class ForwardProfileTests
         Assert.Equal("example.com:47811", server.Endpoint);
         Assert.Equal("", server.AccountServer);
         Assert.Equal("remoteflash://forward?host=example.com&port=47811", RelayLinkFormat.Format(server));
-        Assert.False(RelayLinkFormat.TryParse("remoteflash://enterprise?host=example.com&key=invalid", out _, out _));
     }
 
     [Fact]
@@ -83,13 +80,19 @@ public sealed class ForwardProfileTests
                         enterprise.PasswordScope("123456789", "deployment-b"));
     }
 
+    [Fact]
+    public void OnlyAnEnterpriseDeploymentHasAnAccountServer()
+    {
+        Assert.Equal("", new ServerProfile(ServerMode.Forward, "example.com:47811").AccountServer);
+        Assert.Equal("", new ServerProfile(ServerMode.DirectIp, "example.com").AccountServer);
+    }
+
     [Theory]
     [InlineData(ServerMode.Enterprise, "relay.example:47810", "org-a", "relay.example:47810", "org-b", false)]
     [InlineData(ServerMode.Enterprise, "relay.example:47810", "org-a", "other.example:47810", "org-a", true)]
     [InlineData(ServerMode.Enterprise, "relay.example:47810", "", "relay.example:47810", "", false)]
     [InlineData(ServerMode.Forward, "EXAMPLE.com.:47811", "", "example.com:47811", "", true)]
     [InlineData(ServerMode.Forward, "example.com:47811", "", "example.com:47812", "", false)]
-    [InlineData(ServerMode.Legacy, "example.com:47810", "", "example.net:47810", "", false)]
     public void SameDeviceIdOnlyMatchesInsideTheSameDeployment(ServerMode mode, string address, string deployment,
         string nextAddress, string nextDeployment, bool matches)
     {
@@ -99,17 +102,8 @@ public sealed class ForwardProfileTests
         Assert.Equal(matches, DevicesViewModel.MatchesScopedDevice(id, DevicesViewModel.DeviceScope(profile), id, currentScope));
     }
 
-    [Fact]
-    public void OnlyLegacyProfilesAdoptUnscopedSavedRecords()
-    {
-        Assert.Equal("legacy:example.com:47810", DevicesViewModel.LegacyDeviceScope(new(ServerMode.Legacy, "example.com")));
-        Assert.Empty(DevicesViewModel.LegacyDeviceScope(new(ServerMode.Forward, "example.com")));
-        Assert.Empty(DevicesViewModel.LegacyDeviceScope(new(ServerMode.Enterprise, "example.com")));
-    }
-
     [Theory]
     [InlineData("forward", "example.com:49000", ServerMode.Forward)]
-    [InlineData("legacy", "example.com:47811", ServerMode.Legacy)]
     [InlineData("enterprise", "example.com:47810", ServerMode.Enterprise)]
     public void NewShareLinksCarryTheModeEvenOnAnUnexpectedPort(string mode, string relay, ServerMode expected)
     {
@@ -121,32 +115,52 @@ public sealed class ForwardProfileTests
         var current = expected == ServerMode.Enterprise
             ? new ServerProfile(ServerMode.Enterprise, relay)
             : new ServerProfile(ServerMode.DirectIp, "");
-        Assert.Equal(share, ShareLink.Parse(encoded, current, _ => false));
+        Assert.Equal(share, ShareLink.Parse(encoded, current));
     }
 
     [Theory]
-    [InlineData("relay.example:47811", false, ServerMode.Forward)]
-    [InlineData("relay.example:47810", false, ServerMode.Legacy)]
-    [InlineData("relay.example:49000", true, ServerMode.Forward)]
-    public void UntypedRelayShareLinksAreNotImportedAsDirectIp(string relay, bool knownForward, ServerMode expected)
+    [InlineData("relay.example:47811")]
+    [InlineData("relay.example:47810")]
+    [InlineData("relay.example:49000")]
+    public void UntypedRelayShareLinksAreNotImportedAsDirectIp(string relay)
     {
         var share = ShareLink.Parse("remoteflash://connect?device_id=123456789&relay=" + relay,
-            new(ServerMode.DirectIp, ""), scope => knownForward && scope == "forward:" + relay);
+            new(ServerMode.DirectIp, ""));
         Assert.NotNull(share);
-        Assert.Equal(expected, share.Mode);
+        Assert.Equal(ServerMode.Forward, share.Mode);
         Assert.Equal("123456789", share.DeviceId);
+    }
+
+    [Fact]
+    public void ALegacyShareLinkBecomesADirectConnection()
+    {
+        // The deployment a legacy link names is gone. A link that carries an
+        // address still connects directly to it.
+        var share = ShareLink.Parse("remoteflash://connect?mode=legacy&host=192.0.2.5&port=47900",
+            new(ServerMode.DirectIp, ""));
+        Assert.NotNull(share);
+        Assert.Equal(ServerMode.DirectIp, share.Mode);
+        Assert.Equal("192.0.2.5", share.Host);
+        Assert.Equal(47900, share.Port);
+    }
+
+    [Fact]
+    public void ALegacyShareLinkThatOnlyNamesARelayIsRejected()
+    {
+        Assert.Null(ShareLink.Parse("remoteflash://connect?mode=legacy&relay=relay.example:47810&device_id=123456789",
+            new(ServerMode.DirectIp, "")));
     }
 
     [Theory]
     [InlineData("mode=forward&relay=relay.example:47810&device_id=123456789")]
-    [InlineData("mode=legacy&relay=relay.example:47810&device_id=123456789")]
+    [InlineData("mode=direct-ip&relay=relay.example:47810&device_id=123456789")]
     [InlineData("relay=other.example:47810&device_id=123456789")]
     public void ShareLinksCannotDowngradeOrSilentlyReplaceAnEnterpriseProfile(string query)
     {
         var profile = new ServerProfile(ServerMode.Enterprise, "relay.example");
-        Assert.Null(ShareLink.Parse("remoteflash://connect?" + query, profile, _ => false));
+        Assert.Null(ShareLink.Parse("remoteflash://connect?" + query, profile));
         var own = ShareLink.Parse("remoteflash://connect?relay=relay.example:47810&device_id=123456789",
-            profile, _ => false);
+            profile);
         Assert.Equal(ServerMode.Enterprise, own!.Mode);
     }
 
@@ -155,11 +169,10 @@ public sealed class ForwardProfileTests
     [InlineData(ServerMode.Forward, "mode=direct-ip&")]
     [InlineData(ServerMode.Enterprise, "")]
     [InlineData(ServerMode.Enterprise, "mode=direct-ip&")]
-    [InlineData(ServerMode.Legacy, "")]
     public void DirectShareLinksPrefillTheirAddressWithOrWithoutAServer(ServerMode mode, string query)
     {
         var profile = new ServerProfile(mode, "relay.example");
-        var share = ShareLink.Parse("remoteflash://connect?" + query + "host=192.0.2.5&port=47900", profile, _ => false);
+        var share = ShareLink.Parse("remoteflash://connect?" + query + "host=192.0.2.5&port=47900", profile);
         Assert.Equal(new ShareLink(ServerMode.DirectIp, "192.0.2.5", 47900, "", ""), share);
     }
 
@@ -171,7 +184,7 @@ public sealed class ForwardProfileTests
         var encoded = share.Format();
         Assert.Contains("account_origin=https%3A%2F%2Faccounts.example%3A8443", encoded);
         var parsed = ShareLink.Parse(encoded,
-            new(ServerMode.Enterprise, "relay.example:47810", "https://accounts.example:8443"), _ => false);
+            new(ServerMode.Enterprise, "relay.example:47810", "https://accounts.example:8443"));
         Assert.Equal(share, parsed);
         Assert.Equal(share.AccountOrigin, new ServerProfile(parsed!.Mode, parsed.Relay, parsed.AccountOrigin).AccountServer);
     }
@@ -180,10 +193,10 @@ public sealed class ForwardProfileTests
     public void EnterpriseShareLinksCannotMoveAComputerOntoAServerItHasNotJoined()
     {
         const string link = "remoteflash://connect?mode=enterprise&relay=relay.example&device_id=123456789";
-        Assert.Null(ShareLink.Parse(link, new(ServerMode.DirectIp, ""), _ => false));
+        Assert.Null(ShareLink.Parse(link, new(ServerMode.DirectIp, "")));
         Assert.Null(ShareLink.Parse(link + "&account_origin=" + Uri.EscapeDataString("https://accounts.example:8443"),
-            new(ServerMode.Legacy, "relay.example"), _ => false));
-        Assert.NotNull(ShareLink.Parse(link, new(ServerMode.Enterprise, "relay.example"), _ => false));
+            new(ServerMode.Forward, "relay.example")));
+        Assert.NotNull(ShareLink.Parse(link, new(ServerMode.Enterprise, "relay.example")));
     }
 
     [Theory]
@@ -192,11 +205,10 @@ public sealed class ForwardProfileTests
     [InlineData("enterprise", "https://accounts.example/login")]
     [InlineData("enterprise", "https://accounts.example/?next=login")]
     [InlineData("forward", "https://accounts.example")]
-    [InlineData("legacy", "https://accounts.example")]
     public void ShareLinkAcceptsOnlyAnHttpsOriginForEnterprise(string mode, string origin)
     {
         var link = $"remoteflash://connect?mode={mode}&relay=relay.example&account_origin={Uri.EscapeDataString(origin)}";
-        Assert.Null(ShareLink.Parse(link, new(ServerMode.DirectIp, ""), _ => false));
+        Assert.Null(ShareLink.Parse(link, new(ServerMode.DirectIp, "")));
     }
 
     [Fact]
@@ -204,8 +216,8 @@ public sealed class ForwardProfileTests
     {
         var current = new ServerProfile(ServerMode.Enterprise, "relay.example", "https://accounts.example");
         const string link = "remoteflash://connect?mode=enterprise&relay=relay.example";
-        Assert.NotNull(ShareLink.Parse(link, current, _ => false));
-        Assert.NotNull(ShareLink.Parse(link + "&account_origin=https%3A%2F%2Faccounts.example%2F", current, _ => false));
-        Assert.Null(ShareLink.Parse(link + "&account_origin=https%3A%2F%2Fother.example", current, _ => false));
+        Assert.NotNull(ShareLink.Parse(link, current));
+        Assert.NotNull(ShareLink.Parse(link + "&account_origin=https%3A%2F%2Faccounts.example%2F", current));
+        Assert.Null(ShareLink.Parse(link + "&account_origin=https%3A%2F%2Fother.example", current));
     }
 }

@@ -129,10 +129,10 @@ public sealed class ProxySettingsTests
         while (await reader.ReadLineAsync(timeout.Token) is { Length: > 0 })
         {
         }
-        const string json = "{\"account\":true}";
+        const string json = "{\"account_required\":true}";
         var response = Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Length: {json.Length}\r\n\r\n{json}");
         await stream.WriteAsync(response, timeout.Token);
 
-        Assert.True((await discover).Account);
+        Assert.True((await discover).AccountRequired);
     }
 }

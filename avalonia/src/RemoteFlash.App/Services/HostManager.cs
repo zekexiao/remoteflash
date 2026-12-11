@@ -20,16 +20,17 @@ public sealed record HostConfig(
     string RelayKey,
     bool ForceRelay,
     int TempPasswordMode,
-    ServerMode ServerMode = ServerMode.Legacy,
+    ServerMode ServerMode = ServerMode.DirectIp,
     string IssuerKey = "",
     string DeploymentId = "")
 {
+    // The host knows three server modes; the legacy one is gone, so an
+    // unknown mode falls back to the default the host itself uses.
     internal string ModeArgument => ServerMode switch
     {
-        ServerMode.DirectIp => "direct-ip",
         ServerMode.Forward => "forward",
         ServerMode.Enterprise => "enterprise",
-        _ => "legacy",
+        _ => "direct-ip",
     };
 }
 
@@ -900,8 +901,7 @@ public sealed class HostManager : IDisposable
             if (_config.ForceRelay)
                 args.Add("--force-relay");
         }
-        if (_config.ServerMode != ServerMode.Legacy)
-            Add("--server-mode", _config.ModeArgument);
+        Add("--server-mode", _config.ModeArgument);
         if (_config.IssuerKey.Length > 0)
             Add("--issuer-key", _config.IssuerKey);
         if (_config.DeploymentId.Length > 0)

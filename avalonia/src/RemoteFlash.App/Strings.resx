@@ -18,14 +18,8 @@
   <data name="Account" xml:space="preserve">
     <value>Account</value>
   </data>
-  <data name="AccountCreated" xml:space="preserve">
-    <value>Account created and signed in as {0} · {1}</value>
-  </data>
   <data name="AccountDevice" xml:space="preserve">
     <value>Account device</value>
-  </data>
-  <data name="AccountDeviceSyncHelp" xml:space="preserve">
-    <value>Sign in to see your account's devices on the Devices page. The same list is available on any phone or computer where you sign in.</value>
   </data>
   <data name="AccountDevicesRefreshed" xml:space="preserve">
     <value>Account devices refreshed ({0})</value>
@@ -47,9 +41,6 @@
   </data>
   <data name="AccountServerTimedOut" xml:space="preserve">
     <value>Account server timed out</value>
-  </data>
-  <data name="AccountShareHelp" xml:space="preserve">
-    <value>The recipient will see this computer in their device list after they sign in to their account.</value>
   </data>
   <data name="AccountUnlinkedPending" xml:space="preserve">
     <value>Account unlinked. The change takes effect the next time you start sharing.</value>
@@ -110,9 +101,6 @@
   </data>
   <data name="ApplyPermanentPassword" xml:space="preserve">
     <value>Apply permanent password</value>
-  </data>
-  <data name="AtLeastCharacters" xml:space="preserve">
-    <value>At least 8 characters</value>
   </data>
   <data name="AuthenticatingHandshake" xml:space="preserve">
     <value>Authenticating handshake</value>
@@ -369,15 +357,6 @@
   <data name="CouldNotWriteTheDeviceCertificate" xml:space="preserve">
     <value>Could not write the device certificate</value>
   </data>
-  <data name="CreateAccount" xml:space="preserve">
-    <value>Create account</value>
-  </data>
-  <data name="CreatingAccount" xml:space="preserve">
-    <value>Creating account…</value>
-  </data>
-  <data name="CreatingDeviceEnrollmentCode" xml:space="preserve">
-    <value>Creating device enrollment code…</value>
-  </data>
   <data name="CrossNetworkDeviceId" xml:space="preserve">
     <value>Device ID (across networks)</value>
   </data>
@@ -435,9 +414,6 @@
   <data name="DeviceNameLength" xml:space="preserve">
     <value>The device name must be 1–64 characters</value>
   </data>
-  <data name="DeviceSharedWith" xml:space="preserve">
-    <value>Shared device {0} with {1}</value>
-  </data>
   <data name="Devices" xml:space="preserve">
     <value>Devices</value>
   </data>
@@ -486,14 +462,8 @@
   <data name="ElevationHelperExitCode" xml:space="preserve">
     <value>Administrator helper exit code: {0}</value>
   </data>
-  <data name="Email" xml:space="preserve">
-    <value>Email</value>
-  </data>
   <data name="EncryptionHelp" xml:space="preserve">
     <value>Sessions are end-to-end encrypted. The relay only forwards traffic.</value>
-  </data>
-  <data name="Enroll" xml:space="preserve">
-    <value>Enroll</value>
   </data>
   <data name="EnrollThisComputer" xml:space="preserve">
     <value>Enroll this computer</value>
@@ -512,9 +482,6 @@
   </data>
   <data name="EnterTheMasterServerAddressFirst" xml:space="preserve">
     <value>Enter the master server address first</value>
-  </data>
-  <data name="EnterTheRecipientSAccountEmail" xml:space="preserve">
-    <value>Enter the recipient's account email</value>
   </data>
   <data name="ExampleComputer" xml:space="preserve">
     <value>e.g. Office PC</value>
@@ -726,9 +693,6 @@
   <data name="MissingDeviceCertificate" xml:space="preserve">
     <value>The account server did not return a device certificate</value>
   </data>
-  <data name="MissingEnrollmentCode" xml:space="preserve">
-    <value>The account server did not return a device enrollment code</value>
-  </data>
   <data name="MissingEnrollmentOrRefreshCredential" xml:space="preserve">
     <value>This computer is not enrolled or is missing its refresh credential</value>
   </data>
@@ -897,9 +861,6 @@
   <data name="RecentConnections" xml:space="preserve">
     <value>Recent connections</value>
   </data>
-  <data name="RecipientSAccountEmail" xml:space="preserve">
-    <value>Recipient's account email</value>
-  </data>
   <data name="Reconnecting" xml:space="preserve">
     <value>Reconnecting</value>
   </data>
@@ -1062,12 +1023,6 @@
   <data name="SessionSocketRetry" xml:space="preserve">
     <value>Could not start the session (network socket creation failed). Try again in a moment.</value>
   </data>
-  <data name="SessionTicketRefreshFailed" xml:space="preserve">
-    <value>Could not refresh the session ticket. Try again later.</value>
-  </data>
-  <data name="SessionTicketRefreshed" xml:space="preserve">
-    <value>Session ticket refreshed</value>
-  </data>
   <data name="Settings" xml:space="preserve">
     <value>Settings</value>
   </data>
@@ -1079,12 +1034,6 @@
   </data>
   <data name="SettingsWithoutRelay" xml:space="preserve">
     <value>Connection and sharing settings for this computer.</value>
-  </data>
-  <data name="Share" xml:space="preserve">
-    <value>Share</value>
-  </data>
-  <data name="ShareDevice" xml:space="preserve">
-    <value>Share {0}</value>
   </data>
   <data name="ShareLink" xml:space="preserve">
     <value>Share link</value>
@@ -1107,9 +1056,6 @@
   <data name="ShareThisComputer" xml:space="preserve">
     <value>Share this computer</value>
   </data>
-  <data name="ShareWithAnAccount" xml:space="preserve">
-    <value>Share with an account</value>
-  </data>
   <data name="SharedWithYou" xml:space="preserve">
     <value>Shared with you</value>
   </data>
@@ -1130,9 +1076,6 @@
   </data>
   <data name="ShowStatistics" xml:space="preserve">
     <value>Show statistics</value>
-  </data>
-  <data name="SignIn" xml:space="preserve">
-    <value>Sign in</value>
   </data>
   <data name="SignInBeforeUnlinking" xml:space="preserve">
     <value>Sign in before unlinking this computer. Your account must authorize removing the device from the server.</value>
@@ -1229,15 +1172,6 @@
   </data>
   <data name="TheServerChangedSignInAgain" xml:space="preserve">
     <value>The server changed. Sign in again.</value>
-  </data>
-  <data name="TheServerDoesNotRestrictAccess" xml:space="preserve">
-    <value>The server does not restrict access</value>
-  </data>
-  <data name="TheServerSupportsAccounts" xml:space="preserve">
-    <value>The server supports accounts</value>
-  </data>
-  <data name="TheServerUsesAnAccessKey" xml:space="preserve">
-    <value>The server uses an access key</value>
   </data>
   <data name="ThisComputerHasBeenUnlinked" xml:space="preserve">
     <value>This computer has been unlinked</value>
@@ -1343,9 +1277,6 @@ RTT {3} ms · {4} · quality {5}/1000 · loss {6:F1}%
   <data name="HostBitrateAdaptive" xml:space="preserve">
     <value> · adaptive</value>
   </data>
-  <data name="AccountBadCode" xml:space="preserve">
-    <value>The enrollment code is invalid or expired</value>
-  </data>
   <data name="AccountBadCredentials" xml:space="preserve">
     <value>Incorrect email or password</value>
   </data>
@@ -1370,9 +1301,6 @@ RTT {3} ms · {4} · quality {5}/1000 · loss {6:F1}%
   <data name="AccountDisabled" xml:space="preserve">
     <value>The account has been disabled</value>
   </data>
-  <data name="AccountEmailTaken" xml:space="preserve">
-    <value>This email address is already registered</value>
-  </data>
   <data name="AccountForbidden" xml:space="preserve">
     <value>You do not have access to this device</value>
   </data>
@@ -1381,9 +1309,6 @@ RTT {3} ms · {4} · quality {5}/1000 · loss {6:F1}%
   </data>
   <data name="AccountInternalError" xml:space="preserve">
     <value>Internal account server error</value>
-  </data>
-  <data name="AccountInvalidEmail" xml:space="preserve">
-    <value>Invalid email address</value>
   </data>
   <data name="AccountMethodNotAllowed" xml:space="preserve">
     <value>The account server does not support this request method</value>
@@ -1397,14 +1322,8 @@ RTT {3} ms · {4} · quality {5}/1000 · loss {6:F1}%
   <data name="AccountRateLimited" xml:space="preserve">
     <value>Too many attempts. Try again later.</value>
   </data>
-  <data name="AccountSelfShare" xml:space="preserve">
-    <value>You cannot share a device with yourself</value>
-  </data>
   <data name="AccountUnauthorized" xml:space="preserve">
     <value>Sign in first</value>
-  </data>
-  <data name="AccountWeakPassword" xml:space="preserve">
-    <value>Password must be at least 8 characters</value>
   </data>
   <data name="FreePlan" xml:space="preserve">
     <value>Free</value>
@@ -1520,7 +1439,6 @@ RTT {3} ms · {4} · quality {5}/1000 · loss {6:F1}%
   <data name="ConnectViaEnterpriseService" xml:space="preserve"><value>Connect via enterprise service</value></data>
   <data name="UseServerForDeviceId" xml:space="preserve"><value>Enable server</value></data>
   <data name="ServerType" xml:space="preserve"><value>Server type</value></data>
-  <data name="LegacyServerProfileHelp" xml:space="preserve"><value>Your existing legacy server is still in use. Choose Relay service or Enterprise service to switch.</value></data>
   <data name="ConnectionModeForward" xml:space="preserve"><value>Relay service</value></data>
   <data name="ConnectionModeEnterprise" xml:space="preserve"><value>Enterprise service</value></data>
   <data name="ForwardAccessKeyRequired" xml:space="preserve"><value>The relay service requires a server access key.</value></data>

@@ -10,31 +10,48 @@ namespace RemoteFlash.App.Tests;
 
 public sealed class AccountClientTests
 {
-    [Theory]
-    [InlineData(false, "[]", "user@example.test", "free")]
-    [InlineData(true, """{"email":42,"plan":"pro"}""", "", "pro")]
-    public async Task AuthenticationWritesCredentialsAndUsesLegacyResponseDefaults(
-        bool signup, string user, string expectedEmail, string expectedPlan)
-    {
-        var (login, body) = await ExchangeAsync(
-            (api, url, ct) => signup
-                ? api.SignupAsync(url, " user@example.test ", "test password", ct)
-                : api.LoginAsync(url, " user@example.test ", "test password", ct),
-            signup ? "/v1/signup" : "/v1/login",
-            $$"""{"token":"test token","user":{{user}}}""");
+    private const string IssuerKey =
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-        using var request = JsonDocument.Parse(body);
-        Assert.Equal("user@example.test", request.RootElement.GetProperty("email").GetString());
-        Assert.Equal("test password", request.RootElement.GetProperty("password").GetString());
-        Assert.Equal(new AccountLogin("test token", expectedEmail, expectedPlan), login);
+    [Fact]
+    public async Task CapabilitiesCarryTheEnterpriseDeploymentIdentity()
+    {
+        var (capabilities, _) = await ExchangeAsync((api, url, ct) => api.MetaAsync(url, ct), "/v1/meta",
+            $$"""{"mode":"enterprise","deployment_id":"deployment","account_required":true,"issuer_key":"{{IssuerKey}}","oidc":true,"relay":"relay.example:47810","account_origin":"https://accounts.example"}""");
+        Assert.Equal(new MasterCapabilities("enterprise", "deployment", true, IssuerKey, true, "relay.example:47810",
+            "https://accounts.example"), capabilities);
     }
 
     [Fact]
-    public async Task CapabilitiesKeepExactKeysAndTolerantTypes()
+    public async Task TheRegistrationLinkCarriesNoPolicyOfItsOwn()
     {
-        var (capabilities, _) = await ExchangeAsync((api, url, ct) => api.MetaAsync(url, ct), "/v1/meta",
-            """{"account":true,"access_key":"true","ticket_ttl":" +42 ","enrollment_ttl":{},"Account":false}""");
-        Assert.Equal(new MasterCapabilities(true, false, 42, 0), capabilities);
+        // A link that names a control policy anyway is ignored: the policy is
+        // this computer's own setting, not the link's.
+        var (info, _) = await ExchangeAsync((api, url, ct) => api.JoinInfoAsync(url, "token", ct), "/v1/join",
+            $$"""{"mode":"enterprise","deployment_id":"deployment","issuer_key":"{{IssuerKey}}","relay":"relay.example:47810","account_origin":"https://accounts.example","organization":"Org","name":"Office PC","expires_in":600,"allow_control":true}""");
+
+        Assert.Equal(new JoinInfo("enterprise", "deployment", IssuerKey, "relay.example:47810",
+            "https://accounts.example", "Org", "Office PC", 600), info);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheJoinClaimCarriesThisComputersOwnControlPolicy(bool allowControl)
+    {
+        var (claim, body) = await ExchangeAsync(
+            (api, url, ct) => api.JoinClaimAsync(url, "token", new byte[32], " Office PC ", allowControl, ct),
+            "/v1/join/claim",
+            $$"""{"device_id":"123456789","cert":"{{Convert.ToBase64String(new byte[140])}}","refresh_token":"refresh token","plan":"pro","allow_control":{{(allowControl ? "true" : "false")}},"organization":"Org"}""");
+
+        using var request = JsonDocument.Parse(body);
+        Assert.Equal("token", request.RootElement.GetProperty("token").GetString());
+        Assert.Equal("Office PC", request.RootElement.GetProperty("name").GetString());
+        Assert.Equal(allowControl, request.RootElement.GetProperty("allow_control").GetBoolean());
+        Assert.Equal("123456789", claim.DeviceId);
+        Assert.Equal("refresh token", claim.RefreshToken);
+        Assert.Equal(allowControl, claim.AllowControl);
+        Assert.Equal("Org", claim.Organization);
     }
 
     [Fact]

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using RemoteFlash.App.Services;
+using RemoteFlash.Native;
 using Xunit;
 
 namespace RemoteFlash.App.Tests;
@@ -41,7 +42,7 @@ public sealed class ControlSettingsTests
     }
 
     [Fact]
-    public void LegacyFileLoadsAndSavesInTheSameFormat()
+    public void AnOlderFileLoadsAndSavesInTheSameFormat()
     {
         var directory = Directory.CreateTempSubdirectory();
         try
@@ -164,6 +165,27 @@ public sealed class ControlSettingsTests
             settings.ShowRemoteCursor = false;
             settings.Save(path);
             Assert.False(ControlSettings.Load(path).ShowRemoteCursor);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void AProfileSavedWithTheRemovedLegacyModeBecomesADirectConnection()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(directory.FullName, "control.json");
+            // Mode 0 named the deployment that was removed; the native layer
+            // rejects it, so it must not survive a reload.
+            File.WriteAllText(path, """{"ServerProfile":{"Mode":0,"Address":"relay.example:47810","AccountOrigin":""}}""");
+
+            var settings = ControlSettings.Load(path);
+            Assert.Equal(ServerMode.DirectIp, settings.EffectiveServer.Mode);
+            Assert.Equal("relay.example:47810", settings.EffectiveServer.Address);
         }
         finally
         {

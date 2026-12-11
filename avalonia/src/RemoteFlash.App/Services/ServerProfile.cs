@@ -2,6 +2,18 @@ using RemoteFlash.Native;
 
 namespace RemoteFlash.App.Services;
 
+public static class ServerModes
+{
+    // The legacy deployment is gone. A mode that names it (or any other
+    // unknown value) becomes a direct connection: the only mode that never
+    // talks to a server and therefore always starts.
+    public static ServerMode Normalize(this ServerMode mode) => mode switch
+    {
+        ServerMode.DirectIp or ServerMode.Forward or ServerMode.Enterprise => mode,
+        _ => ServerMode.DirectIp,
+    };
+}
+
 public sealed record ServerProfile(ServerMode Mode, string Address, string AccountOrigin = "")
 {
     public string Endpoint => Mode == ServerMode.DirectIp ? "" : RelayLinkFormat.NormalizeEndpoint(Address, Mode);
@@ -16,7 +28,6 @@ public sealed record ServerProfile(ServerMode Mode, string Address, string Accou
     {
         ServerMode.Forward => $"forward:{Endpoint}#{deviceId}",
         ServerMode.Enterprise when deploymentId.Length > 0 => $"enterprise:{deploymentId}#{deviceId}",
-        ServerMode.Legacy => $"legacy:{Endpoint}#{deviceId}",
         _ => "",
     };
 
@@ -24,11 +35,11 @@ public sealed record ServerProfile(ServerMode Mode, string Address, string Accou
     {
         get
         {
-            if (Mode is not (ServerMode.Enterprise or ServerMode.Legacy) ||
+            // Only an enterprise deployment has an account plane; the relay
+            // service carries no accounts.
+            if (Mode != ServerMode.Enterprise ||
                 !Uri.TryCreate($"https://{Endpoint}", UriKind.Absolute, out var endpoint) || Endpoint.Length == 0)
                 return "";
-            if (Mode == ServerMode.Legacy)
-                return endpoint.IsLoopback ? $"http://{endpoint.Host}:8081" : $"https://{endpoint.Host}";
             if (string.IsNullOrWhiteSpace(AccountOrigin))
                 return $"https://{endpoint.Host}";
             return NormalizeEnterpriseAccountOrigin(AccountOrigin);

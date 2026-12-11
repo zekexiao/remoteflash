@@ -50,13 +50,13 @@ public sealed partial class SessionViewModel : ObservableObject
     private bool _inputSelfTestStarted;
     private ConnectionProfile? _activeProfile;
     private ConnectionTarget? _activeSessionTarget;
-    private bool _accountTicketInUse;
+    private bool _serverTicketInUse;
     private DeviceConnectMode _pendingConnectMode = DeviceConnectMode.Control;
     private bool _pendingFileTransfer;
     private bool _appBackground;
     private bool _cancelPending;
 
-    internal bool UsesAccountTicket => InSession && _accountTicketInUse;
+    internal bool UsesServerTicket => InSession && _serverTicketInUse;
     internal (DeviceEntry Entry, DeviceConnectMode Mode)? RememberedDevice { get; init; }
     internal sealed record EnterpriseAttempt(ServerProfile Server, string Deployment, string DeviceId,
         string DisplayName, DeviceConnectMode Mode, bool ForceRelay);
@@ -614,21 +614,13 @@ public sealed partial class SessionViewModel : ObservableObject
         byte[]? managedController = null;
         ManagedSessionGrant? managedGrant = null;
         var grantFailure = EnterpriseFailure.RequestFailed;
-        if (serverMode == ServerMode.Enterprise ||
-            serverMode == ServerMode.Legacy && Main.Preferences.AccountSignedIn && target.IsDeviceId)
+        if (serverMode == ServerMode.Enterprise)
         {
             Status = Strings.RequestingASessionTicket;
-            if (serverMode == ServerMode.Enterprise)
-            {
-                managedController = await Session.PrepareManagedControllerAsync();
-                if (managedController is not null)
-                    (managedGrant, grantFailure) = await Main.Preferences.GetManagedGrantAsync(target.DeviceId, managedController, "");
-                accountTicket = managedGrant?.Bytes;
-            }
-            else
-            {
-                accountTicket = await Main.Preferences.GetAccountTicketAsync(target.DeviceId, false);
-            }
+            managedController = await Session.PrepareManagedControllerAsync();
+            if (managedController is not null)
+                (managedGrant, grantFailure) = await Main.Preferences.GetManagedGrantAsync(target.DeviceId, managedController, "");
+            accountTicket = managedGrant?.Bytes;
             if (_cancelPending)
             {
                 IsBusy = false;
@@ -647,10 +639,7 @@ public sealed partial class SessionViewModel : ObservableObject
             {
                 IsBusy = false;
                 Status = Strings.NotConnected;
-                if (serverMode == ServerMode.Enterprise)
-                    ShowManagedFailure(grantFailure);
-                else
-                    Error = Strings.CannotGetSessionTicket;
+                ShowManagedFailure(grantFailure);
                 return;
             }
         }
@@ -680,7 +669,7 @@ public sealed partial class SessionViewModel : ObservableObject
             Port = target.Port,
             Password = serverMode == ServerMode.Enterprise ? "" : Password,
             Relay = target.IsDeviceId ? server.Endpoint : "",
-            RelayKey = serverMode is ServerMode.Forward or ServerMode.Legacy ? Main.Preferences.RelayKey.Trim() : "",
+            RelayKey = serverMode == ServerMode.Forward ? Main.Preferences.RelayKey.Trim() : "",
             ServerMode = serverMode,
             DeploymentId = deploymentId,
             DeviceId = target.DeviceId,
@@ -723,7 +712,7 @@ public sealed partial class SessionViewModel : ObservableObject
         SessionConnected = false;
         _closing = false;
         _autoAcceptedFingerprint = null;
-        _accountTicketInUse = accountTicket is not null;
+        _serverTicketInUse = accountTicket is not null;
         _managedController = managedController;
         _managedGrant = managedGrant;
         Status = Strings.Connecting;
@@ -733,7 +722,7 @@ public sealed partial class SessionViewModel : ObservableObject
         _stateTimer.Start();
         _statsTimer.Start();
         _cursorTimer.Start();
-        if (_accountTicketInUse)
+        if (_serverTicketInUse)
             Main.Preferences.StartAccountRefresh();
         // While this computer controls others, keep the server's control
         // policy current so a revocation ends the session.
@@ -959,54 +948,9 @@ public sealed partial class SessionViewModel : ObservableObject
         _restartInFlight = true;
         try
         {
-            if (_accountTicketInUse && profile.DeviceId.Length > 0)
-            {
-                if (profile.ServerMode != Main.Preferences.ConnectionMode || profile.Relay != Main.Preferences.Relay ||
-                    (profile.ServerMode == ServerMode.Enterprise && profile.DeploymentId != Main.Preferences.DeploymentId))
-                {
-                    Error = Strings.ServerProfileMismatch;
-                    await CloseSessionAsync(true);
-                    return;
-                }
-                var ticket = await Main.Preferences.GetAccountTicketAsync(profile.DeviceId, false);
-                if (!InSession || _closing)
-                    return;
-                if (profile.ServerMode != Main.Preferences.ConnectionMode || profile.Relay != Main.Preferences.Relay ||
-                    (profile.ServerMode == ServerMode.Enterprise && profile.DeploymentId != Main.Preferences.DeploymentId))
-                {
-                    Error = Strings.ServerProfileMismatch;
-                    await CloseSessionAsync(true);
-                    return;
-                }
-                if (ticket is null)
-                {
-                    // Keep the native session's last ticket; the account timer
-                    // refreshes it. Try again later instead of spinning.
-                    _deadline = DateTime.UtcNow;
-                    _nextRestartUtc = DateTime.UtcNow.AddSeconds(15);
-                    return;
-                }
-                profile = new ConnectionProfile
-                {
-                    Host = profile.Host,
-                    Port = profile.Port,
-                    Password = profile.Password,
-                    Relay = profile.Relay,
-                    RelayKey = profile.RelayKey,
-                    ServerMode = profile.ServerMode,
-                    DeploymentId = profile.DeploymentId,
-                    DeviceId = profile.DeviceId,
-                    ForceRelay = profile.ForceRelay,
-                    RelayTcpOnly = profile.RelayTcpOnly,
-                    RelayProxy = profile.RelayProxy,
-                    ResolveRelayProxy = profile.ResolveRelayProxy,
-                    CodecCaps = profile.CodecCaps,
-                    AccountTicket = ticket,
-                };
-                _activeProfile = profile;
-            }
-            // The user may have disconnected, or the native session may have
-            // recovered on its own, while the ticket request was in flight.
+            // A managed session runs with a server-issued grant; it is closed
+            // above instead of being restarted, so a plain session reconnects
+            // with the profile it was started with.
             if (!InSession || _closing || Session.Connected)
                 return;
             _reconnectAttempts++;
@@ -1153,7 +1097,7 @@ public sealed partial class SessionViewModel : ObservableObject
         PromptVisible = false;
         _connected = false;
         SessionConnected = false;
-        _accountTicketInUse = false;
+        _serverTicketInUse = false;
         _managedController = null;
         _managedGrant = null;
         RemotePointer = null;

@@ -60,13 +60,6 @@ public partial class DevicesView : UserControl
     private void DetailFiles_Click(object? sender, RoutedEventArgs e) =>
         Vm?.Main.StartDeviceMode(DeviceConnectMode.Files);
 
-    private void DetailShare_Click(object? sender, RoutedEventArgs e)
-    {
-        if (Vm is not { SelectedDevice: { } entry } vm)
-            return;
-        vm.Main.OpenShareSheetCommand.Execute(entry);
-    }
-
     private void DetailForgetPassword_Click(object? sender, RoutedEventArgs e)
     {
         if (Vm is { SelectedDevice: { } entry } vm)
@@ -77,12 +70,6 @@ public partial class DevicesView : UserControl
     {
         if (Vm is { SelectedDevice: { } entry } vm)
             vm.DeleteEntryCommand.Execute(entry);
-    }
-
-    private void Share_Click(object? sender, RoutedEventArgs e)
-    {
-        if (Entry(sender) is { } entry)
-            Vm?.Main.OpenShareSheetCommand.Execute(entry);
     }
 
     private void Delete_Click(object? sender, RoutedEventArgs e)

@@ -250,7 +250,7 @@ public sealed partial class SharingViewModel : ObservableObject, IDisposable
             return false;
         }
         var relay = relayEnabled ? preferences.Relay : "";
-        var relayKey = preferences.ConnectionMode is ServerMode.Legacy or ServerMode.Forward
+        var relayKey = preferences.ConnectionMode == ServerMode.Forward
             ? preferences.RelayKey.Trim() : "";
         if (preferences.ConnectionMode == ServerMode.Forward && relayKey.Length == 0)
         {

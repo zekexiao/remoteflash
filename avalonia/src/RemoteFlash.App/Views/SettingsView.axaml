@@ -160,43 +160,26 @@
 
             <Border Classes="listrow" IsVisible="{Binding !AccountSignedIn}">
               <StackPanel Spacing="12">
-                <TextBlock Text="{x:Static loc:Strings.AccountDeviceSyncHelp}"
-                           IsVisible="{Binding !IsEnterprise}" Classes="muted" TextWrapping="Wrap" />
                 <TextBlock Text="{x:Static loc:Strings.EnterpriseSignInRequired}"
                            IsVisible="{Binding IsEnterprise}" Classes="muted" TextWrapping="Wrap" />
                 <TextBlock Text="{Binding AccountServerDisplay}" Classes="muted" TextWrapping="Wrap" />
-                <Grid ColumnDefinitions="*,12,*" IsVisible="{Binding !UseBrowserSignIn}">
-                  <StackPanel Grid.Column="0" Spacing="6">
-                    <TextBlock Text="{x:Static loc:Strings.Email}" Classes="section" />
-                    <TextBox Text="{Binding AccountEmail}" PlaceholderText="you@example.com" />
-                  </StackPanel>
-                  <StackPanel Grid.Column="2" Spacing="6">
-                    <TextBlock Text="{x:Static loc:Strings.Password}" Classes="section" />
-                    <TextBox Text="{Binding AccountPassword}" PasswordChar="●" PlaceholderText="{x:Static loc:Strings.AtLeastCharacters}" />
-                  </StackPanel>
-                </Grid>
                 <StackPanel Orientation="Horizontal" Spacing="8">
-                  <Button Content="{x:Static loc:Strings.SignIn}" Classes="primary" Command="{Binding LoginAccountCommand}"
-                          IsEnabled="{Binding !AccountBusy}" IsVisible="{Binding !UseBrowserSignIn}" />
                   <Button Content="{x:Static loc:Strings.BrowserSignIn}" Classes="primary" Click="BrowserSignIn_Click"
                           IsEnabled="{Binding !AccountBusy}" IsVisible="{Binding UseBrowserSignIn}" />
-                  <Button Content="{x:Static loc:Strings.CreateAccount}" Command="{Binding SignupAccountCommand}"
-                          IsEnabled="{Binding !AccountBusy}" IsVisible="{Binding IsLegacy}" />
                 </StackPanel>
               </StackPanel>
             </Border>
 
-            <!-- Enrolling this computer is account state, not a sharing switch, so it
-                 lives with the account. Needs both a signed-in account and a host. -->
+            <!-- A computer joins a deployment with the registration link, so
+                 there is nothing to enroll by hand: the row only reports the
+                 state of a computer that already joined and offers to refresh
+                 or drop its certificate. -->
             <Border Classes="listrow" IsVisible="{Binding ShowHostRegistration}">
               <StackPanel Spacing="10">
                 <TextBlock Text="{x:Static loc:Strings.EnrollThisComputer}" Classes="subtitle" />
                 <TextBlock Text="{Binding AccountHostRegistrationText}" Classes="secondary" TextWrapping="Wrap" />
                 <StackPanel Orientation="Horizontal" Spacing="8">
-                  <TextBox Text="{Binding AccountHostName}" Width="220" PlaceholderText="{x:Static loc:Strings.ExampleComputer}" />
-                  <Button Content="{x:Static loc:Strings.Enroll}" Classes="primary sm" Command="{Binding RegisterHostCommand}"
-                          IsEnabled="{Binding !AccountHostBusy}" />
-                  <Button Content="{x:Static loc:Strings.RefreshDeviceCertificate}" Classes="sm" Command="{Binding RefreshHostCertificateCommand}"
+                  <Button Content="{x:Static loc:Strings.RefreshDeviceCertificate}" Classes="primary sm" Command="{Binding RefreshHostCertificateCommand}"
                           IsEnabled="{Binding !AccountHostBusy}" />
                   <Button Content="{x:Static loc:Strings.Unlink}" Classes="danger sm" Command="{Binding ClearHostRegistrationCommand}"
                           IsEnabled="{Binding !AccountHostBusy}" />
@@ -222,8 +205,6 @@
                             Margin="0,0,-12,0" IsChecked="{Binding UseServer}"
                             AutomationProperties.Name="{x:Static loc:Strings.UseServerForDeviceId}" />
             </Grid>
-            <TextBlock IsVisible="{Binding IsLegacy}" Text="{x:Static loc:Strings.LegacyServerProfileHelp}"
-                       Classes="secondary" TextWrapping="Wrap" />
             <ComboBox IsVisible="{Binding UseServer}" SelectedIndex="{Binding ServerTypeSelection}"
                       PlaceholderText="{x:Static loc:Strings.ServerType}">
               <ComboBoxItem Content="{x:Static loc:Strings.ConnectionModeForward}" />
@@ -255,6 +236,10 @@
                         Command="{Binding JoinServerCommand}" IsEnabled="{Binding !JoinBusy}" />
               </Grid>
               <TextBlock Text="{Binding JoinStatus}" Classes="muted" TextWrapping="Wrap" />
+              <StackPanel Spacing="6">
+                <TextBlock Text="{x:Static loc:Strings.Name}" Classes="section" />
+                <TextBox Text="{Binding AccountHostName}" PlaceholderText="{x:Static loc:Strings.ExampleComputer}" />
+              </StackPanel>
               <TextBlock Text="{Binding ControlPolicyText}" Classes="muted" TextWrapping="Wrap" />
             </StackPanel>
 
