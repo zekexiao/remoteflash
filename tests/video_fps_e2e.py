@@ -69,15 +69,19 @@ def main(argv: list[str] | None = None) -> int:
     if not steady:
         print("no steady-state line from the probe", file=sys.stderr)
         return 1
-    frames = int(steady.group("frames"))
-    probe_fps = frames / (args.watch_ms / 1000.0)
+    # Exclude pre-window frames and account for overshoot of the probe's
+    # 100 ms polling sleep. Older probes only report the cumulative count.
+    watch = re.search(r"watchFrames=(\d+) watchElapsedMs=([\d.]+)", probe_out)
+    frames = int(watch.group(1) if watch else steady.group("frames"))
+    seconds = (float(watch.group(2)) if watch else args.watch_ms) / 1000.0
+    probe_fps = frames / seconds
 
     host_fps = [float(m.group("fps")) for m in
                 (HOST_FPS_RE.match(line) for line in read_lines(host_log)) if m]
     host_fps = host_fps[1:] or host_fps  # drop the ramp-up second
     sim_line = next((SIM_RE.match(line) for line in reversed(read_lines(sim_log)) if SIM_RE.match(line)), None)
 
-    print(f"\nprobe: {frames} frames in {args.watch_ms / 1000.0:g}s -> {probe_fps:.1f} fps "
+    print(f"\nprobe: {frames} frames in {seconds:.3f}s -> {probe_fps:.1f} fps "
           f"({steady.group('path')}, quality {steady.group('quality')}, nacks {steady.group('nacks')}, "
           f"lost {steady.group('lost_packets')})")
     if host_fps:

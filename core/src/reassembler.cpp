@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cstring>
 
+#include "video_fec.h"
+
 namespace remoteflash {
 
 void Reassembler::reset() {
@@ -26,55 +28,19 @@ void Reassembler::push(const VideoHeader& h, std::span<const uint8_t> payload, u
         return;
     const size_t dataFrags = (static_cast<size_t>(h.frameSize) + kMaxVideoPayload - 1) / kMaxVideoPayload;
 
-    if (isFecParity(h)) {
-        const uint16_t groupSize = fecGroupSize(h);
-        if (groupSize < kFecGroupMin || groupSize > kFecGroupMax || h.fragCount == 0 || h.fragIndex >= h.fragCount)
-            return;
-        const size_t start = static_cast<size_t>(h.fragIndex) * groupSize;
-        if (start >= dataFrags || dataFrags - start < 2)
-            return;
-        const size_t covered = std::min<size_t>(groupSize, dataFrags - start);
-        if (covered < 2)
-            return;
-        const size_t parityLen =
-            std::min(kMaxVideoPayload, static_cast<size_t>(h.frameSize) - start * kMaxVideoPayload);
-        if (payload.size() != parityLen)
-            return;
-        if (lastDelivered_ && h.frameId <= *lastDelivered_)
-            return;
-        if (needKey_ && h.type != FrameType::Key)
-            return;
-
-        auto [it, inserted] = slots_.try_emplace(h.frameId);
-        Slot& s = it->second;
-        if (inserted) {
-            s.meta = h;
-            s.meta.fragCount = static_cast<uint16_t>(dataFrags);
-            s.meta.reserved = 0;
-            s.data.resize(h.frameSize);
-            s.have.assign(dataFrags, false);
-            s.firstSeenUs = nowUs;
-        } else if (s.meta.frameSize != h.frameSize || s.meta.fragCount != dataFrags || s.meta.type != h.type) {
-            return;
-        }
-        if (s.parity.count(h.fragIndex))
-            return;
-        s.parity[h.fragIndex] = Parity{groupSize, std::vector<uint8_t>(payload.begin(), payload.end())};
-        tryRecover(s);
-        if (s.complete())
-            drain(out);
-        else if (slots_.size() > kMaxSlots)
-            declareLoss();
+    const bool parity = isFecParity(h);
+    const uint16_t groupSize = fecGroupSize(h);
+    if (h.fragIndex >= h.fragCount)
         return;
+    if (parity) {
+        if (groupSize < kFecGroupMin || groupSize > kFecGroupMax ||
+            h.fragCount != fecParityCount(dataFrags, groupSize) || payload.size() != kMaxVideoPayload)
+            return;
+    } else {
+        const size_t off = static_cast<size_t>(h.fragIndex) * kMaxVideoPayload;
+        if (h.fragCount != dataFrags || payload.size() != std::min(kMaxVideoPayload, h.frameSize - off))
+            return;
     }
-
-    if (h.fragCount == 0 || h.fragIndex >= h.fragCount || h.fragCount != dataFrags)
-        return;
-    const size_t off = static_cast<size_t>(h.fragIndex) * kMaxVideoPayload;
-    const bool last = h.fragIndex + 1 == h.fragCount;
-    const size_t expected = last ? h.frameSize - off : kMaxVideoPayload;
-    if (payload.size() != expected)
-        return;
 
     if (lastDelivered_ && h.frameId <= *lastDelivered_)
         return;
@@ -95,29 +61,46 @@ void Reassembler::push(const VideoHeader& h, std::span<const uint8_t> payload, u
     Slot& s = it->second;
     if (inserted) {
         s.meta = h;
+        s.meta.fragCount = static_cast<uint16_t>(dataFrags);
+        s.meta.reserved = 0;
         s.data.resize(h.frameSize);
-        s.have.assign(h.fragCount, false);
-        s.firstSeenUs = nowUs;
-    } else if (s.meta.frameSize != h.frameSize || s.meta.fragCount != h.fragCount || s.meta.type != h.type) {
+        s.missing.assign((dataFrags + 7) / 8, 0xff);
+        if (dataFrags % 8)
+            s.missing.back() = static_cast<uint8_t>((1u << (dataFrags % 8)) - 1);
+        s.lastFragmentUs = nowUs;
+    } else if (s.meta.frameSize != h.frameSize || s.meta.type != h.type || s.meta.codec != h.codec) {
         return;
     }
-    if (s.have[h.fragIndex])
-        return;
-    // Original fragments are transmitted in ascending index order. Track only
-    // forward progress for the serialization-rate estimate; late retransmits
-    // of lower indices must not look like multi-millisecond fragment spacing.
-    if (h.fragIndex > s.highestSeen || s.received == 0) {
-        if (s.received != 0 && s.lastFragmentUs != 0) {
+
+    if (parity) {
+        if (s.groupSize && s.groupSize != groupSize)
+            return;
+        s.groupSize = groupSize;
+        if (!tryRecover(s, h.fragIndex, payload))
+            s.parity.try_emplace(h.fragIndex, payload.begin(), payload.end());
+    } else {
+        if (!s.absent(h.fragIndex))
+            return;
+        // Only forward progress estimates serialization speed. Late
+        // retransmits must not look like multi-millisecond fragment spacing.
+        if (h.fragIndex > s.highestSeen && s.received && s.lastFragmentUs) {
             const uint64_t delta = nowUs - s.lastFragmentUs;
             if (delta < 100'000)
                 s.arrivalEmaUs = s.arrivalEmaUs == 0 ? delta : (s.arrivalEmaUs * 7 + delta) / 8;
         }
-        s.highestSeen = h.fragIndex;
+        s.lastFragmentUs = nowUs;
+        s.markReceived(h.fragIndex);
+        std::memcpy(s.data.data() + static_cast<size_t>(h.fragIndex) * kMaxVideoPayload, payload.data(),
+                    payload.size());
+
+        // A reordered packet or retransmission can make earlier parity usable.
+        if (!s.parity.empty()) {
+            const auto group = static_cast<uint16_t>(h.fragIndex / s.groupSize);
+            auto px = s.parity.find(group);
+            if (px != s.parity.end() && tryRecover(s, group, px->second))
+                s.parity.erase(px);
+        }
     }
-    s.lastFragmentUs = nowUs;
-    s.have[h.fragIndex] = true;
-    ++s.received;
-    std::memcpy(s.data.data() + off, payload.data(), payload.size());
 
     if (s.complete())
         drain(out);
@@ -125,44 +108,29 @@ void Reassembler::push(const VideoHeader& h, std::span<const uint8_t> payload, u
         declareLoss();
 }
 
-void Reassembler::tryRecover(Slot& s) {
-    if (s.parity.empty())
-        return;
-    std::vector<uint16_t> done;
-    for (const auto& [group, px] : s.parity) {
-        const size_t start = static_cast<size_t>(group) * px.groupSize;
-        if (start >= s.meta.fragCount)
+bool Reassembler::tryRecover(Slot& s, uint16_t group, std::span<const uint8_t> parity) {
+    const size_t start = static_cast<size_t>(group) * s.groupSize;
+    const size_t end = std::min<size_t>(start + s.groupSize, s.meta.fragCount);
+    size_t hole = end;
+    for (size_t i = start; i < end; ++i) {
+        if (!s.absent(i))
             continue;
-        const size_t end = std::min<size_t>(start + px.groupSize, s.meta.fragCount);
-        size_t missing = SIZE_MAX;
-        size_t holes = 0;
-        for (size_t i = start; i < end; ++i) {
-            if (!s.have[i]) {
-                missing = i;
-                ++holes;
-            }
-        }
-        if (holes != 1)
-            continue;
-        const size_t off = missing * kMaxVideoPayload;
-        const size_t len = std::min(kMaxVideoPayload, static_cast<size_t>(s.meta.frameSize) - off);
-        std::array<uint8_t, kMaxVideoPayload> buf{};
-        std::memcpy(buf.data(), px.data.data(), px.data.size());
-        for (size_t i = start; i < end; ++i) {
-            if (i == missing)
-                continue;
-            const size_t srcOff = i * kMaxVideoPayload;
-            const size_t srcLen = std::min(kMaxVideoPayload, static_cast<size_t>(s.meta.frameSize) - srcOff);
-            for (size_t b = 0; b < srcLen; ++b)
-                buf[b] ^= s.data[srcOff + b];
-        }
-        std::memcpy(s.data.data() + off, buf.data(), len);
-        s.have[missing] = true;
-        ++s.received;
-        done.push_back(group);
+        if (hole != end)
+            return false;
+        hole = i;
     }
-    for (const uint16_t g : done)
-        s.parity.erase(g);
+    if (hole == end)
+        return true;
+
+    const size_t off = hole * kMaxVideoPayload;
+    auto dst = std::span(s.data).subspan(off, std::min(kMaxVideoPayload, s.data.size() - off));
+    std::memcpy(dst.data(), parity.data(), dst.size());
+    for (size_t i = start; i < end; ++i) {
+        if (i != hole)
+            xorVideoBytes(dst, std::span(s.data).subspan(i * kMaxVideoPayload));
+    }
+    s.markReceived(static_cast<uint16_t>(hole));
+    return true;
 }
 
 void Reassembler::expire(uint64_t nowUs, uint64_t frameTimeoutUs) {
@@ -235,19 +203,16 @@ void Reassembler::collectNacks(uint64_t nowUs, uint64_t rttUs, std::vector<NackR
         const uint64_t serializationGraceUs = std::clamp<uint64_t>(s.arrivalEmaUs * 3 + 2'000, 5'000, 50'000);
         const bool tailMayBeLost = newerFrameStarted || nowUs - s.lastFragmentUs >= serializationGraceUs;
 
-        NackRequest req;
-        req.frameId = id;
-        req.fragCount = s.meta.fragCount;
-        req.bitmap.assign((s.meta.fragCount + 7) / 8, 0);
-        bool any = false;
-        for (uint16_t i = 0; i < s.meta.fragCount; ++i) {
-            if (s.have[i] || (i >= s.highestSeen && !tailMayBeLost))
-                continue;
-            req.bitmap[i / 8] |= uint8_t(1u << (i % 8));
-            any = true;
-        }
-        if (!any)
+        // In-order traffic has no confirmed holes. Avoid allocating or
+        // walking the frame at every housekeeping tick.
+        if (!tailMayBeLost && (!s.received || s.received == s.highestSeen + 1))
             continue;
+        NackRequest req{id, s.meta.fragCount, s.missing};
+        if (!tailMayBeLost) {
+            const size_t byte = s.highestSeen / 8;
+            req.bitmap[byte] &= static_cast<uint8_t>((1u << (s.highestSeen % 8)) - 1);
+            std::fill(req.bitmap.begin() + byte + 1, req.bitmap.end(), 0);
+        }
         s.lastNackUs = nowUs;
         out.push_back(std::move(req));
     }

@@ -124,6 +124,7 @@ int main(int argc, char** argv) {
         return v ? std::atol(v) : 6000L;
     }();
     int lastKind = client.stats.pathKind.load();
+    const uint64_t startFrames = consumed.load();
     const double watchStart = nowMs();
     while (nowMs() - watchStart < watchMs) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -136,6 +137,8 @@ int main(int argc, char** argv) {
         }
     }
     const uint64_t frames = consumed.load();
+    std::printf("watchFrames=%llu watchElapsedMs=%.3f\n", static_cast<unsigned long long>(frames - startFrames),
+                nowMs() - watchStart);
     std::printf(
         "steady path=%s frames=%llu lossEvents=%llu lostPackets=%llu nacks=%llu backlogDrops=%llu rttMs=%.2f "
         "quality=%d\n",

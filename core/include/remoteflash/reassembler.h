@@ -57,26 +57,29 @@ public:
     uint64_t lossEvents() const { return lossEvents_; }
 
 private:
-    struct Parity {
-        uint16_t groupSize = 0;
-        std::vector<uint8_t> data;
-    };
     struct Slot {
         VideoHeader meta;
         std::vector<uint8_t> data;
-        std::vector<bool> have;
-        std::map<uint16_t, Parity> parity;  // group index -> XOR of that group
+        std::vector<uint8_t> missing;  // NACK wire bitmap, including the unseen tail
+        uint16_t groupSize = 0;
+        // Only groups still missing at least two fragments need storage.
+        std::map<uint16_t, std::vector<uint8_t>> parity;
         uint16_t received = 0;
-        uint64_t firstSeenUs = 0;
         uint64_t lastFragmentUs = 0;
         uint64_t arrivalEmaUs = 0;
         uint16_t highestSeen = 0;
         uint64_t lastNackUs = 0;
         bool complete() const { return received == meta.fragCount; }
+        bool absent(size_t i) const { return (missing[i / 8] & (1u << (i % 8))) != 0; }
+        void markReceived(uint16_t i) {
+            missing[i / 8] &= static_cast<uint8_t>(~(1u << (i % 8)));
+            highestSeen = std::max(highestSeen, i);
+            ++received;
+        }
     };
 
-    // Reconstructs a data fragment when a parity group has exactly one hole.
-    void tryRecover(Slot& s);
+    // False when this group needs more data before it can be repaired.
+    static bool tryRecover(Slot& s, uint16_t group, std::span<const uint8_t> parity);
     void deliver(std::map<uint32_t, Slot>::iterator it, std::vector<CompleteFrame>& out);
     void drain(std::vector<CompleteFrame>& out);
     void declareLoss();

@@ -2330,6 +2330,69 @@ static void testFecRecovery() {
     }
 }
 
+static void testFecGroupsAndReordering() {
+    // Check the wire XOR against a byte-wise reference, independent of
+    // recovery. Cover a singleton tail, short final group and short payload.
+    for (uint16_t group : std::array<uint16_t, 5>{2, 4, 6, 10, 32}) {
+        for (size_t tail : {0, 1, 2}) {
+            const size_t count = group * 2 + tail;
+            auto data = makeData((count - 1) * kMaxVideoPayload + 19, 73);
+            std::atomic<uint64_t> seq{1};
+            std::vector<Datagram> pk;
+            CHECK(packetizeFrame(
+                {1, FrameType::Key}, data, 7, seq, [&](auto d) { pk.emplace_back(d.begin(), d.end()); }, group));
+            CHECK(pk.size() == count + 2 + (tail == 2));
+            Reassembler rx;
+            std::vector<CompleteFrame> out;
+            for (size_t j = count; j < pk.size(); ++j) {
+                ByteReader rd(pk[j]);
+                readPacketHeader(rd);
+                const auto h = readVideoHeader(rd);
+                CHECK(isFecParity(h) && fecGroupSize(h) == group);
+                CHECK(h.fragCount == pk.size() - count && h.fragIndex == j - count);
+                std::array<uint8_t, kMaxVideoPayload> expected{};
+                const size_t start = (j - count) * group * kMaxVideoPayload;
+                const size_t end = std::min(start + group * kMaxVideoPayload, data.size());
+                for (size_t i = start; i < end; ++i)
+                    expected[i % kMaxVideoPayload] ^= data[i];
+                CHECK(std::ranges::equal(expected, rd.rest()));
+                feed(rx, pk[j], out);  // parity before data, also duplicated
+                feed(rx, pk[j], out);
+            }
+            for (size_t i = count; i-- > 0;) {
+                // Lose one per protected group, including the short final
+                // fragment. A trailing singleton still needs its own data.
+                if (i % group + 1 == group || (tail == 2 && i == count - 1))
+                    continue;
+                feed(rx, pk[i], out);
+            }
+            CHECK(out.size() == 1 && out.front().data == data);
+        }
+    }
+}
+
+static void testNackBitmapBoundaries() {
+    std::atomic<uint64_t> seq{0};
+    const auto data = makeData(18 * kMaxVideoPayload + 1, 42);
+    const auto pk = packetize(1, FrameType::Key, data, seq);
+    Reassembler rx;
+    std::vector<CompleteFrame> out;
+    std::vector<NackRequest> requests;
+    for (size_t i = 0; i <= 16; ++i)
+        if (i != 0 && i != 7 && i != 8 && i != 15)
+            feed(rx, pk[i], out);
+    rx.collectNacks(g_now + 100, 0, requests);
+    CHECK(requests.size() == 1 && requests[0].bitmap == Datagram({0x81, 0x81, 0}));
+    requests.clear();
+    for (int i : {8, 7, 0, 15, 15})
+        feed(rx, pk[i], out);
+    rx.collectNacks(g_now + 6000, 0, requests);
+    CHECK(requests.size() == 1 && requests[0].bitmap == Datagram({0, 0, 6}));
+    feed(rx, pk[18], out);
+    feed(rx, pk[17], out);
+    CHECK(out.size() == 1 && out.front().data == data);
+}
+
 static void testMultiClientMediaAggregation() {
     // Empty and single-client cases preserve exact values.
     {
@@ -2650,6 +2713,8 @@ int main() {
     testHeartbeatAndSwitchMessages();
     testPathQuality();
     testFecRecovery();
+    testFecGroupsAndReordering();
+    testNackBitmapBoundaries();
     testCursorRoundTrip();
     testAdaptiveController();
     testUdpLoopback();

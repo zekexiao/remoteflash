@@ -109,7 +109,7 @@ struct HostSession {
 
     bool cursorSent = false;
     uint64_t sentHostInfoRev = 0;
-    std::unordered_map<uint64_t, uint64_t> nackedAtUs;
+    SendStore::NackHistory nackedAtUs;
 };
 
 // Bridges the file browser to the reliable channel of one session's path.

@@ -1,15 +1,16 @@
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <atomic>
+#include <bit>
 #include <cstdint>
-#include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 #include "remoteflash/clock.h"
@@ -54,6 +55,7 @@ using SharedEncodedFrame = std::shared_ptr<const std::vector<uint8_t>>;
 struct SendStore {
     std::atomic<uint64_t> retransmits{0};
     std::atomic<uint64_t> nacksUnknownFrame{0};
+    static constexpr size_t kHistory = 64;
     struct Frame {
         FrameInfo info;
         uint32_t frameSize = 0;
@@ -61,20 +63,36 @@ struct SendStore {
         SharedEncodedFrame data;
     };
 
+    // Per-session, owned by the network loop. Reuse the frame store's
+    // physical slots, since dropped frames can leave gaps in the ids.
+    struct NackEntry {
+        uint32_t frameId = 0;
+        std::vector<uint64_t> lastUs;
+
+        bool allow(uint16_t index, uint64_t now) {
+            auto& last = lastUs[index];
+            if (last != 0 && now - last < 5'000)
+                return false;
+            last = now;
+            return true;
+        }
+    };
+    using NackHistory = std::array<NackEntry, kHistory>;
+
     std::mutex m;
-    std::deque<Frame> frames;
+    std::array<Frame, kHistory> frames;
+    size_t next = 0;
 
     SharedEncodedFrame push(const FrameInfo& info, std::span<const uint8_t> data) {
         auto owned = std::make_shared<std::vector<uint8_t>>(data.begin(), data.end());
         {
             std::lock_guard lk(m);
-            auto& f = frames.emplace_back();
+            auto& f = frames[next];
+            next = (next + 1) % kHistory;
             f.info = info;
             f.frameSize = static_cast<uint32_t>(data.size());
             f.fragCount = static_cast<uint16_t>((data.size() + kMaxVideoPayload - 1) / kMaxVideoPayload);
             f.data = owned;
-            while (frames.size() > 64)
-                frames.pop_front();
         }
         return owned;
     }
@@ -84,28 +102,46 @@ struct SendStore {
     // other's retransmit. Returns how many were sent.
     int retransmit(uint32_t frameId, uint16_t fragCount, std::span<const uint8_t> bitmap, const VideoSink& sink,
                    UvSocket& sock, uint16_t session, std::atomic<uint64_t>& seq, const CryptoKey& key,
-                   std::unordered_map<uint64_t, uint64_t>& nackedAtUs) {
-        std::lock_guard lk(m);
-        for (auto& f : frames) {
-            if (f.info.frameId != frameId)
-                continue;
-            if (fragCount != f.fragCount)
-                return 0;
-            int sent = 0;
-            uint8_t buf[kMaxDatagram];
-            const uint64_t now = nowUs();
-            for (uint16_t i = 0; i < f.fragCount; ++i) {
-                if (i / 8 >= bitmap.size() || !(bitmap[i / 8] & uint8_t(1u << (i % 8))))
+                   NackHistory& nackedAtUs) {
+        Frame f;
+        size_t index = 0;
+        {
+            // Pin just the requested frame. Encryption and socket writes must
+            // never hold up the capture thread publishing the next frame.
+            std::lock_guard lk(m);
+            for (size_t age = 1; age <= kHistory; ++age) {
+                index = (next + kHistory - age) % kHistory;
+                if (frames[index].data && frames[index].info.frameId == frameId) {
+                    f = frames[index];
+                    break;
+                }
+            }
+        }
+        if (!f.data) {
+            ++nacksUnknownFrame;
+            return 0;
+        }
+        if (fragCount != f.fragCount || bitmap.size() != (size_t{fragCount} + 7) / 8 ||
+            bitmap.size() > kMaxNackBitmapBytes)
+            return 0;
+
+        auto& entry = nackedAtUs[index];
+        if (entry.frameId != frameId || entry.lastUs.size() != fragCount) {
+            entry.frameId = frameId;
+            entry.lastUs.assign(fragCount, 0);
+        }
+
+        int sent = 0;
+        uint8_t buf[kMaxDatagram];
+        const uint64_t now = nowUs();
+        for (size_t byte = 0; byte < bitmap.size(); ++byte) {
+            for (unsigned bits = bitmap[byte]; bits; bits &= bits - 1) {
+                const auto i = static_cast<uint16_t>(byte * 8 + std::countr_zero(bits));
+                if (i >= fragCount)
+                    break;
+                if (!entry.allow(i, now))
                     continue;
-                // A retransmit may itself be lost; allow another one once the
-                // previous one has had time to arrive.
-                const uint64_t nackKey = (static_cast<uint64_t>(frameId) << 16) | i;
-                auto& lastAt = nackedAtUs[nackKey];
-                if (lastAt != 0 && now - lastAt < 5'000)
-                    continue;
-                lastAt = now;
-                const size_t n = buildFragment(buf, f.info, f.frameSize, i, f.fragCount, session, seq++,
-                                               {f.data->data(), f.data->size()});
+                const size_t n = buildFragment(buf, f.info, f.frameSize, i, f.fragCount, session, seq++, *f.data);
                 uint8_t encrypted[kMaxDatagram];
                 const size_t encryptedLen = n ? encryptDatagram(encrypted, {buf, n}, key) : 0;
                 if (encryptedLen) {
@@ -113,19 +149,9 @@ struct SendStore {
                     ++sent;
                 }
             }
-            if (nackedAtUs.size() > 512) {
-                for (auto it = nackedAtUs.begin(); it != nackedAtUs.end();) {
-                    if (now - it->second > 5'000'000)
-                        it = nackedAtUs.erase(it);
-                    else
-                        ++it;
-                }
-            }
-            retransmits += static_cast<uint64_t>(sent);
-            return sent;
         }
-        ++nacksUnknownFrame;
-        return 0;
+        retransmits += static_cast<uint64_t>(sent);
+        return sent;
     }
 };
 

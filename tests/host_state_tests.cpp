@@ -13,6 +13,7 @@
 #include "file_access.h"
 #include "file_browser.h"
 #include "file_receiver.h"
+#include "host_network.h"
 #include "input_backend.h"
 
 using namespace remoteflash;
@@ -814,6 +815,37 @@ void testFileBrowserResume() {
     CHECK(next.chunkIndex == 5);
 }
 
+void testVideoRetransmitHistory() {
+    SendStore::NackEntry cooldown{1, {0, 0}};
+    CHECK(cooldown.allow(0, 100));
+    CHECK(!cooldown.allow(0, 5099));
+    CHECK(cooldown.allow(1, 5099));
+    CHECK(cooldown.allow(0, 5100));
+
+    SendStore store;
+    SendStore::NackHistory a, b;
+    UvSocket socket;
+    std::atomic<uint64_t> seq{0};
+    const std::vector<uint8_t> data(8 * kMaxVideoPayload + 3);
+    const std::array<uint8_t, 2> mask{0x81, 0xff};  // padding bits must be ignored
+    auto request = [&](uint32_t id, SendStore::NackHistory& history) {
+        return store.retransmit(id, 9, mask, {}, socket, 1, seq, {}, history);
+    };
+    store.push({0}, data);
+    store.push({64}, data);  // frame ids may skip, both must stay cached
+    CHECK(request(0, a) == 3);
+    CHECK(request(0, b) == 3);
+    CHECK(request(64, a) == 3);
+    CHECK(seq == 9);
+    for (uint32_t i = 65; i <= 127; ++i)
+        store.push({i}, data);
+    CHECK(request(0, a) == 0);
+    CHECK(store.nacksUnknownFrame == 1);
+    CHECK(request(64, b) == 3);
+    CHECK(request(127, a) == 3);
+    CHECK(store.retransmits == 15);
+}
+
 void testFileBrowserHeldBack() {
     const auto dir = makeTempDir();
     {
@@ -845,6 +877,7 @@ void testFileBrowserHeldBack() {
 }  // namespace
 
 int main() {
+    testVideoRetransmitHistory();
     testInputSessions();
     testClipboard();
     testCursorPosition();

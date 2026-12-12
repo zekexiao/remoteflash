@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <array>
 
+#include "video_fec.h"
+
 namespace remoteflash {
 
 size_t buildFragment(std::span<uint8_t> out, const FrameInfo& info, uint32_t frameSize, uint16_t fragIndex,
@@ -33,22 +35,6 @@ size_t buildFragment(std::span<uint8_t> out, const FrameInfo& info, uint32_t fra
 }
 
 namespace {
-
-// Number of data fragments that can join a parity group. The trailing group
-// is skipped when it holds a single fragment: one fragment has nothing to XOR
-// with and the parity would cost a full datagram for no recovery power.
-uint16_t fecParityCount(size_t dataFrags, uint16_t groupSize) {
-    if (groupSize < kFecGroupMin || dataFrags < 2)
-        return 0;
-    uint16_t groups = 0;
-    for (size_t start = 0; start < dataFrags; start += groupSize) {
-        const size_t n = std::min<size_t>(groupSize, dataFrags - start);
-        if (n < 2)
-            break;
-        ++groups;
-    }
-    return groups;
-}
 
 // XOR of the covered data fragments, zero padded to the longest one.
 size_t buildParityFragment(std::span<uint8_t> out, const FrameInfo& info, uint32_t frameSize, uint16_t groupIndex,
@@ -83,14 +69,14 @@ size_t buildParityFragment(std::span<uint8_t> out, const FrameInfo& info, uint32
     ByteWriter w(out);
     write(w, PacketHeader{Channel::Video, 0, session, seq});
     write(w, vh);
-    std::array<uint8_t, kMaxVideoPayload> parity{};
-    for (size_t i = start; i < start + n; ++i) {
+    // The first fragment is full because this group has at least two.
+    // Accumulate directly in the packet, avoiding a scratch buffer and copy.
+    auto parity = out.subspan(w.size(), pxLen);
+    w.putBytes(frameData.subspan(pxOff, pxLen));
+    for (size_t i = start + 1; i < start + n; ++i) {
         const size_t off = i * kMaxVideoPayload;
-        const size_t len = std::min(kMaxVideoPayload, static_cast<size_t>(frameSize) - off);
-        for (size_t b = 0; b < len; ++b)
-            parity[b] ^= frameData[off + b];
+        xorVideoBytes(parity, frameData.subspan(off));
     }
-    w.putBytes({parity.data(), pxLen});
     return w.ok() ? w.size() : 0;
 }
 

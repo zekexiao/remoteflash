@@ -244,7 +244,7 @@ struct HostPipeline {
     // "nothing sent yet".
     std::atomic<uint32_t> lastSentFrame{0};
     std::atomic<uint64_t> lastSendUsAtomic{0};
-    uint64_t lastHealUs = 0, lastCaptureUs = 0;
+    uint64_t lastHealUs = 0, nextCaptureUs = 0;
     const EncoderCaps encoderCaps;
     const int hostMaxFps;
     const uint64_t maxBitrate;
@@ -386,6 +386,10 @@ struct HostPipeline {
             sleepMs(20);
             return false;
         }
+        if (targets.size() == 1) {
+            aggregatedMedia = targets.front().media;
+            return true;
+        }
         std::vector<ClientMediaNeed> needs;
         needs.reserve(targets.size());
         for (const auto& t : targets)
@@ -457,6 +461,8 @@ struct HostPipeline {
         const int newFps = std::min(wantFps, fpsCeiling);
         if (newBitrate != targetBitrate || newFps != targetFps) {
             targetBitrate = newBitrate;
+            if (targetFps != newFps)
+                nextCaptureUs = 0;
             targetFps = newFps;
             frameIntervalUs = 1'000'000 / static_cast<uint64_t>(targetFps);
             remoteflash::log::info("media target: %.1f Mbps @ %d fps (client ceiling %u Mbps / %d fps, %zu clients)\n",
@@ -665,6 +671,8 @@ struct HostPipeline {
     // of bursting the whole frame into the socket at once - bursts overflow
     // the queues of anything slower than a LAN switch.
     void transmitFrame(PendingFrame& pf, uint64_t& nextSendUs) {
+        // An idle sender must not bank bandwidth for the next frame.
+        nextSendUs = std::max(nextSendUs, nowUs());
         std::atomic<uint64_t> templateSeq{0};
         packetizeFrame(
             pf.info, {pf.data->data(), pf.data->size()}, session, templateSeq,
@@ -692,7 +700,9 @@ struct HostPipeline {
                         state.keyRequested = true;
                     }
                 }
-                nextSendUs = std::max<uint64_t>(nowUs(), nextSendUs) + intervalUs;
+                // Charge the interval from the scheduled send. Timer overshoot
+                // and encryption time already consumed part of that interval.
+                nextSendUs = std::max(nowUs(), nextSendUs + intervalUs);
             },
             pf.fecGroupSize);
         lastSentFrame.store(pf.info.frameId + 1, std::memory_order_relaxed);
@@ -705,8 +715,7 @@ struct HostPipeline {
         // Never wait for the encoder: submit frames as they are captured and
         // collect finished packets in between, at most 1 ms after they are ready.
         const bool busy = encoder->inFlight() > 0;
-        if (nowUs() - lastCaptureUs + 1000 < frameIntervalUs) {
-            // Frame rate cap; only hit when the display refreshes faster than the target.
+        if (nowUs() + 1000 < nextCaptureUs) {
             sleepMs(1);
         } else {
             FramePtr desktop;
@@ -715,7 +724,11 @@ struct HostPipeline {
             switch (capture->acquire(busy ? 1 : 50, desktop)) {
             case CaptureStatus::Captured: {
                 const uint64_t ts = nowUs();
-                lastCaptureUs = ts;
+                // Follow a fixed cadence instead of adding wake-up jitter to
+                // every interval. Re-anchor after idle or a missed frame.
+                if (ts >= nextCaptureUs + frameIntervalUs)
+                    nextCaptureUs = ts;
+                nextCaptureUs += frameIntervalUs;
                 FramePtr frame = encoder->acquireFrame();
                 if (!frame) {
                     // The encoder still holds every texture in its pool. One
