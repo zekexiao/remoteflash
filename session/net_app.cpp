@@ -10,6 +10,7 @@
 #include "remoteflash/clock.h"
 #include "remoteflash/crypto.h"
 #include "remoteflash/log.h"
+#include "remoteflash/utf8_path.h"
 
 namespace remoteflash {
 
@@ -538,15 +539,15 @@ void StreamClient::NetSession::finishTransfer(Transfer& t) {
         // already had at that path.
         if (!t.partPath.empty()) {
             std::error_code ec;
-            std::filesystem::rename(t.partPath, t.localPath, ec);
+            std::filesystem::rename(pathFromUtf8(t.partPath), pathFromUtf8(t.localPath), ec);
             if (ec) {
                 // A locked or replaced destination can still refuse the
                 // rename; copying keeps the finished data.
                 std::error_code copyEc;
-                std::filesystem::copy_file(t.partPath, t.localPath, std::filesystem::copy_options::overwrite_existing,
-                                           copyEc);
+                std::filesystem::copy_file(pathFromUtf8(t.partPath), pathFromUtf8(t.localPath),
+                                           std::filesystem::copy_options::overwrite_existing, copyEc);
                 std::error_code removeEc;
-                std::filesystem::remove(t.partPath, removeEc);
+                std::filesystem::remove(pathFromUtf8(t.partPath), removeEc);
                 if (copyEc) {
                     failTransfer(t, "cannot move the finished download into place", kFileFailLocalWrite);
                     return;
@@ -584,7 +585,7 @@ void StreamClient::NetSession::failTransfer(Transfer& t, const char* why, int fa
         }
         if (!t.partPath.empty()) {
             std::error_code ec;
-            std::filesystem::remove(t.partPath, ec);
+            std::filesystem::remove(pathFromUtf8(t.partPath), ec);
             t.partPath.clear();
         }
     } else {
@@ -610,7 +611,7 @@ void StreamClient::NetSession::cancelTransferNow(Transfer& t) {
         }
         if (!t.partPath.empty()) {
             std::error_code ec;
-            std::filesystem::remove(t.partPath, ec);
+            std::filesystem::remove(pathFromUtf8(t.partPath), ec);
             t.partPath.clear();
         }
     } else {
@@ -682,7 +683,7 @@ void StreamClient::NetSession::collectNewTransfers(uint64_t now) {
         row.id = id;
         row.state = StreamClient::kTransferQueued;
         row.localPath = legacy;
-        row.name = std::filesystem::path(legacy).filename().string();
+        row.name = pathToUtf8(pathFromUtf8(legacy).filename());
         if (row.name.size() > kFileMetaMaxName)
             row.name.resize(kFileMetaMaxName);
         client.transferRows_.push_back(std::move(row));
@@ -721,7 +722,7 @@ void StreamClient::NetSession::collectNewTransfers(uint64_t now) {
 bool StreamClient::NetSession::openUploadFile(Transfer& t) {
     if (t.started)
         return true;
-    std::ifstream in(t.localPath, std::ios::binary | std::ios::ate);
+    std::ifstream in(pathFromUtf8(t.localPath), std::ios::binary | std::ios::ate);
     if (!in)
         return false;
     t.in = std::move(in);
@@ -730,7 +731,7 @@ bool StreamClient::NetSession::openUploadFile(Transfer& t) {
     t.in.seekg(0);
     t.chunkCount = t.size == 0 ? 0 : static_cast<uint32_t>((t.size + kFileChunkSize - 1) / kFileChunkSize);
     if (t.name.empty())
-        t.name = std::filesystem::path(t.localPath).filename().string();
+        t.name = pathToUtf8(pathFromUtf8(t.localPath).filename());
     if (t.name.size() > kFileMetaMaxName)
         t.name.resize(kFileMetaMaxName);
     t.written.assign(Transfer::words(t.chunkCount), 0);
@@ -750,13 +751,18 @@ bool StreamClient::NetSession::openDownloadFile(Transfer& t) {
     // user already had at that path. The part file is created first because
     // fstream's in|out mode needs an existing file; truncating it also makes a
     // restart of the same transfer start from zero.
+    if (pathFromUtf8(t.localPath).empty())
+        return false;
     t.partPath = t.localPath + ".part";
+    const std::filesystem::path partPath = pathFromUtf8(t.partPath);
+    if (partPath.empty())
+        return false;
     {
-        std::ofstream create(t.partPath, std::ios::binary | std::ios::trunc);
+        std::ofstream create(partPath, std::ios::binary | std::ios::trunc);
         if (!create)
             return false;
     }
-    t.out.open(t.partPath, std::ios::binary | std::ios::in | std::ios::out);
+    t.out.open(partPath, std::ios::binary | std::ios::in | std::ios::out);
     if (!t.out)
         return false;
     t.localOpen = true;

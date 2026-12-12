@@ -89,7 +89,7 @@ std::filesystem::path receiveDir(void*) {
 std::string sanitizeFileName(const std::string& raw) {
     std::string name;
     for (const char c : raw) {
-        if (c == '/' || c == '\\' || c == ':' || c < 32) {
+        if (c == '/' || c == '\\' || c == ':' || static_cast<unsigned char>(c) < 32) {
             name.clear();
             continue;
         }

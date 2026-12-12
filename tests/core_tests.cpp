@@ -33,6 +33,7 @@
 #include "remoteflash/session_grant.h"
 #include "remoteflash/session_state.h"
 #include "remoteflash/udp_socket.h"
+#include "remoteflash/utf8_path.h"
 #include "remoteflash/uv_socket.h"
 #include "remoteflash/uv_tcp.h"
 
@@ -2593,6 +2594,42 @@ static void testManagedOpenProof() {
     CHECK(client.rx != legacy.rx && client.tx != legacy.tx);
 }
 
+static void testUtf8Path() {
+    const std::string name = "\xE4\xB8\xAD\xE6\x96\x87.txt";
+    const std::filesystem::path nativeName = pathFromUtf8(name);
+    CHECK(!nativeName.empty());
+#ifdef _WIN32
+    CHECK(nativeName.wstring() == L"\u4E2D\u6587.txt");
+#endif
+    CHECK(pathToUtf8(nativeName) == name);
+
+    std::error_code ec;
+    const auto dir = std::filesystem::temp_directory_path() / "remoteflash-utf8-path-test";
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir, ec);
+    CHECK(!ec);
+    const std::string utf8Full = pathToUtf8(dir) + "/" + name;
+    {
+        std::ofstream out(pathFromUtf8(utf8Full), std::ios::binary);
+        out << "x";
+    }
+    bool saw = false;
+    for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+        if (pathToUtf8(entry.path().filename()) == name)
+            saw = true;
+    }
+    CHECK(saw);
+    std::filesystem::remove_all(dir, ec);
+
+#ifdef _WIN32
+    CHECK(pathFromUtf8(std::string("\xFF\xFE", 2)).empty());
+#endif
+    CHECK(lastPathComponent("C:\\a\\b.txt") == "b.txt");
+    CHECK(lastPathComponent("/x/y/") == "y");
+    CHECK(lastPathComponent("plain") == "plain");
+    CHECK(lastPathComponent("").empty());
+}
+
 int main() {
     testHeaderRoundTrip();
     testPacketizeSizes();
@@ -2640,6 +2677,7 @@ int main() {
     testManagedOpenProof();
     testV3AppMessages();
     testFileBrowserProtocol();
+    testUtf8Path();
     testV3PointerAndProbe();
     testV3AuthzLedger();
     testV3HostSlot();

@@ -717,6 +717,23 @@ void testFileReceiverTargetDir() {
     CHECK(n > 0);
     r = handleFileMeta(files, UploadOwner{42, false}, {badMsg.data(), n});
     CHECK(r.status == FileStatus::Rejected);
+
+    // UTF-8 names keep their high bytes; only real control characters are stripped.
+    const std::string unicodeName = "\xE4\xB8\xAD\xE6\x96\x87.bin";
+    meta.fileId = 2;
+    meta.name = unicodeName;
+    meta.dir = utf8Path(dir);
+    std::vector<uint8_t> unicodeMsg(1 + kFileMetaHeaderSize + meta.name.size() + meta.dir.size() + 8);
+    n = buildFileMeta(unicodeMsg, meta);
+    CHECK(n > 0);
+    r = handleFileMeta(files, UploadOwner{42, false}, {unicodeMsg.data(), n});
+    CHECK(r.status == FileStatus::Accepted);
+    bool sawUnicodeName = false;
+    for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+        if (utf8Path(entry.path().filename()) == unicodeName)
+            sawUnicodeName = true;
+    }
+    CHECK(sawUnicodeName);
 }
 
 void testFileReceiverOwners() {

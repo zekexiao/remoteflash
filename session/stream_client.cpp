@@ -5,7 +5,6 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
-#include <filesystem>
 
 #include "remoteflash/clipboard_transfer.h"
 #include "remoteflash/log.h"
@@ -13,6 +12,7 @@
 #include "remoteflash/protocol.h"
 #include "remoteflash/relay_protocol.h"
 #include "remoteflash/session_grant.h"
+#include "remoteflash/utf8_path.h"
 
 namespace remoteflash {
 
@@ -524,7 +524,7 @@ uint32_t StreamClient::startUpload(std::string localPath, std::string remoteDir)
     row.state = kTransferQueued;
     row.localPath = std::move(localPath);
     row.remotePath = std::move(remoteDir);
-    row.name = std::filesystem::path(row.localPath).filename().string();
+    row.name = pathToUtf8(pathFromUtf8(row.localPath).filename());
     if (row.name.size() > kFileMetaMaxName)
         row.name.resize(kFileMetaMaxName);
     trimTransferRows();
@@ -541,7 +541,7 @@ uint32_t StreamClient::startDownload(std::string remotePath, std::string localPa
     row.state = kTransferQueued;
     row.remotePath = std::move(remotePath);
     row.localPath = std::move(localPath);
-    row.name = std::filesystem::path(row.remotePath).filename().string();
+    row.name = std::string(lastPathComponent(row.remotePath));
     if (row.name.size() > kFileMetaMaxName)
         row.name.resize(kFileMetaMaxName);
     trimTransferRows();

@@ -303,6 +303,27 @@ def main():
             check(read_bytes(remote / "sub" / "upload.bin") == read_bytes(source), "uploaded content mismatch")
             print("upload ok", flush=True)
 
+            # Non-ASCII local paths use UTF-8 end to end.
+            unicode_source = local / "上传-测试.bin"
+            write_file(unicode_source, 4097, seed=21)
+            transfer = client.ffi.start_upload(client.handle, str(unicode_source).encode("utf-8"),
+                                               str(remote / "sub").encode("utf-8"))
+            check(transfer != 0, "start_upload with a non-ASCII local path returned 0")
+            client.wait_transfer(transfer)
+            check(read_bytes(remote / "sub" / "上传-测试.bin") == read_bytes(unicode_source),
+                  "non-ASCII upload content mismatch")
+
+            unicode_dir = local / "本地目录"
+            unicode_dir.mkdir()
+            unicode_target = unicode_dir / "下载-结果.bin"
+            transfer = client.ffi.start_download(client.handle, str(remote / "hello.txt").encode("utf-8"),
+                                                 str(unicode_target).encode("utf-8"))
+            check(transfer != 0, "start_download with a non-ASCII local path returned 0")
+            client.wait_transfer(transfer)
+            check(read_bytes(unicode_target) == read_bytes(remote / "hello.txt"), "non-ASCII download content mismatch")
+            check(not Path(str(unicode_target) + ".part").exists(), "non-ASCII download left a .part file")
+            print("non-ASCII local paths ok", flush=True)
+
             # Host-side file operations.
             _, status = client.file_op(client.ffi.request_mkdir(client.handle, str(remote / "sub" / "newdir").encode()))
             check(status == 0 and (remote / "sub" / "newdir").is_dir(), f"mkdir status {status}")
