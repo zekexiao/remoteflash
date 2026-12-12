@@ -32,3 +32,4 @@ cliout.txt
 clierr.txt
 
 tools/installer/Output/
+.opencode/
