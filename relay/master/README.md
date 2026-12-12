@@ -87,11 +87,16 @@ TCP 使用单对连接连续发送约 64 KiB 的数据块，UDP 每次发送 128
 ## 构建和测试
 
 - `dotnet build` / `dotnet test relay/master/tests/RemoteflashMaster.Tests`；CTest 以 `relay_master_unit` 运行同一套测试。
+- `HttpMiddlewareTests` 用 `DefaultHttpContext` 和与生产共用的 `UseMasterHttpContract` 注册构建管道，覆盖安全响应头（200/404/429/500）、`AccountException` 的 JSON 错误、公开写限流（429 与 `Retry-After`、GET/HEAD 和未配置路径放行、两个监听器共享同一 `RequestLimiter`）、未处理异常只映射账号路径（含 `HasStarted` 时不重写和取消不吞）。`tests/admin_e2e.py` 仍是真实监听器上的合同测试，`tests/enterprise_admission_e2e.py` 覆盖两个监听器的路由隔离。
 - 端到端用例复用 `tests/` 下的 Python 脚本，把发布目录作为参数传入，目录里需同时有 `remoteflash_forwarder.exe`、`uv.dll`、`libsodium.dll`、`spdlog.dll`、`fmt.dll`。
 - 框架依赖发布需要能找到 .NET 运行时；未把运行时加入系统 `DOTNET_ROOT` 的终端先设置它，或在 CI 里用 `dotnet publish --self-contained`。
 
 ## 实现说明
 
+- 两个监听器共用同一套 HTTP 横切逻辑，位于 `relay/master/Http/` 的标准 ASP.NET Core 中间件，由 `AdminServer.StartAsync` 按顺序注册：`SecurityHeadersMiddleware` 给每个响应（含 404、429 和错误响应）加安全头；`HttpErrorMiddleware` 把 `AccountException` 转成既有 JSON 错误，并只对账号路径和 `/healthz` 把未处理异常转成 500，`OperationCanceledException` 原样抛出；`PublicWriteThrottleMiddleware` 在处理器之前对公开写端点按来源地址限流，超限直接 429 并带 `Retry-After`。`AdminServer` 只保留监听器生命周期、路由表和鉴权顺序。
+- 响应写入集中在 `HttpResponses`：JSON 固定 `application/json; charset=utf-8` 加 `Cache-Control: no-store`，文本固定 `text/plain; charset=utf-8`，空 404 不写 body；端点和中间件共用同一实现，避免两套写法漂移。
+- 限流仍是 `Master.Requests` 的同一张共享固定窗口表（`PublicWriteLimits` 只保存路径到上限的映射），GET/HEAD 和未配置路径不限流。反向代理下的来源地址继续由 `HttpAudit.RequestHost` 按 `--trusted-proxy` 计算。
+- 这些行为不交给框架自动处理：`tests/admin_e2e.py` 在真实监听器上核对 URL 大小写和尾斜杠、401/403/404/405 的顺序、响应不带 `Allow` 头、Content-Type/Cache-Control，文本 body 逐字节比较、JSON body 解析后按对象比较；其中的 429 来自密码失败限流，不是公开写接口限流，通用 500 路径过滤由 `HttpMiddlewareTests` 覆盖。两个监听器的隔离由 `tests/enterprise_admission_e2e.py` 核对。换成 MVC 或默认错误处理会改变这些响应。
 - 账号 Ed25519 使用 BouncyCastle，与 C++ 主机的 libsodium 签名互通。
 - 密码使用 PBKDF2-HMAC-SHA256，迭代次数随用户记录保存。
 - 管理密钥比较使用固定时间比较；审计文本会去掉控制字符并按 rune 截断。

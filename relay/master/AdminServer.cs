@@ -11,7 +11,10 @@ using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Remoteflash.Master.Http;
+using static Remoteflash.Master.Http.HttpResponses;
 
 namespace Remoteflash.Master;
 
@@ -24,27 +27,7 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
     private static readonly byte[] AlpineJs = LoadResource("alpine-csp.js");
     private static readonly byte[] EnterprisePage = LoadResource("enterprise.html");
     private static readonly byte[] EnterpriseJs = LoadResource("enterprise.js");
-    private const string AdminSessionCookie = "__Host-rf-admin";
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
-
-    /// <summary>
-    /// Per-address limits for the endpoints an unauthenticated caller can reach
-    /// and that cost password hashing, account writes or audit rows. Read-only
-    /// endpoints, and endpoints that already need a high-entropy credential, are
-    /// limited loosely or not at all: a fleet behind one NAT polls its policy
-    /// every minute and must not lock itself out.
-    /// </summary>
-    private static readonly Dictionary<string, (int Max, TimeSpan Window)> PublicWriteLimits =
-        new(StringComparer.Ordinal)
-        {
-            ["/v1/signin"] = (120, TimeSpan.FromMinutes(1)),
-            ["/v1/signin/start"] = (120, TimeSpan.FromMinutes(1)),
-            ["/v1/signin/poll"] = (120, TimeSpan.FromMinutes(1)),
-            ["/v1/join"] = (120, TimeSpan.FromMinutes(1)),
-            ["/v1/join/claim"] = (60, TimeSpan.FromMinutes(1)),
-            ["/v1/devices/refresh"] = (600, TimeSpan.FromMinutes(1)),
-            ["/v1/device/policy"] = (600, TimeSpan.FromMinutes(1)),
-        };
+    private const string AdminSessionCookie = "__host-rf-admin";
 
     private readonly Config _config = master.Config;
     private WebApplication? _app;
@@ -77,6 +60,9 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
 
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [] });
         builder.Logging.ClearProviders();
+        builder.Services.AddSingleton(master.Requests);
+        builder.Services.AddSingleton(new PublicWriteLimits(_config.TrustedProxies));
+        builder.Services.AddSingleton(new HttpErrorState(() => master.Account is not null));
         builder.WebHost.ConfigureKestrel(options =>
         {
             options.AddServerHeader = false;
@@ -90,7 +76,10 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
             }
         });
         WebApplication app = builder.Build();
-        app.Use(HandleErrorsAsync);
+        // Cross-cutting HTTP contract, outermost first: the headers apply to
+        // every reply, account failures become their JSON bodies, and public
+        // writes are throttled before any handler runs.
+        app.UseMasterHttpContract();
         MapEndpoints(app);
         try
         {
@@ -609,64 +598,6 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
         return true;
     }
 
-    private async Task HandleErrorsAsync(HttpContext context, RequestDelegate next)
-    {
-        context.Response.Headers["X-Content-Type-Options"] = "nosniff";
-        context.Response.Headers["X-Frame-Options"] = "DENY";
-        context.Response.Headers["Referrer-Policy"] = "no-referrer";
-        context.Response.Headers["Content-Security-Policy"] =
-            "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; " +
-            "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
-
-        string path = context.Request.Path.Value ?? "/";
-        try
-        {
-            if (await ThrottledAsync(context, path).ConfigureAwait(false))
-            {
-                return;
-            }
-            await next(context).ConfigureAwait(false);
-        }
-        catch (AccountException error)
-        {
-            await Json(context, new ErrorResponse(error.Code, error.Message), error.Status).ConfigureAwait(false);
-        }
-        catch (Exception error) when (error is not OperationCanceledException && master.Account is not null &&
-            (path == "/healthz" || (path != "/v1/meta" && path.StartsWith("/v1/", StringComparison.Ordinal)) ||
-             path.StartsWith("/admin/v1/", StringComparison.Ordinal)))
-        {
-            Log.Error("account request failed", ("path", path), ("error", error.Message));
-            if (!context.Response.HasStarted)
-            {
-                await Json(context, new ErrorResponse("internal", "服务器内部错误"), 500).ConfigureAwait(false);
-            }
-        }
-    }
-
-    /// <summary>
-    /// Answers 429 when this caller used up its window for a public write
-    /// endpoint. The reply happens before the handler runs, so an
-    /// unauthenticated flood never reaches password hashing, the account tables
-    /// or the audit log.
-    /// </summary>
-    private async Task<bool> ThrottledAsync(HttpContext context, string path)
-    {
-        if (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method) ||
-            !PublicWriteLimits.TryGetValue(path, out (int Max, TimeSpan Window) limit))
-        {
-            return false;
-        }
-        string remote = HttpAudit.RequestHost(context, _config.TrustedProxies);
-        TimeSpan wait = master.Requests.Take(path + "/" + remote, limit.Max, limit.Window, DateTimeOffset.UtcNow);
-        if (wait <= TimeSpan.Zero)
-        {
-            return false;
-        }
-        context.Response.Headers.RetryAfter = HttpAudit.RetryAfterHeader(wait);
-        await Json(context, new ErrorResponse("rate_limited", "尝试过于频繁，请稍后再试"), 429).ConfigureAwait(false);
-        return true;
-    }
-
     private async Task ForgetIdAsync(HttpContext context)
     {
         using JsonDocument body = await ReadBodyAsync(context, limit: 4096).ConfigureAwait(false);
@@ -1081,34 +1012,11 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
         throw new AccountException(400, "bad_json", "请求体不是 JSON");
     }
 
-    private static Task NotFound(HttpContext context)
-    {
-        context.Response.StatusCode = 404;
-        return Task.CompletedTask;
-    }
-
     private static Task Asset(HttpContext context, byte[] content, string type)
     {
         context.Response.ContentType = type;
         context.Response.Headers.CacheControl = "no-store";
         return context.Response.Body.WriteAsync(content).AsTask();
-    }
-
-    private static Task Ok(HttpContext context) => Json(context, new OkResponse(true));
-
-    private static Task Json<T>(HttpContext context, T value, int status = 200)
-    {
-        context.Response.Headers.CacheControl = "no-store";
-        context.Response.StatusCode = status;
-        context.Response.ContentType = "application/json; charset=utf-8";
-        return context.Response.WriteAsync(JsonSerializer.Serialize(value, JsonOptions));
-    }
-
-    private static Task Text(HttpContext context, int status, string text)
-    {
-        context.Response.StatusCode = status;
-        context.Response.ContentType = "text/plain; charset=utf-8";
-        return context.Response.WriteAsync(text);
     }
 
     private sealed record RefreshRequest(string DeviceId, string RefreshToken, byte[] HostKey);
@@ -1138,9 +1046,7 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
         [property: JsonPropertyName("max_uses")] int MaxUses);
     private sealed record DevicePolicyResponse(
         [property: JsonPropertyName("allow_control")] bool AllowControl, string Organization);
-    private sealed record OkResponse(bool Ok);
     private sealed record SessionsResponse(List<SessionLease> Sessions);
-    private sealed record ErrorResponse(string Error, string Message);
     private sealed record AuditResponse(List<AuditEvent> Events);
     private sealed record SessionResponse(string Token, AccountPublicUser User);
     private sealed record UserResponse(AccountPublicUser User);

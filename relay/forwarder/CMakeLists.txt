@@ -20,6 +20,7 @@ if(REMOTEFLASH_BUILD_MASTER)
   include(${CMAKE_SOURCE_DIR}/cmake/RemoteflashDotnet.cmake)
   file(GLOB REMOTEFLASH_MASTER_SOURCES CONFIGURE_DEPENDS
     ${CMAKE_SOURCE_DIR}/relay/master/*.cs
+    ${CMAKE_SOURCE_DIR}/relay/master/Http/*.cs
     ${CMAKE_SOURCE_DIR}/relay/master/Properties/*.cs
   )
   list(APPEND REMOTEFLASH_MASTER_SOURCES
@@ -32,6 +33,7 @@ if(REMOTEFLASH_BUILD_MASTER)
   # against a stale master.
   file(GLOB REMOTEFLASH_MASTER_CODE CONFIGURE_DEPENDS
     ${CMAKE_SOURCE_DIR}/relay/master/*.cs
+    ${CMAKE_SOURCE_DIR}/relay/master/Http/*.cs
     ${CMAKE_SOURCE_DIR}/relay/master/*.js
     ${CMAKE_SOURCE_DIR}/relay/master/*.css
     ${CMAKE_SOURCE_DIR}/relay/master/*.html

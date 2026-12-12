@@ -13,6 +13,7 @@ COPY global.json relay/master/RemoteflashMaster.csproj ./
 RUN dotnet restore RemoteflashMaster.csproj
 COPY relay/master/*.html relay/master/*.css relay/master/*.js relay/master/*.cs ./
 COPY relay/master/Properties ./Properties
+COPY relay/master/Http ./Http
 COPY relay/master/vendor ./vendor
 RUN dotnet publish RemoteflashMaster.csproj -c Release -o /out --no-restore -p:UseAppHost=false
 
