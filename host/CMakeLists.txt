@@ -28,6 +28,7 @@ add_executable(remoteflash_host
   host_relay.cpp
   device_id.cpp
   file_receiver.cpp
+  file_browser.cpp
   passwords.cpp
 )
 if(WIN32)

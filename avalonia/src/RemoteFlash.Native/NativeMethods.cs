@@ -117,6 +117,66 @@ internal static class NativeMethods
     [DllImport(Library)]
     internal static extern IntPtr rf_current_file_name(IntPtr handle);
 
+    // File browser: directory listing, transfers, host-side file operations.
+    // Every call returns immediately; results are polled.
+
+    [DllImport(Library)]
+    internal static extern uint rf_request_dir_list(IntPtr handle, [MarshalAs(UnmanagedType.LPUTF8Str)] string path);
+
+    [DllImport(Library)]
+    internal static extern int rf_dir_list_pop(IntPtr handle, out uint requestId, out int status, [Out] byte[] path, int pathSize);
+
+    [DllImport(Library)]
+    internal static extern int rf_dir_list_entry(IntPtr handle, int index, [Out] byte[] name, int nameSize, out int type, out ulong size, out ulong mtime);
+
+    // Mirrors the native rf_transfer_info struct.
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct RfTransferInfo
+    {
+        internal uint Id;
+        internal int Download;
+        internal int State;
+        internal int Fail;
+        internal ulong Size;
+        internal ulong Done;
+    }
+
+    [DllImport(Library)]
+    internal static extern int rf_transfer_count(IntPtr handle);
+
+    [DllImport(Library)]
+    internal static extern int rf_transfer_info(IntPtr handle, int index, out RfTransferInfo info, [Out] byte[] name, int nameSize, [Out] byte[] localPath, int localSize, [Out] byte[] remotePath, int remoteSize);
+
+    [DllImport(Library)]
+    internal static extern uint rf_start_upload(IntPtr handle, [MarshalAs(UnmanagedType.LPUTF8Str)] string localPath, [MarshalAs(UnmanagedType.LPUTF8Str)] string remoteDir);
+
+    [DllImport(Library)]
+    internal static extern uint rf_start_download(IntPtr handle, [MarshalAs(UnmanagedType.LPUTF8Str)] string remotePath, [MarshalAs(UnmanagedType.LPUTF8Str)] string localPath);
+
+    [DllImport(Library)]
+    internal static extern int rf_pause_transfer(IntPtr handle, uint id);
+
+    [DllImport(Library)]
+    internal static extern int rf_resume_transfer(IntPtr handle, uint id);
+
+    [DllImport(Library)]
+    internal static extern int rf_cancel_transfer(IntPtr handle, uint id);
+
+    [DllImport(Library)]
+    internal static extern void rf_clear_finished_transfers(IntPtr handle);
+
+    [DllImport(Library)]
+    internal static extern uint rf_request_delete(IntPtr handle, [MarshalAs(UnmanagedType.LPUTF8Str)] string path);
+
+    [DllImport(Library)]
+    internal static extern uint rf_request_rename(IntPtr handle, [MarshalAs(UnmanagedType.LPUTF8Str)] string path, [MarshalAs(UnmanagedType.LPUTF8Str)] string newName);
+
+    [DllImport(Library)]
+    internal static extern uint rf_request_mkdir(IntPtr handle, [MarshalAs(UnmanagedType.LPUTF8Str)] string path);
+
+    [DllImport(Library)]
+    internal static extern int rf_fetch_file_op_result(IntPtr handle, out uint requestId, out int status);
+
     [DllImport(Library)]
     internal static extern int rf_post_clipboard(IntPtr handle, int mode, byte[] data, int size);
 

@@ -136,9 +136,20 @@ void HostNetwork::endSession(HostSession& s, const char* why, bool announce, boo
     s.pendingApps.clear();
     // Keep upload metadata across a real disconnect: the same client (same
     // SessionOpen nonce) can reconnect and resume from the chunk bitmap. A
-    // path switch keeps the handles open and continues on the new path.
-    if (!keepFiles && nonce != 0)
-        retireIncomingFiles(files, nonce, nowUs());
+    // path switch keeps the handles open and continues on the new path. A
+    // client without a nonce has no resume identity, so its uploads are
+    // closed and forgotten instead of being kept open for a client that will
+    // never come back.
+    if (!keepFiles) {
+        const UploadOwner owner = uploadOwner(nonce, sid);
+        if (owner.bySession)
+            closeIncomingFiles(files, owner);
+        else
+            retireIncomingFiles(files, owner, nowUs());
+    }
+    // Downloads and directory listings do not survive the session: the
+    // handles belong to the path that is going away.
+    browser.closeSession(sid);
     s.clientAuthz.reset();
     s.slot.release();
     if (s.activePath) {
@@ -273,6 +284,15 @@ void HostNetwork::housekeeping() {
     }
 
     pumpClipboard();
+
+    // The file browser advances its listings and downloads here: the work
+    // per tick is bounded, so the network loop keeps its latency.
+    for (auto& s : sessions) {
+        if (!s->activePath || s->activePath->drop)
+            continue;
+        SessionFileTransport tx(*s->activePath);
+        browser.pump(s->id, tx);
+    }
 
     {
         uint64_t currentHostInfoRev = 0;

@@ -2,9 +2,14 @@ add_executable(remoteflash_tests core_tests.cpp)
 target_link_libraries(remoteflash_tests PRIVATE remoteflash_core)
 add_test(NAME remoteflash_tests COMMAND remoteflash_tests)
 
-add_executable(remoteflash_host_state_tests host_state_tests.cpp ../host/input_state.cpp)
+add_executable(remoteflash_host_state_tests host_state_tests.cpp ../host/input_state.cpp ../host/file_browser.cpp
+                                           ../host/file_receiver.cpp)
 target_include_directories(remoteflash_host_state_tests PRIVATE ../host)
 target_link_libraries(remoteflash_host_state_tests PRIVATE remoteflash_core)
+if(WIN32)
+  # The file browser impersonates the console user of the session.
+  target_link_libraries(remoteflash_host_state_tests PRIVATE wtsapi32)
+endif()
 add_test(NAME remoteflash_host_state_tests COMMAND remoteflash_host_state_tests)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET remoteflash_avalonia_ffi)
@@ -70,6 +75,16 @@ if(Python3_Interpreter_FOUND AND TARGET remoteflash_avalonia_ffi)
     COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/relay_proxy_retry.py
             $<TARGET_FILE:remoteflash_avalonia_ffi>)
   set_tests_properties(relay_proxy_retry PROPERTIES TIMEOUT 15)
+
+  # Loopback file browser end-to-end. The host captures the screen, so the test
+  # needs a desktop session and is opt-in instead of part of the default run.
+  option(REMOTEFLASH_FILE_BROWSER_E2E "Register the file browser loopback end-to-end test" OFF)
+  if(REMOTEFLASH_FILE_BROWSER_E2E AND TARGET remoteflash_host)
+    add_test(NAME file_browser_e2e
+      COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/file_browser_e2e.py
+              $<TARGET_FILE_DIR:remoteflash_host>)
+    set_tests_properties(file_browser_e2e PROPERTIES TIMEOUT 300)
+  endif()
 endif()
 
 # Relay end-to-end: every master deployment is an organization now, so these

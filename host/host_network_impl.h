@@ -26,6 +26,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "file_browser.h"
 #include "file_receiver.h"
 #include "host_network.h"
 #include "host_path.h"
@@ -111,6 +112,20 @@ struct HostSession {
     std::unordered_map<uint64_t, uint64_t> nackedAtUs;
 };
 
+// Bridges the file browser to the reliable channel of one session's path.
+// The browser only asks for bytes to be queued, so it never sees the
+// transport internals.
+class SessionFileTransport final : public FileBrowserTransport {
+public:
+    explicit SessionFileTransport(HostPath& p) : path_(&p) {}
+
+    bool queueMessage(std::span<const uint8_t> msg) override { return path_->ch.rtx.queue(msg).has_value(); }
+    size_t inFlight() const override { return path_->ch.rtx.inFlight(); }
+
+private:
+    HostPath* path_;
+};
+
 // The host network state machine. Everything here runs on the UvSocket loop
 // thread (receive callback, housekeeping timer and posted tasks), except
 // run(), which owns the socket lifetime from the network thread.
@@ -168,6 +183,11 @@ private:
     bool stashFuture(HostSession& s, const std::vector<uint8_t>& msg, uint64_t now);
     void handleFileMessage(HostSession& s, std::vector<uint8_t>& msg, bool meta);
     void queueFileResume(HostSession& s, uint32_t fileId);
+    void handleDirListMessage(HostSession& s, std::vector<uint8_t>& msg);
+    void handleFileGetMessage(HostSession& s, std::vector<uint8_t>& msg);
+    void handleFileAckMessage(HostSession& s, std::vector<uint8_t>& msg);
+    void handleFileCtlMessage(HostSession& s, std::vector<uint8_t>& msg);
+    void handleFileOpMessage(HostSession& s, std::vector<uint8_t>& msg);
     void handleClipUpdate(HostSession& s, std::vector<uint8_t>& msg);
     void queueClipResult(HostSession& s, uint64_t clock, ClipStatus status);
     void publishClipToSession(HostSession& s, uint8_t mode, const std::string& utf8);
@@ -220,6 +240,10 @@ private:
     // Incoming file uploads keyed by (sessionNonce, fileId), retained across
     // brief disconnects for resume without collisions between clients.
     IncomingFileMap files;
+
+    // Directory listings and downloads of the file browser, one state per
+    // session.
+    FileBrowser browser;
 
     // Cursor shape/position mirror, throttled by housekeeping.
     uint64_t lastCursorPollUs = 0, lastCursorSendUs = 0;

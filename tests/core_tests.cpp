@@ -1717,6 +1717,196 @@ static void testV3AppMessages() {
 }
 
 // ---------------------------------------------------------------------------
+// File browser: shared FileMeta/FileChunk codec, listing, download, file ops
+// ---------------------------------------------------------------------------
+
+static void testFileBrowserProtocol() {
+    std::vector<uint8_t> buf(1 + kAllowAuthSize + 64 + kFilePathMax);
+
+    // FileMeta without a directory keeps the original layout byte for byte.
+    FileMetaMsg meta;
+    meta.auth = {3, 4};
+    meta.fileId = 0x01020304u;
+    meta.chunkCount = 2;
+    meta.fileSize = kFileChunkSize + 5;
+    meta.name = "ab";
+    size_t n = buildFileMeta(buf, meta);
+    CHECK(n == 1 + kFileMetaHeaderSize + 2);
+    CHECK(buf[0] == static_cast<uint8_t>(ReliableApp::FileMeta));
+    CHECK(buf[1] == 3 && buf[9] == 4);  // auth revisions, little-endian u64s
+    CHECK(buf[17] == 0x04 && buf[18] == 0x03 && buf[19] == 0x02 && buf[20] == 0x01);
+    CHECK(buf[21] == 2 && buf[22] == 0 && buf[23] == 0 && buf[24] == 0);  // chunkCount
+    CHECK(buf[33] == 2 && buf[34] == 0);                                  // nameLen
+    CHECK(buf[35] == 'a' && buf[36] == 'b');
+    FileMetaMsg parsed;
+    CHECK(parseFileMeta({buf.data(), n}, parsed) && parsed.dir.empty() && parsed.name == "ab" &&
+          parsed.fileId == 0x01020304u && parsed.chunkCount == 2 && parsed.fileSize == kFileChunkSize + 5 &&
+          parsed.auth.senderAllowRev == 3 && parsed.auth.receiverAllowRev == 4);
+
+    // With a directory: trailing dirLen(2) + dir after the name.
+    meta.dir = "C:\\Users\\me\\Downloads";
+    n = buildFileMeta(buf, meta);
+    CHECK(n == 1 + kFileMetaHeaderSize + 2 + 2 + meta.dir.size());
+    CHECK(parseFileMeta({buf.data(), n}, parsed) && parsed.dir == meta.dir);
+    CHECK(!parseFileMeta({buf.data(), n - 1}, parsed));  // truncated trailing field
+    FileMetaMsg bad = meta;
+    bad.name.clear();
+    CHECK(buildFileMeta(buf, bad) == 0);
+    bad = meta;
+    bad.name.assign(kFileMetaMaxName + 1, 'x');
+    CHECK(buildFileMeta(buf, bad) == 0);
+
+    // FileChunk: auth fileId chunkIndex data.
+    const std::vector<uint8_t> chunk = makeData(16, 3);
+    FileChunkMsg cm;
+    cm.auth = {5, 6};
+    cm.fileId = 9;
+    cm.chunkIndex = 0x0A0B0C0Du;
+    cm.data = chunk;
+    n = buildFileChunk(buf, cm);
+    CHECK(n == 1 + kFileChunkHeaderSize + chunk.size());
+    CHECK(buf[0] == static_cast<uint8_t>(ReliableApp::FileChunk));
+    CHECK(buf[17] == 9 && buf[21] == 0x0D && buf[22] == 0x0C && buf[23] == 0x0B && buf[24] == 0x0A);
+    FileChunkMsg pc;
+    CHECK(parseFileChunk({buf.data(), n}, pc) && pc.fileId == 9 && pc.chunkIndex == 0x0A0B0C0Du &&
+          pc.data.size() == chunk.size() && pc.auth.senderAllowRev == 5);
+
+    // DirList: auth requestId pathLen path.
+    DirListMsg dl;
+    dl.auth = {1, 2};
+    dl.requestId = 77;
+    dl.path = "/home/me";
+    n = buildDirList(buf, dl);
+    CHECK(n == 1 + kDirListHeaderSize + dl.path.size());
+    CHECK(buf[0] == static_cast<uint8_t>(ReliableApp::DirList));
+    CHECK(buf[17] == 77 && buf[21] == 8 && buf[23] == '/');
+    DirListMsg pd;
+    CHECK(parseDirList({buf.data(), n}, pd) && pd.requestId == 77 && pd.path == dl.path &&
+          pd.auth.receiverAllowRev == 2);
+    CHECK(!parseDirList({buf.data(), n - 1}, pd));
+    dl.path.assign(kFilePathMax + 1, 'p');
+    CHECK(buildDirList(buf, dl) == 0);
+
+    // DirListResult: requestId status last pathLen path entries.
+    DirListResultMsg res;
+    res.requestId = 5;
+    res.status = static_cast<uint8_t>(DirStatus::Ok);
+    res.last = true;
+    res.path = "/";
+    res.entries.push_back({static_cast<uint8_t>(DirEntryType::Directory), 0, 1700000000, "etc"});
+    res.entries.push_back({static_cast<uint8_t>(DirEntryType::File), 1234, 1700000001, "a.txt"});
+    n = buildDirListResult(buf, res);
+    CHECK(n == 1 + kDirListResultHeaderSize + 1 + 2 * kDirEntryHeaderSize + 3 + 5);
+    CHECK(buf[0] == static_cast<uint8_t>(ReliableApp::DirListResult));
+    CHECK(buf[1] == 5 && buf[5] == 0 && buf[6] == 1 && buf[7] == 1 && buf[8] == 0);
+    DirListResultMsg pr;
+    CHECK(parseDirListResult({buf.data(), n}, pr) && pr.last && pr.path == "/" && pr.entries.size() == 2 &&
+          pr.entries[1].name == "a.txt" && pr.entries[1].size == 1234 && pr.entries[1].mtimeSec == 1700000001 &&
+          pr.entries[0].type == static_cast<uint8_t>(DirEntryType::Directory));
+    res.entries[0].name.clear();
+    CHECK(buildDirListResult(buf, res) == 0);  // nameless entries never reach the wire
+    res.entries[0].name = "etc";
+    res.status = 9;
+    CHECK(buildDirListResult(buf, res) == 0);
+
+    // FileGet: auth transferId startChunk pathLen path.
+    FileGetMsg get;
+    get.auth = {1, 1};
+    get.transferId = 0x11223344u;
+    get.startChunk = 3;
+    get.path = "/tmp/x.bin";
+    n = buildFileGet(buf, get);
+    CHECK(n == 1 + kFileGetHeaderSize + get.path.size());
+    CHECK(buf[0] == static_cast<uint8_t>(ReliableApp::FileGet));
+    CHECK(buf[17] == 0x44 && buf[20] == 0x11 && buf[21] == 3 && buf[25] == 10);
+    FileGetMsg pg;
+    CHECK(parseFileGet({buf.data(), n}, pg) && pg.transferId == 0x11223344u && pg.startChunk == 3 &&
+          pg.path == get.path);
+
+    // FileGetMeta: transferId status chunkCount fileSize mtimeSec nameLen name.
+    FileGetMetaMsg gm;
+    gm.transferId = 8;
+    gm.status = static_cast<uint8_t>(FileGetStatus::Ok);
+    gm.chunkCount = 2;
+    gm.fileSize = kFileChunkSize + 1;
+    gm.mtimeSec = 42;
+    gm.name = "x.bin";
+    n = buildFileGetMeta(buf, gm);
+    CHECK(n == 1 + kFileGetMetaHeaderSize + gm.name.size());
+    FileGetMetaMsg pgm;
+    CHECK(parseFileGetMeta({buf.data(), n}, pgm) && pgm.transferId == 8 && pgm.chunkCount == 2 &&
+          pgm.fileSize == kFileChunkSize + 1 && pgm.mtimeSec == 42 && pgm.name == "x.bin");
+    gm.status = 7;
+    CHECK(buildFileGetMeta(buf, gm) == 0);
+
+    // FileData: transferId chunkIndex data.
+    FileDataMsg fd;
+    fd.transferId = 8;
+    fd.chunkIndex = 1;
+    fd.data = chunk;
+    n = buildFileData(buf, fd);
+    CHECK(n == 1 + kFileDataHeaderSize + chunk.size());
+    CHECK(buf[0] == static_cast<uint8_t>(ReliableApp::FileData));
+    FileDataMsg pfd;
+    CHECK(parseFileData({buf.data(), n}, pfd) && pfd.transferId == 8 && pfd.chunkIndex == 1 &&
+          pfd.data.size() == chunk.size());
+    fd.data = {};
+    CHECK(buildFileData(buf, fd) == 0);
+
+    // FileAck: transferId chunkIndex status.
+    n = buildFileAck(buf, 8, 1, 0);
+    CHECK(n == 1 + kFileAckBodySize);
+    FileAckMsg ack;
+    CHECK(parseFileAck({buf.data(), n}, ack) && ack.transferId == 8 && ack.chunkIndex == 1 && ack.status == 0);
+    CHECK(!parseFileAck({buf.data(), n - 1}, ack));
+
+    // FileCtl: auth transferId action.
+    FileCtlMsg ctl;
+    ctl.auth = {2, 2};
+    ctl.transferId = 8;
+    ctl.action = static_cast<uint8_t>(FileCtlAction::Pause);
+    n = buildFileCtl(buf, ctl);
+    CHECK(n == 1 + kFileCtlBodySize);
+    CHECK(buf[0] == static_cast<uint8_t>(ReliableApp::FileCtl) && buf[21] == 2);
+    FileCtlMsg pctl;
+    CHECK(parseFileCtl({buf.data(), n}, pctl) && pctl.transferId == 8 && pctl.action == 2);
+    ctl.action = 4;
+    CHECK(buildFileCtl(buf, ctl) == 0);
+
+    // FileOp: auth requestId op pathLen path argLen arg.
+    FileOpMsg op;
+    op.auth = {1, 1};
+    op.requestId = 3;
+    op.op = static_cast<uint8_t>(FileOpKind::Rename);
+    op.path = "/tmp/a.txt";
+    op.arg = "b.txt";
+    n = buildFileOp(buf, op);
+    CHECK(n == 1 + kFileOpHeaderSize + op.path.size() + op.arg.size());
+    CHECK(buf[0] == static_cast<uint8_t>(ReliableApp::FileOp) && buf[21] == 2);
+    FileOpMsg pop;
+    CHECK(parseFileOp({buf.data(), n}, pop) && pop.requestId == 3 && pop.op == 2 && pop.path == op.path &&
+          pop.arg == op.arg);
+    op.op = 0;
+    CHECK(buildFileOp(buf, op) == 0);
+    op.op = static_cast<uint8_t>(FileOpKind::Mkdir);
+    op.arg.clear();
+    n = buildFileOp(buf, op);
+    CHECK(parseFileOp({buf.data(), n}, pop) && pop.arg.empty());
+
+    // FileOpResult: requestId status.
+    n = buildFileOpResult(buf, 3, FileOpStatus::NotEmpty);
+    CHECK(n == 1 + kFileOpResultBodySize);
+    FileOpResultMsg por;
+    CHECK(parseFileOpResult({buf.data(), n}, por) && por.requestId == 3 && por.status == 3);
+
+    // Permission bits: browse and modify are defined allow bits; the clip PNG
+    // bit stays capability-only and is rejected inside an allow mask.
+    CHECK((kCapFileBrowse | kCapFileModify) == 0x300 && kCapsDefined == 0x37F);
+    CHECK(allowWithinCaps(kCapsDefined, kCapFileBrowse | kCapFileModify | kCapFileUpload));
+    CHECK(!allowWithinCaps(kCapsDefined, kCapClipPng));
+}
+
+// ---------------------------------------------------------------------------
 // v3: control-channel pointer move and probes
 // ---------------------------------------------------------------------------
 
@@ -2449,6 +2639,7 @@ int main() {
     testSessionGrantWire();
     testManagedOpenProof();
     testV3AppMessages();
+    testFileBrowserProtocol();
     testV3PointerAndProbe();
     testV3AuthzLedger();
     testV3HostSlot();

@@ -583,8 +583,8 @@ void StreamClient::NetSession::dispatchControlRecord(Candidate& c, const uint8_t
     case ControlType::ReliableAck: {
         if (&c != active && &c != pending)
             break;
-        if (const auto done = c.ch.receiveAck(r); done && &c == active && fileSend)
-            fileSend->onChunkAcked(*done, nowUs());  // frees a file window slot, keeps write confirmation pending
+        if (const auto done = c.ch.receiveAck(r); done && &c == active)
+            onReliableAck(*done, nowUs());  // frees a file window slot, keeps write confirmation pending
         break;
     }
     default: break;

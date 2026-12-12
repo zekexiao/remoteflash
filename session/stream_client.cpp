@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 
 #include "remoteflash/clipboard_transfer.h"
 #include "remoteflash/log.h"
@@ -193,10 +194,23 @@ void StreamClient::stop() {
     {
         std::lock_guard lk(fileMutex_);
         fileActiveName_.clear();
+        fileQueue_.clear();
+    }
+    {
+        // The file browser queues and the transfer table are per session:
+        // a new session starts with an empty table.
+        std::lock_guard lk(fileBrowserMutex_);
+        dirRequests_.clear();
+        dirResults_.clear();
+        fileOpRequests_.clear();
+        fileOpResults_.clear();
+        transferCommands_.clear();
+        transferRows_.clear();
     }
     fileFailReason = kFileFailNone;
     fileBytesDone = 0;
     fileBytesTotal = 0;
+    fileQueueCount = 0;
     stats.cursorReceived = false;
     stats.cursorVisible = false;
     stats.activated = false;
@@ -440,14 +454,196 @@ void StreamClient::setCodecCaps(uint8_t caps) {
 }
 
 void StreamClient::sendFile(std::string path) {
-    std::lock_guard lk(fileMutex_);
-    fileQueue_.push_back(std::move(path));
-    fileQueueCount.store(static_cast<uint32_t>(fileQueue_.size()));
+    // The legacy entry point is an upload into the host's default receive
+    // directory: the transfer table takes it from here.
+    startUpload(std::move(path), {});
 }
 
 std::string StreamClient::currentFileName() {
     std::lock_guard lk(fileMutex_);
     return fileActiveName_;
+}
+
+// ----------------------------------------------------------------------
+// Remote file browser: listings, transfers and host-side file operations
+// ----------------------------------------------------------------------
+
+void StreamClient::trimTransferRows() {
+    // The table keeps finished rows until the UI clears them. A session that
+    // never does must not grow it without bound: the oldest finished rows go
+    // first and running transfers are never touched.
+    constexpr size_t kMaxRows = 256;
+    if (transferRows_.size() < kMaxRows)
+        return;
+    size_t excess = transferRows_.size() - kMaxRows + 1;
+    std::erase_if(transferRows_, [&excess](const TransferRow& r) {
+        if (excess == 0)
+            return false;
+        const bool finished = r.state == kTransferDone || r.state == kTransferFailed || r.state == kTransferCancelled;
+        if (!finished)
+            return false;
+        --excess;
+        return true;
+    });
+}
+
+uint32_t StreamClient::allocTransferId() {
+    uint32_t id = nextTransferId_.fetch_add(1, std::memory_order_relaxed);
+    if (id == 0)  // 0 is reserved for "no transfer"
+        id = nextTransferId_.fetch_add(1, std::memory_order_relaxed);
+    return id;
+}
+
+uint32_t StreamClient::requestDirList(std::string path) {
+    std::lock_guard lk(fileBrowserMutex_);
+    uint32_t id = nextRequestId_++;
+    if (id == 0)
+        id = nextRequestId_++;
+    dirRequests_.push_back({id, std::move(path)});
+    // Only the newest request matters: the network thread drops the one
+    // before it, so a burst of requests cannot pile up here.
+    while (dirRequests_.size() > 8)
+        dirRequests_.pop_front();
+    return id;
+}
+
+std::optional<StreamClient::DirListing> StreamClient::fetchDirListing() {
+    std::lock_guard lk(fileBrowserMutex_);
+    if (dirResults_.empty())
+        return std::nullopt;
+    DirListing out = std::move(dirResults_.front());
+    dirResults_.pop_front();
+    return out;
+}
+
+uint32_t StreamClient::startUpload(std::string localPath, std::string remoteDir) {
+    std::lock_guard lk(fileBrowserMutex_);
+    const uint32_t id = allocTransferId();
+    TransferRow row;
+    row.id = id;
+    row.state = kTransferQueued;
+    row.localPath = std::move(localPath);
+    row.remotePath = std::move(remoteDir);
+    row.name = std::filesystem::path(row.localPath).filename().string();
+    if (row.name.size() > kFileMetaMaxName)
+        row.name.resize(kFileMetaMaxName);
+    trimTransferRows();
+    transferRows_.push_back(std::move(row));
+    return id;
+}
+
+uint32_t StreamClient::startDownload(std::string remotePath, std::string localPath) {
+    std::lock_guard lk(fileBrowserMutex_);
+    const uint32_t id = allocTransferId();
+    TransferRow row;
+    row.id = id;
+    row.download = true;
+    row.state = kTransferQueued;
+    row.remotePath = std::move(remotePath);
+    row.localPath = std::move(localPath);
+    row.name = std::filesystem::path(row.remotePath).filename().string();
+    if (row.name.size() > kFileMetaMaxName)
+        row.name.resize(kFileMetaMaxName);
+    trimTransferRows();
+    transferRows_.push_back(std::move(row));
+    return id;
+}
+
+void StreamClient::pauseTransfer(uint32_t id) {
+    std::lock_guard lk(fileBrowserMutex_);
+    transferCommands_.push_back({static_cast<uint8_t>(FileCtlAction::Pause), id});
+}
+
+void StreamClient::resumeTransfer(uint32_t id) {
+    std::lock_guard lk(fileBrowserMutex_);
+    transferCommands_.push_back({static_cast<uint8_t>(FileCtlAction::Resume), id});
+}
+
+void StreamClient::cancelTransfer(uint32_t id) {
+    std::lock_guard lk(fileBrowserMutex_);
+    transferCommands_.push_back({static_cast<uint8_t>(FileCtlAction::Cancel), id});
+}
+
+std::vector<StreamClient::TransferInfo> StreamClient::transfers() const {
+    std::lock_guard lk(fileBrowserMutex_);
+    std::vector<TransferInfo> out;
+    out.reserve(transferRows_.size());
+    for (const auto& r : transferRows_) {
+        TransferInfo info;
+        info.id = r.id;
+        info.download = r.download;
+        info.state = r.state;
+        info.fail = r.fail;
+        info.name = r.name;
+        info.localPath = r.localPath;
+        info.remotePath = r.remotePath;
+        info.size = r.size;
+        info.done = r.done;
+        out.push_back(std::move(info));
+    }
+    return out;
+}
+
+void StreamClient::clearFinishedTransfers() {
+    std::lock_guard lk(fileBrowserMutex_);
+    std::erase_if(transferRows_, [](const TransferRow& r) {
+        return r.state == kTransferDone || r.state == kTransferFailed || r.state == kTransferCancelled;
+    });
+}
+
+uint32_t StreamClient::queueFileOp(uint8_t op, std::string path, std::string arg) {
+    std::lock_guard lk(fileBrowserMutex_);
+    uint32_t id = nextRequestId_++;
+    if (id == 0)
+        id = nextRequestId_++;
+    fileOpRequests_.push_back({id, op, std::move(path), std::move(arg)});
+    while (fileOpRequests_.size() > 32)
+        fileOpRequests_.pop_front();
+    return id;
+}
+
+uint32_t StreamClient::requestDelete(std::string path) {
+    return queueFileOp(static_cast<uint8_t>(FileOpKind::Delete), std::move(path), {});
+}
+
+uint32_t StreamClient::requestRename(std::string path, std::string newName) {
+    return queueFileOp(static_cast<uint8_t>(FileOpKind::Rename), std::move(path), std::move(newName));
+}
+
+uint32_t StreamClient::requestMkdir(std::string path) {
+    return queueFileOp(static_cast<uint8_t>(FileOpKind::Mkdir), std::move(path), {});
+}
+
+std::optional<FileOpResultMsg> StreamClient::fetchFileOpResult() {
+    std::lock_guard lk(fileBrowserMutex_);
+    if (fileOpResults_.empty())
+        return std::nullopt;
+    FileOpResultMsg out = fileOpResults_.front();
+    fileOpResults_.pop_front();
+    return out;
+}
+
+void StreamClient::setTransferState(uint32_t id, int state, int fail) {
+    std::lock_guard lk(fileBrowserMutex_);
+    for (auto& r : transferRows_) {
+        if (r.id != id)
+            continue;
+        r.state = state;
+        r.fail = fail;
+        return;
+    }
+}
+
+void StreamClient::setTransferProgress(uint32_t id, uint64_t done, uint64_t size) {
+    std::lock_guard lk(fileBrowserMutex_);
+    for (auto& r : transferRows_) {
+        if (r.id != id)
+            continue;
+        r.done = done;
+        if (size != 0)
+            r.size = size;
+        return;
+    }
 }
 
 }  // namespace remoteflash

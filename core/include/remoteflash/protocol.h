@@ -8,6 +8,8 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include "remoteflash/crypto.h"
 
@@ -64,6 +66,19 @@ enum class ReliableApp : uint8_t {
     FileResume = 12, // host -> client: which chunks of an upload it already holds
     HostInfo = 13,   // host -> client: runtime info (version, capture, encoder, local IP)
     ManagedOpen = 14, // controller -> managed host only
+    // File browser, additive on top of the upload tags above. A peer that does
+    // not know a tag drops it, and the client only offers the matching
+    // permission bits to a host whose SessionOpen reply advertises them, so an
+    // older endpoint never sees an unknown bit or an unknown tag.
+    DirList = 15,       // client -> host: list one directory
+    DirListResult = 16, // host -> client: one page of a listing, `last` ends it
+    FileGet = 17,       // client -> host: start or resume a download
+    FileGetMeta = 18,   // host -> client: download status, size and name
+    FileData = 19,      // host -> client: one chunk of a download
+    FileAck = 20,       // client -> host: a download chunk was written
+    FileCtl = 21,       // client -> host: cancel, pause or resume a transfer
+    FileOp = 22,        // client -> host: delete, rename, mkdir
+    FileOpResult = 23,  // host -> client: result of one FileOp
 };
 // clang-format on
 
@@ -78,7 +93,12 @@ inline constexpr uint32_t kCapClipToHost = 1u << 3;    // client -> host clipboa
 inline constexpr uint32_t kCapClipFromHost = 1u << 4;  // host -> client clipboard write
 inline constexpr uint32_t kCapPasteVersioned = 1u << 5; // Paste of a named clipboard version
 inline constexpr uint32_t kCapFileUpload = 1u << 6;    // client -> host file transfer
-inline constexpr uint32_t kCapsDefined = (1u << 7) - 1;
+inline constexpr uint32_t kCapFileBrowse = 1u << 8;    // list host directories, download files
+inline constexpr uint32_t kCapFileModify = 1u << 9;    // delete, rename, create directories
+// Every bit an Allow may carry: bits 0..6 and 8..9. Bit 7 is deliberately
+// absent - it is the capability-only clip PNG bit below and must never be
+// allowed through Allow.
+inline constexpr uint32_t kCapsDefined = ((1u << 10) - 1) & ~(1u << 7);
 // Capability only: never put this bit in Allow. Image transfer also requires
 // the existing directional clipboard permission, including on managed hosts.
 inline constexpr uint32_t kCapClipPng = 1u << 7;
@@ -300,6 +320,149 @@ struct FileResumeMsg {
     bool last = false;
     std::span<const uint8_t> bitmap;
 };
+
+// Shared FileMeta / FileChunk codec. FileMeta grew an OPTIONAL trailing target
+// directory (dirLen(2) dir) after the name: a host that predates it ignores
+// the trailing bytes and keeps receiving into its default directory, so an
+// upload to an older host degrades instead of failing. An empty `dir` omits
+// the field entirely.
+struct FileMetaMsg {
+    AllowAuth auth;
+    uint32_t fileId = 0;
+    uint32_t chunkCount = 0;
+    uint64_t fileSize = 0;
+    std::string name;
+    std::string dir;
+};
+inline constexpr size_t kFileMetaHeaderSize = kAllowAuthSize + 4 + 4 + 8 + 2;
+
+struct FileChunkMsg {
+    AllowAuth auth;
+    uint32_t fileId = 0;
+    uint32_t chunkIndex = 0;
+    std::span<const uint8_t> data;
+};
+inline constexpr size_t kFileChunkHeaderSize = kAllowAuthSize + 4 + 4;
+
+// ---------------------------------------------------------------------------
+// File browser: directory listing, download, file operations
+// ---------------------------------------------------------------------------
+//
+// Paths are UTF-8 and must be absolute host paths; an empty path asks for the
+// host's root view (drive letters on Windows, "/" elsewhere). The host
+// canonicalizes every path before using it, and names inside a listing or a
+// rename never contain a separator.
+//
+// DirList payload: auth(16) requestId(4) pathLen(2) path
+// DirListResult payload: requestId(4) status(1) last(1) pathLen(2) path
+//                        entries{ type(1) size(8) mtimeSec(8) nameLen(2) name }
+// FileGet payload: auth(16) transferId(4) startChunk(4) pathLen(2) path
+// FileGetMeta payload: transferId(4) status(1) chunkCount(4) fileSize(8)
+//                      mtimeSec(8) nameLen(2) name
+// FileData payload: transferId(4) chunkIndex(4) data
+// FileAck payload: transferId(4) chunkIndex(4) status(1)
+// FileCtl payload: auth(16) transferId(4) action(1)
+// FileOp payload: auth(16) requestId(4) op(1) pathLen(2) path argLen(2) arg
+// FileOpResult payload: requestId(4) status(1)
+inline constexpr size_t kFilePathMax = 4096;
+
+enum class DirStatus : uint8_t { Ok = 0, Denied = 1, NotFound = 2, NotADirectory = 3, Failed = 4 };
+enum class DirEntryType : uint8_t { File = 1, Directory = 2, Symlink = 3, Other = 4 };
+
+struct DirListMsg {
+    AllowAuth auth;
+    uint32_t requestId = 0;
+    std::string path;
+};
+inline constexpr size_t kDirListHeaderSize = kAllowAuthSize + 4 + 2;
+
+// One page of a listing. A directory travels as one or more pages with the
+// same requestId; `last` marks the final page (an empty directory is a single
+// empty page). `path` is the canonical directory the host actually listed.
+struct DirEntry {
+    uint8_t type = 0;  // DirEntryType
+    uint64_t size = 0;
+    uint64_t mtimeSec = 0;  // seconds since the Unix epoch
+    std::string name;
+};
+inline constexpr size_t kDirEntryHeaderSize = 1 + 8 + 8 + 2;
+struct DirListResultMsg {
+    uint32_t requestId = 0;
+    uint8_t status = 0;  // DirStatus
+    bool last = false;
+    std::string path;
+    std::vector<DirEntry> entries;
+};
+inline constexpr size_t kDirListResultHeaderSize = 4 + 1 + 1 + 2;
+// Whole-message cap (tag + header + path + entries), inside the reliable
+// layer's 61440-byte message limit with room for the longest path.
+inline constexpr size_t kDirListResultMax = 56 * 1024;
+
+enum class FileGetStatus : uint8_t { Ok = 0, Denied = 1, NotFound = 2, NotAFile = 3, Failed = 4 };
+
+struct FileGetMsg {
+    AllowAuth auth;
+    uint32_t transferId = 0;
+    uint32_t startChunk = 0;  // first chunk the client still needs (resume)
+    std::string path;
+};
+inline constexpr size_t kFileGetHeaderSize = kAllowAuthSize + 4 + 4 + 2;
+
+struct FileGetMetaMsg {
+    uint32_t transferId = 0;
+    uint8_t status = 0;  // FileGetStatus
+    uint32_t chunkCount = 0;
+    uint64_t fileSize = 0;
+    uint64_t mtimeSec = 0;
+    std::string name;
+};
+inline constexpr size_t kFileGetMetaHeaderSize = 4 + 1 + 4 + 8 + 8 + 2;
+
+struct FileDataMsg {
+    uint32_t transferId = 0;
+    uint32_t chunkIndex = 0;
+    std::span<const uint8_t> data;  // at most kFileChunkSize bytes
+};
+inline constexpr size_t kFileDataHeaderSize = 4 + 4;
+
+// Client -> host download flow control: the chunk was written (status 0) or
+// could not be written (status 1, the host stops the transfer).
+struct FileAckMsg {
+    uint32_t transferId = 0;
+    uint32_t chunkIndex = 0;
+    uint8_t status = 0;
+};
+inline constexpr size_t kFileAckBodySize = 9;
+
+enum class FileCtlAction : uint8_t { Cancel = 1, Pause = 2, Resume = 3 };
+
+struct FileCtlMsg {
+    AllowAuth auth;
+    uint32_t transferId = 0;  // upload fileId or download transferId
+    uint8_t action = 0;       // FileCtlAction
+};
+inline constexpr size_t kFileCtlBodySize = kAllowAuthSize + 4 + 1;
+
+enum class FileOpKind : uint8_t { Delete = 1, Rename = 2, Mkdir = 3 };
+enum class FileOpStatus : uint8_t { Ok = 0, Denied = 1, NotFound = 2, NotEmpty = 3, Exists = 4, Failed = 5 };
+
+// Delete removes a file or an EMPTY directory; a non-empty directory answers
+// NotEmpty (there is no recursive delete). Rename takes a single-component new
+// name in the same directory and never overwrites an existing entry.
+struct FileOpMsg {
+    AllowAuth auth;
+    uint32_t requestId = 0;
+    uint8_t op = 0;  // FileOpKind
+    std::string path;
+    std::string arg;  // new name for Rename; empty otherwise
+};
+inline constexpr size_t kFileOpHeaderSize = kAllowAuthSize + 4 + 1 + 2 + 2;
+
+struct FileOpResultMsg {
+    uint32_t requestId = 0;
+    uint8_t status = 0;  // FileOpStatus
+};
+inline constexpr size_t kFileOpResultBodySize = 5;
 
 // ---------------------------------------------------------------------------
 // Full-load path probe (§ 首帧超时与满载 UDP 探测)
@@ -534,10 +697,13 @@ public:
             ok_ = false;
             return;
         }
-        if (!b.empty()) {
+        // A caller may hand over bytes that already sit at the write position
+        // (the host builds a chunk in place). Copying a range onto itself is
+        // undefined behaviour, so that case only advances the cursor.
+        if (!b.empty() && p_ != b.data()) {
             std::memcpy(p_, b.data(), b.size());
-            p_ += b.size();
         }
+        p_ += b.size();
     }
     bool ok() const { return ok_; }
     size_t size() const { return static_cast<size_t>(p_ - begin_); }
@@ -1220,6 +1386,312 @@ inline bool parseFileResume(std::span<const uint8_t> msg, FileResumeMsg& out) {
     out.last = last == 1;
     out.bitmap = r.rest();
     return r.ok() && last <= 1;
+}
+
+// ---------------------------------------------------------------------------
+// File browser builders and parsers
+// ---------------------------------------------------------------------------
+
+namespace protocol_detail {
+
+inline std::span<const uint8_t> textBytes(std::string_view text) {
+    return {reinterpret_cast<const uint8_t*>(text.data()), text.size()};
+}
+
+}  // namespace protocol_detail
+
+inline size_t buildFileMeta(std::span<uint8_t> out, const FileMetaMsg& m) {
+    if (m.name.empty() || m.name.size() > kFileMetaMaxName || m.dir.size() > kFilePathMax)
+        return 0;
+    ByteWriter w(out);
+    w.put(static_cast<uint8_t>(ReliableApp::FileMeta));
+    write(w, m.auth);
+    w.put(m.fileId, m.chunkCount, m.fileSize, static_cast<uint16_t>(m.name.size()));
+    w.putBytes(protocol_detail::textBytes(m.name));
+    if (!m.dir.empty()) {
+        w.put(static_cast<uint16_t>(m.dir.size()));
+        w.putBytes(protocol_detail::textBytes(m.dir));
+    }
+    return w.ok() ? w.size() : 0;
+}
+
+// The trailing directory is optional: a message that ends after the name
+// keeps the original layout, which is what an older host expects.
+inline bool parseFileMeta(std::span<const uint8_t> msg, FileMetaMsg& out) {
+    if (msg.size() < 1 + kFileMetaHeaderSize || msg[0] != static_cast<uint8_t>(ReliableApp::FileMeta))
+        return false;
+    ByteReader r(msg.subspan(1));
+    FileMetaMsg parsed;
+    if (!read(r, parsed.auth) || !r.get(parsed.fileId, parsed.chunkCount, parsed.fileSize))
+        return false;
+    const uint16_t nameLen = r.get<uint16_t>();
+    if (!r.ok() || nameLen == 0 || nameLen > kFileMetaMaxName || r.rest().size() < nameLen)
+        return false;
+    parsed.name.assign(reinterpret_cast<const char*>(r.rest().data()), nameLen);
+    if (!r.take(nameLen))
+        return false;
+    if (!r.rest().empty()) {
+        const uint16_t dirLen = r.get<uint16_t>();
+        if (!r.ok() || dirLen == 0 || dirLen > kFilePathMax || r.rest().size() != dirLen)
+            return false;
+        parsed.dir.assign(reinterpret_cast<const char*>(r.rest().data()), dirLen);
+    }
+    out = std::move(parsed);
+    return true;
+}
+
+inline size_t buildFileChunk(std::span<uint8_t> out, const FileChunkMsg& m) {
+    if (m.data.empty() || m.data.size() > kFileChunkSize)
+        return 0;
+    ByteWriter w(out);
+    w.put(static_cast<uint8_t>(ReliableApp::FileChunk));
+    write(w, m.auth);
+    w.put(m.fileId, m.chunkIndex, m.data);
+    return w.ok() ? w.size() : 0;
+}
+
+inline bool parseFileChunk(std::span<const uint8_t> msg, FileChunkMsg& out) {
+    if (msg.size() < 1 + kFileChunkHeaderSize || msg[0] != static_cast<uint8_t>(ReliableApp::FileChunk))
+        return false;
+    ByteReader r(msg.subspan(1));
+    FileChunkMsg parsed;
+    if (!read(r, parsed.auth) || !r.get(parsed.fileId, parsed.chunkIndex))
+        return false;
+    parsed.data = r.rest();
+    if (parsed.data.empty() || parsed.data.size() > kFileChunkSize)
+        return false;
+    out = parsed;
+    return true;
+}
+
+inline size_t buildDirList(std::span<uint8_t> out, const DirListMsg& m) {
+    if (m.path.size() > kFilePathMax)
+        return 0;
+    ByteWriter w(out);
+    w.put(static_cast<uint8_t>(ReliableApp::DirList));
+    write(w, m.auth);
+    w.put(m.requestId, static_cast<uint16_t>(m.path.size()));
+    w.putBytes(protocol_detail::textBytes(m.path));
+    return w.ok() ? w.size() : 0;
+}
+
+inline bool parseDirList(std::span<const uint8_t> msg, DirListMsg& out) {
+    if (msg.size() < 1 + kDirListHeaderSize || msg[0] != static_cast<uint8_t>(ReliableApp::DirList))
+        return false;
+    ByteReader r(msg.subspan(1));
+    DirListMsg parsed;
+    if (!read(r, parsed.auth) || !r.get(parsed.requestId))
+        return false;
+    const uint16_t pathLen = r.get<uint16_t>();
+    if (!r.ok() || pathLen > kFilePathMax || r.rest().size() != pathLen)
+        return false;
+    parsed.path.assign(reinterpret_cast<const char*>(r.rest().data()), pathLen);
+    out = std::move(parsed);
+    return true;
+}
+
+inline size_t buildDirListResult(std::span<uint8_t> out, const DirListResultMsg& m) {
+    if (m.path.size() > kFilePathMax || m.status > static_cast<uint8_t>(DirStatus::Failed))
+        return 0;
+    size_t need = 1 + kDirListResultHeaderSize + m.path.size();
+    for (const auto& e : m.entries) {
+        if (e.type < static_cast<uint8_t>(DirEntryType::File) || e.type > static_cast<uint8_t>(DirEntryType::Other) ||
+            e.name.empty() || e.name.size() > kFileMetaMaxName)
+            return 0;
+        need += kDirEntryHeaderSize + e.name.size();
+    }
+    if (need > kDirListResultMax || need > out.size())
+        return 0;
+    ByteWriter w(out);
+    w.put(static_cast<uint8_t>(ReliableApp::DirListResult), m.requestId, m.status, static_cast<uint8_t>(m.last ? 1 : 0),
+          static_cast<uint16_t>(m.path.size()));
+    w.putBytes(protocol_detail::textBytes(m.path));
+    for (const auto& e : m.entries) {
+        w.put(e.type, e.size, e.mtimeSec, static_cast<uint16_t>(e.name.size()));
+        w.putBytes(protocol_detail::textBytes(e.name));
+    }
+    return w.ok() ? w.size() : 0;
+}
+
+inline bool parseDirListResult(std::span<const uint8_t> msg, DirListResultMsg& out) {
+    if (msg.size() < 1 + kDirListResultHeaderSize || msg.size() > kDirListResultMax ||
+        msg[0] != static_cast<uint8_t>(ReliableApp::DirListResult))
+        return false;
+    ByteReader r(msg.subspan(1));
+    DirListResultMsg parsed;
+    uint8_t last = 0;
+    if (!r.get(parsed.requestId, parsed.status, last))
+        return false;
+    if (last > 1 || parsed.status > static_cast<uint8_t>(DirStatus::Failed))
+        return false;
+    parsed.last = last == 1;
+    const uint16_t pathLen = r.get<uint16_t>();
+    if (!r.ok() || pathLen > kFilePathMax || r.rest().size() < pathLen)
+        return false;
+    parsed.path.assign(reinterpret_cast<const char*>(r.rest().data()), pathLen);
+    if (!r.take(pathLen))
+        return false;
+    while (!r.rest().empty()) {
+        DirEntry e;
+        uint16_t nameLen = 0;
+        if (!r.get(e.type, e.size, e.mtimeSec, nameLen))
+            return false;
+        if (e.type < static_cast<uint8_t>(DirEntryType::File) || e.type > static_cast<uint8_t>(DirEntryType::Other) ||
+            nameLen == 0 || nameLen > kFileMetaMaxName || r.rest().size() < nameLen)
+            return false;
+        e.name.assign(reinterpret_cast<const char*>(r.rest().data()), nameLen);
+        if (!r.take(nameLen))
+            return false;
+        parsed.entries.push_back(std::move(e));
+    }
+    out = std::move(parsed);
+    return true;
+}
+
+inline size_t buildFileGet(std::span<uint8_t> out, const FileGetMsg& m) {
+    if (m.path.empty() || m.path.size() > kFilePathMax)
+        return 0;
+    ByteWriter w(out);
+    w.put(static_cast<uint8_t>(ReliableApp::FileGet));
+    write(w, m.auth);
+    w.put(m.transferId, m.startChunk, static_cast<uint16_t>(m.path.size()));
+    w.putBytes(protocol_detail::textBytes(m.path));
+    return w.ok() ? w.size() : 0;
+}
+
+inline bool parseFileGet(std::span<const uint8_t> msg, FileGetMsg& out) {
+    if (msg.size() < 1 + kFileGetHeaderSize || msg[0] != static_cast<uint8_t>(ReliableApp::FileGet))
+        return false;
+    ByteReader r(msg.subspan(1));
+    FileGetMsg parsed;
+    if (!read(r, parsed.auth) || !r.get(parsed.transferId, parsed.startChunk))
+        return false;
+    const uint16_t pathLen = r.get<uint16_t>();
+    if (!r.ok() || pathLen == 0 || pathLen > kFilePathMax || r.rest().size() != pathLen)
+        return false;
+    parsed.path.assign(reinterpret_cast<const char*>(r.rest().data()), pathLen);
+    out = std::move(parsed);
+    return true;
+}
+
+inline size_t buildFileGetMeta(std::span<uint8_t> out, const FileGetMetaMsg& m) {
+    if (m.name.size() > kFileMetaMaxName || m.status > static_cast<uint8_t>(FileGetStatus::Failed))
+        return 0;
+    ByteWriter w(out);
+    w.put(static_cast<uint8_t>(ReliableApp::FileGetMeta), m.transferId, m.status, m.chunkCount, m.fileSize, m.mtimeSec,
+          static_cast<uint16_t>(m.name.size()));
+    w.putBytes(protocol_detail::textBytes(m.name));
+    return w.ok() ? w.size() : 0;
+}
+
+inline bool parseFileGetMeta(std::span<const uint8_t> msg, FileGetMetaMsg& out) {
+    if (msg.size() < 1 + kFileGetMetaHeaderSize || msg[0] != static_cast<uint8_t>(ReliableApp::FileGetMeta))
+        return false;
+    ByteReader r(msg.subspan(1));
+    FileGetMetaMsg parsed;
+    if (!r.get(parsed.transferId, parsed.status, parsed.chunkCount, parsed.fileSize, parsed.mtimeSec))
+        return false;
+    if (parsed.status > static_cast<uint8_t>(FileGetStatus::Failed))
+        return false;
+    const uint16_t nameLen = r.get<uint16_t>();
+    if (!r.ok() || nameLen > kFileMetaMaxName || r.rest().size() != nameLen)
+        return false;
+    parsed.name.assign(reinterpret_cast<const char*>(r.rest().data()), nameLen);
+    out = std::move(parsed);
+    return true;
+}
+
+inline size_t buildFileData(std::span<uint8_t> out, const FileDataMsg& m) {
+    if (m.data.empty() || m.data.size() > kFileChunkSize)
+        return 0;
+    ByteWriter w(out);
+    w.put(static_cast<uint8_t>(ReliableApp::FileData), m.transferId, m.chunkIndex, m.data);
+    return w.ok() ? w.size() : 0;
+}
+
+inline bool parseFileData(std::span<const uint8_t> msg, FileDataMsg& out) {
+    if (msg.size() <= 1 + kFileDataHeaderSize || msg.size() > 1 + kFileDataHeaderSize + kFileChunkSize ||
+        msg[0] != static_cast<uint8_t>(ReliableApp::FileData))
+        return false;
+    ByteReader r(msg.subspan(1));
+    FileDataMsg parsed;
+    if (!r.get(parsed.transferId, parsed.chunkIndex))
+        return false;
+    parsed.data = r.rest();
+    out = parsed;
+    return true;
+}
+
+inline size_t buildFileAck(std::span<uint8_t> out, uint32_t transferId, uint32_t chunkIndex, uint8_t status) {
+    return protocol_detail::writeFields(out, ReliableApp::FileAck, transferId, chunkIndex, status);
+}
+
+inline bool parseFileAck(std::span<const uint8_t> msg, FileAckMsg& out) {
+    return !msg.empty() && msg[0] == static_cast<uint8_t>(ReliableApp::FileAck) &&
+           protocol_detail::readTaggedBody<kFileAckBodySize>(msg, out.transferId, out.chunkIndex, out.status) &&
+           out.status <= 1;
+}
+
+inline size_t buildFileCtl(std::span<uint8_t> out, const FileCtlMsg& m) {
+    if (m.action < static_cast<uint8_t>(FileCtlAction::Cancel) ||
+        m.action > static_cast<uint8_t>(FileCtlAction::Resume))
+        return 0;
+    return protocol_detail::writeFields(out, ReliableApp::FileCtl, m.auth.senderAllowRev, m.auth.receiverAllowRev,
+                                        m.transferId, m.action);
+}
+
+inline bool parseFileCtl(std::span<const uint8_t> msg, FileCtlMsg& out) {
+    return !msg.empty() && msg[0] == static_cast<uint8_t>(ReliableApp::FileCtl) &&
+           protocol_detail::readTaggedBody<kFileCtlBodySize>(msg, out.auth.senderAllowRev, out.auth.receiverAllowRev,
+                                                             out.transferId, out.action) &&
+           out.action >= static_cast<uint8_t>(FileCtlAction::Cancel) &&
+           out.action <= static_cast<uint8_t>(FileCtlAction::Resume);
+}
+
+inline size_t buildFileOp(std::span<uint8_t> out, const FileOpMsg& m) {
+    if (m.op < static_cast<uint8_t>(FileOpKind::Delete) || m.op > static_cast<uint8_t>(FileOpKind::Mkdir) ||
+        m.path.empty() || m.path.size() > kFilePathMax || m.arg.size() > kFileMetaMaxName)
+        return 0;
+    ByteWriter w(out);
+    w.put(static_cast<uint8_t>(ReliableApp::FileOp));
+    write(w, m.auth);
+    w.put(m.requestId, m.op, static_cast<uint16_t>(m.path.size()));
+    w.putBytes(protocol_detail::textBytes(m.path));
+    w.put(static_cast<uint16_t>(m.arg.size()));
+    w.putBytes(protocol_detail::textBytes(m.arg));
+    return w.ok() ? w.size() : 0;
+}
+
+inline bool parseFileOp(std::span<const uint8_t> msg, FileOpMsg& out) {
+    if (msg.size() < 1 + kFileOpHeaderSize || msg[0] != static_cast<uint8_t>(ReliableApp::FileOp))
+        return false;
+    ByteReader r(msg.subspan(1));
+    FileOpMsg parsed;
+    if (!read(r, parsed.auth) || !r.get(parsed.requestId, parsed.op))
+        return false;
+    if (parsed.op < static_cast<uint8_t>(FileOpKind::Delete) || parsed.op > static_cast<uint8_t>(FileOpKind::Mkdir))
+        return false;
+    const uint16_t pathLen = r.get<uint16_t>();
+    if (!r.ok() || pathLen == 0 || pathLen > kFilePathMax || r.rest().size() < pathLen)
+        return false;
+    parsed.path.assign(reinterpret_cast<const char*>(r.rest().data()), pathLen);
+    if (!r.take(pathLen))
+        return false;
+    const uint16_t argLen = r.get<uint16_t>();
+    if (!r.ok() || argLen > kFileMetaMaxName || r.rest().size() != argLen)
+        return false;
+    parsed.arg.assign(reinterpret_cast<const char*>(r.rest().data()), argLen);
+    out = std::move(parsed);
+    return true;
+}
+
+inline size_t buildFileOpResult(std::span<uint8_t> out, uint32_t requestId, FileOpStatus status) {
+    return protocol_detail::writeFields(out, ReliableApp::FileOpResult, requestId, status);
+}
+
+inline bool parseFileOpResult(std::span<const uint8_t> msg, FileOpResultMsg& out) {
+    return !msg.empty() && msg[0] == static_cast<uint8_t>(ReliableApp::FileOpResult) &&
+           protocol_detail::readTaggedBody<kFileOpResultBodySize>(msg, out.requestId, out.status) && out.status <= 5;
 }
 
 // ---------------------------------------------------------------------------

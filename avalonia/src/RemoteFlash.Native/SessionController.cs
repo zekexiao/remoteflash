@@ -385,6 +385,173 @@ public sealed class SessionController : IDisposable
         }
     }
 
+    // ------------------------------------------------------------------
+    // Remote file browser. Every call below queues work or reads a
+    // snapshot, so the UI can call them straight from its poll timer.
+    // ------------------------------------------------------------------
+
+    // Buffers for the native path and name strings. The host protocol caps
+    // paths at 4096 bytes and names at 512.
+    private const int RemotePathBufferSize = 4096;
+    private const int RemoteNameBufferSize = 1024;
+
+    // Queues a listing of `path`; an empty path lists the host's root view.
+    // Returns the request id, or 0 when the request could not be queued.
+    public uint RequestDirectoryListing(string path)
+    {
+        var handle = _handle;
+        if (handle == IntPtr.Zero || _disposed)
+            return 0;
+        return NativeMethods.rf_request_dir_list(handle, path ?? string.Empty);
+    }
+
+    // Takes the next finished listing, or null while none is ready.
+    public RemoteDirectoryListing? TryTakeDirectoryListing()
+    {
+        var handle = _handle;
+        if (handle == IntPtr.Zero || _disposed)
+            return null;
+        var path = new byte[RemotePathBufferSize];
+        var count = NativeMethods.rf_dir_list_pop(handle, out var requestId, out var status, path, path.Length);
+        if (count < 0)
+            return null;
+        var entries = new List<RemoteFileEntry>(count);
+        var name = new byte[RemoteNameBufferSize];
+        for (var i = 0; i < count; i++)
+        {
+            if (NativeMethods.rf_dir_list_entry(handle, i, name, name.Length, out var type, out var size, out var mtime) == 0)
+                break;
+            entries.Add(new RemoteFileEntry(DecodeUtf8(name), type, size, mtime));
+        }
+        return new RemoteDirectoryListing(requestId, status, DecodeUtf8(path), entries);
+    }
+
+    // The transfer table in start order; finished transfers stay until
+    // ClearFinishedTransfers drops them.
+    public IReadOnlyList<TransferSnapshot> GetTransfers()
+    {
+        var handle = _handle;
+        if (handle == IntPtr.Zero || _disposed)
+            return Array.Empty<TransferSnapshot>();
+        var count = NativeMethods.rf_transfer_count(handle);
+        if (count <= 0)
+            return Array.Empty<TransferSnapshot>();
+        var transfers = new List<TransferSnapshot>(count);
+        var name = new byte[RemoteNameBufferSize];
+        var local = new byte[RemotePathBufferSize];
+        var remote = new byte[RemotePathBufferSize];
+        for (var i = 0; i < count; i++)
+        {
+            if (NativeMethods.rf_transfer_info(handle, i, out var info, name, name.Length, local, local.Length, remote,
+                    remote.Length) == 0)
+                continue;
+            transfers.Add(new TransferSnapshot(info.Id, info.Download != 0, (TransferState)info.State, info.Fail,
+                DecodeUtf8(name), DecodeUtf8(local), DecodeUtf8(remote), info.Size, info.Done));
+        }
+        return transfers;
+    }
+
+    // Queues an upload of `localPath` into the host directory `remoteDir`
+    // (empty = the host's default receive directory). Returns the transfer
+    // id, or 0 when it could not be queued.
+    public uint StartUpload(string localPath, string remoteDir)
+    {
+        var handle = _handle;
+        if (handle == IntPtr.Zero || _disposed || string.IsNullOrEmpty(localPath))
+            return 0;
+        return NativeMethods.rf_start_upload(handle, localPath, remoteDir ?? string.Empty);
+    }
+
+    // Queues a download of the host file `remotePath` to `localPath`.
+    // Returns the transfer id, or 0 when it could not be queued.
+    public uint StartDownload(string remotePath, string localPath)
+    {
+        var handle = _handle;
+        if (handle == IntPtr.Zero || _disposed || string.IsNullOrEmpty(remotePath) || string.IsNullOrEmpty(localPath))
+            return 0;
+        return NativeMethods.rf_start_download(handle, remotePath, localPath);
+    }
+
+    public bool PauseTransfer(uint id)
+    {
+        var handle = _handle;
+        if (handle == IntPtr.Zero || _disposed || id == 0)
+            return false;
+        return NativeMethods.rf_pause_transfer(handle, id) != 0;
+    }
+
+    public bool ResumeTransfer(uint id)
+    {
+        var handle = _handle;
+        if (handle == IntPtr.Zero || _disposed || id == 0)
+            return false;
+        return NativeMethods.rf_resume_transfer(handle, id) != 0;
+    }
+
+    public bool CancelTransfer(uint id)
+    {
+        var handle = _handle;
+        if (handle == IntPtr.Zero || _disposed || id == 0)
+            return false;
+        return NativeMethods.rf_cancel_transfer(handle, id) != 0;
+    }
+
+    public void ClearFinishedTransfers()
+    {
+        var handle = _handle;
+        if (handle == IntPtr.Zero || _disposed)
+            return;
+        NativeMethods.rf_clear_finished_transfers(handle);
+    }
+
+    // Host-side file operations. Each returns a request id, or 0 when the
+    // request could not be queued; the result arrives through
+    // TryTakeFileOpResult.
+    public uint RequestDelete(string path)
+    {
+        var handle = _handle;
+        if (handle == IntPtr.Zero || _disposed || string.IsNullOrEmpty(path))
+            return 0;
+        return NativeMethods.rf_request_delete(handle, path);
+    }
+
+    public uint RequestRename(string path, string newName)
+    {
+        var handle = _handle;
+        if (handle == IntPtr.Zero || _disposed || string.IsNullOrEmpty(path) || string.IsNullOrEmpty(newName))
+            return 0;
+        return NativeMethods.rf_request_rename(handle, path, newName);
+    }
+
+    public uint RequestMkdir(string path)
+    {
+        var handle = _handle;
+        if (handle == IntPtr.Zero || _disposed || string.IsNullOrEmpty(path))
+            return 0;
+        return NativeMethods.rf_request_mkdir(handle, path);
+    }
+
+    // Takes the next finished file operation result. Status is 0 for ok,
+    // 1 denied, 2 not found, 3 not empty, 4 already exists, 5 failed.
+    public bool TryTakeFileOpResult(out uint requestId, out int status)
+    {
+        requestId = 0;
+        status = 0;
+        var handle = _handle;
+        if (handle == IntPtr.Zero || _disposed)
+            return false;
+        return NativeMethods.rf_fetch_file_op_result(handle, out requestId, out status) != 0;
+    }
+
+    // Decodes a NUL-terminated UTF-8 buffer; invalid bytes become U+FFFD.
+    private static string DecodeUtf8(byte[] buffer)
+    {
+        var length = Array.IndexOf(buffer, (byte)0);
+        if (length < 0)
+            length = buffer.Length;
+        return length == 0 ? string.Empty : Encoding.UTF8.GetString(buffer, 0, length);
+    }
+
     public int PostClipboard(ClipboardMode mode, byte[] data) => _handle == IntPtr.Zero || _disposed
         ? 0
         : NativeMethods.rf_post_clipboard(_handle, (int)mode, data, data.Length);

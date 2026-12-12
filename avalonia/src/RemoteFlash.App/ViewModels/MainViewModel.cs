@@ -66,6 +66,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private string _pendingDisplayName = "";
     private DeviceEntry? _pendingDeviceEntry;
 
+    // The desktop file transfer windows, one per session that opened one.
+    private readonly List<FileTransferWindow> _fileTransferWindows = [];
+
     // Sheets are in-app overlays so they also work on Android.
     [ObservableProperty] private bool _sheetVisible;
     [ObservableProperty] private bool _sheetIsConnect;
@@ -191,6 +194,36 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             ActiveSession = null;
     }
 
+    // The desktop file transfer surface: the file transfer mode of the device
+    // list and the session page both open this window for the session. The
+    // phone has no separate window, so the page is hosted in the session
+    // page instead.
+    internal void OpenFileTransfer(SessionViewModel session)
+    {
+        if (!Sessions.Contains(session))
+            return;
+        if (IsAndroid)
+        {
+            session.OpenFileTransfer();
+            return;
+        }
+        foreach (var window in _fileTransferWindows.Where(w => ReferenceEquals(w.Session, session)).ToList())
+        {
+            if (window.IsVisible)
+            {
+                window.Activate();
+                return;
+            }
+            _fileTransferWindows.Remove(window);
+            window.ForceClose();
+        }
+        var created = new FileTransferWindow();
+        created.Attach(session);
+        _fileTransferWindows.Add(created);
+        created.Closed += (_, _) => _fileTransferWindows.Remove(created);
+        created.Show();
+    }
+
     internal void DockSession(SessionViewModel session)
     {
         if (session.DetachedWindow is not { } window)
@@ -230,7 +263,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             form.ResetConnectMode();
             ActiveSession = existing;
             if (mode == DeviceConnectMode.Files)
-                existing.RequestSendFile();
+            {
+                // The desktop opens the file transfer window of the session
+                // that is already there; the phone hosts the page in the
+                // session page.
+                if (IsAndroid)
+                    existing.RequestSendFile();
+                else
+                    OpenFileTransfer(existing);
+            }
             return;
         }
         var session = new SessionViewModel(this) { RememberedDevice = rememberedDevice };
@@ -272,6 +313,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             detachedWindow.ReleaseView();
             session.DetachedWindow = null;
             detachedWindow.ForceClose();
+        }
+        // The file transfer window browses this session, so it goes with it.
+        foreach (var window in _fileTransferWindows.Where(w => ReferenceEquals(w.Session, session)).ToList())
+        {
+            _fileTransferWindows.Remove(window);
+            window.ForceClose();
         }
         if (ReferenceEquals(ClipboardOwner, session))
             ClipboardOwner = null;
@@ -633,6 +680,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         Preferences.StopAccountRefresh();
         Preferences.StopPolicyRefresh();
         Sharing.Dispose();
+        foreach (var window in _fileTransferWindows.ToList())
+        {
+            _fileTransferWindows.Remove(window);
+            window.ForceClose();
+        }
         foreach (var session in Sessions.ToList())
         {
             session.StopPolling();

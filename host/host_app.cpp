@@ -189,8 +189,12 @@ void HostNetwork::handleAllowUpdate(HostPath& p, std::vector<uint8_t>& msg) {
                                                [sid](const IncomingClip& c) { return c.sessionId == sid; }),
                                 clip.incoming.end());
         }
-        if (!(effective(*s) & kCapFileUpload) && s->nonce != 0)
-            closeIncomingFiles(files, s->nonce);
+        if (!(effective(*s) & kCapFileUpload))
+            closeIncomingFiles(files, uploadOwner(s->nonce, s->id));
+        // Losing the browse permission closes the download handles and drops
+        // the running listing of this session.
+        if (!(effective(*s) & kCapFileBrowse))
+            browser.closeSession(s->id);
         flushPendingApps(*s);
     }
 }
@@ -268,6 +272,11 @@ void HostNetwork::dispatchApp(HostPath& p, std::vector<uint8_t>& msg) {
     case ReliableApp::ClipUpdate: handleClipUpdate(*s, msg); return;
     case ReliableApp::FileMeta: handleFileMessage(*s, msg, true); return;
     case ReliableApp::FileChunk: handleFileMessage(*s, msg, false); return;
+    case ReliableApp::DirList: handleDirListMessage(*s, msg); return;
+    case ReliableApp::FileGet: handleFileGetMessage(*s, msg); return;
+    case ReliableApp::FileAck: handleFileAckMessage(*s, msg); return;
+    case ReliableApp::FileCtl: handleFileCtlMessage(*s, msg); return;
+    case ReliableApp::FileOp: handleFileOpMessage(*s, msg); return;
     default: return;  // tx-only tags never arrive inbound
     }
 }
@@ -324,8 +333,8 @@ void HostNetwork::handleFileMessage(HostSession& s, std::vector<uint8_t>& msg, b
     } else if (!(effective(s) & kCapFileUpload)) {
         r.status = FileStatus::Rejected;
     } else {
-        r = meta ? handleFileMeta(files, s.nonce, {msg.data() + 1, msg.size() - 1})
-                 : handleFileChunk(files, s.nonce, {msg.data() + 1, msg.size() - 1});
+        r = meta ? handleFileMeta(files, uploadOwner(s.nonce, s.id), msg)
+                 : handleFileChunk(files, uploadOwner(s.nonce, s.id), msg);
     }
     if (!s.activePath)
         return;
@@ -342,7 +351,7 @@ void HostNetwork::handleFileMessage(HostSession& s, std::vector<uint8_t>& msg, b
 void HostNetwork::queueFileResume(HostSession& s, uint32_t fileId) {
     if (!s.activePath)
         return;
-    const auto it = files.find(FileKey{s.nonce, fileId});
+    const auto it = files.find(FileKey{uploadOwner(s.nonce, s.id), fileId});
     if (it == files.end())
         return;
     const IncomingFile& f = it->second;
@@ -357,6 +366,101 @@ void HostNetwork::queueFileResume(HostSession& s, uint32_t fileId) {
             remoteflash::log::warn("file transfer: cannot queue resume bitmap for %s\n", f.displayName.c_str());
         off += len;
     } while (off < bitmap.size());
+}
+
+// The file browser answers a request it may not execute with an explicit
+// denial instead of staying silent, so the client can show the reason. The
+// authorization revision is checked like for an upload: a request written
+// against a newer revision waits for that revision, a stale one is refused.
+void HostNetwork::handleDirListMessage(HostSession& s, std::vector<uint8_t>& msg) {
+    DirListMsg req;
+    if (!parseDirList(msg, req))
+        return;
+    if (req.auth.senderAllowRev > s.clientAuthz.revision()) {
+        stashFuture(s, msg, nowUs());
+        return;
+    }
+    if (!s.activePath)
+        return;
+    SessionFileTransport tx(*s.activePath);
+    if (req.auth.senderAllowRev < s.clientAuthz.revision() || req.auth.receiverAllowRev < s.hostAllowRev ||
+        !(effective(s) & kCapFileBrowse)) {
+        browser.denyDirList(s.id, req.requestId, tx);
+        return;
+    }
+    browser.onDirList(req, s.id, tx);
+}
+
+void HostNetwork::handleFileGetMessage(HostSession& s, std::vector<uint8_t>& msg) {
+    FileGetMsg req;
+    if (!parseFileGet(msg, req))
+        return;
+    if (req.auth.senderAllowRev > s.clientAuthz.revision()) {
+        stashFuture(s, msg, nowUs());
+        return;
+    }
+    if (!s.activePath)
+        return;
+    SessionFileTransport tx(*s.activePath);
+    if (req.auth.senderAllowRev < s.clientAuthz.revision() || req.auth.receiverAllowRev < s.hostAllowRev ||
+        !(effective(s) & kCapFileBrowse)) {
+        browser.denyFileGet(s.id, req.transferId, tx);
+        return;
+    }
+    browser.onFileGet(req, s.id, tx);
+}
+
+// The acknowledgement of a downloaded chunk carries no authorization: it
+// only advances the transfer of the session that sent it.
+void HostNetwork::handleFileAckMessage(HostSession& s, std::vector<uint8_t>& msg) {
+    FileAckMsg ack;
+    if (!parseFileAck(msg, ack))
+        return;
+    browser.onFileAck(ack, s.id);
+}
+
+// A control message addresses either a download of this session or one of
+// its uploads; the transfer id decides which side owns it.
+void HostNetwork::handleFileCtlMessage(HostSession& s, std::vector<uint8_t>& msg) {
+    FileCtlMsg ctl;
+    if (!parseFileCtl(msg, ctl))
+        return;
+    if (ctl.auth.senderAllowRev > s.clientAuthz.revision()) {
+        stashFuture(s, msg, nowUs());
+        return;
+    }
+    if (ctl.auth.senderAllowRev < s.clientAuthz.revision() || ctl.auth.receiverAllowRev < s.hostAllowRev)
+        return;  // stale: the client works against an older authorization
+    if (browser.hasDownload(s.id, ctl.transferId)) {
+        if (!(effective(s) & kCapFileBrowse))
+            return;
+        browser.onFileCtl(ctl, s.id);
+        return;
+    }
+    if (ctl.action != static_cast<uint8_t>(FileCtlAction::Cancel))
+        return;  // uploads only support a cancel
+    if (!(effective(s) & kCapFileUpload))
+        return;
+    cancelIncomingFile(files, uploadOwner(s.nonce, s.id), ctl.transferId);
+}
+
+void HostNetwork::handleFileOpMessage(HostSession& s, std::vector<uint8_t>& msg) {
+    FileOpMsg req;
+    if (!parseFileOp(msg, req))
+        return;
+    if (req.auth.senderAllowRev > s.clientAuthz.revision()) {
+        stashFuture(s, msg, nowUs());
+        return;
+    }
+    if (!s.activePath)
+        return;
+    SessionFileTransport tx(*s.activePath);
+    if (req.auth.senderAllowRev < s.clientAuthz.revision() || req.auth.receiverAllowRev < s.hostAllowRev ||
+        !(effective(s) & kCapFileModify)) {
+        browser.denyFileOp(s.id, req.requestId, tx);
+        return;
+    }
+    browser.onFileOp(req, s.id, tx);
 }
 
 void HostNetwork::handleClipUpdate(HostSession& s, std::vector<uint8_t>& msg) {

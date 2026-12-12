@@ -18,11 +18,17 @@ namespace {
 // before falling back to "resend everything". Older hosts never send it.
 constexpr uint64_t kFileResumeWaitUs = 300'000;
 // No host write confirmation for this long means the upload is stuck; abort it
-// instead of occupying the single upload slot forever.
+// instead of occupying a transfer slot forever.
 constexpr uint64_t kFileProgressTimeoutUs = 30'000'000;
+// Reliable messages the file traffic may keep in flight. Input and clipboard
+// share the same window, so the files stay well below its limit.
+constexpr size_t kFileInFlightBudget = 6;
+// Chunks of a single upload in flight at a time: one upload must not eat
+// the whole window while other transfers wait.
+constexpr size_t kUploadInFlight = 2;
 }  // namespace
 
-bool StreamClient::NetSession::FileSend::applyResume(const FileResumeMsg& resume, uint64_t now) {
+bool StreamClient::NetSession::Transfer::applyResume(const FileResumeMsg& resume, uint64_t now) {
     if (resumeReceived)
         return false;
     hostHave.resize(words(chunkCount), 0);
@@ -39,29 +45,9 @@ bool StreamClient::NetSession::FileSend::applyResume(const FileResumeMsg& resume
     return true;
 }
 
-void StreamClient::NetSession::completeFileTransfer() {
-    if (!fileSend)
-        return;
-    remoteflash::log::info("file transfer: %s complete\n", fileSend->name.c_str());
-    fileSend.reset();
-    client.fileFailReason.store(kFileFailNone);
-    client.fileBytesDone.store(0);
-    client.fileBytesTotal.store(0);
-    std::lock_guard lk(client.fileMutex_);
-    client.fileActiveName_.clear();
-}
-
-void StreamClient::NetSession::failFileTransfer(const char* why, FileFail reason) {
-    if (!fileSend)
-        return;
-    remoteflash::log::warn("file transfer: %s aborted (%s)\n", fileSend->name.c_str(), why);
-    fileSend.reset();
-    client.fileFailReason.store(reason);
-    client.fileBytesDone.store(0);
-    client.fileBytesTotal.store(0);
-    std::lock_guard lk(client.fileMutex_);
-    client.fileActiveName_.clear();
-}
+// The transfer table replaces the single upload slot: uploads and downloads
+// share one table, several run at a time and every one of them keeps its own
+// state across a path switch or a reconnect.
 
 void StreamClient::NetSession::dispatchReliable(Candidate& c, std::vector<uint8_t>& msg) {
     const auto type = static_cast<ReliableApp>(msg[0]);
@@ -187,61 +173,62 @@ void StreamClient::NetSession::dispatchReliable(Candidate& c, std::vector<uint8_
         break;
     }
     case ReliableApp::FileResult: {
-        if (!fileSend)
-            break;
         FileResultMsg res;
         if (!parseFileResult(msg, res))
             break;
-        if (res.fileId != fileSend->fileId)
+        Transfer* t = findTransfer(res.fileId);
+        if (!t || t->download || t->finished)
             break;
         if (res.part == kFileResultMetaPart) {
             if (res.status != static_cast<uint8_t>(FileStatus::Accepted)) {
-                failFileTransfer("meta refused", kFileFailRejected);
+                failTransfer(*t, "meta refused", kFileFailRejected);
                 break;
             }
-            if (!fileSend->metaAccepted) {
-                fileSend->metaAccepted = true;
-                fileSend->metaQueued = false;
-                fileSend->lastProgressUs = nowUs();
-                if (fileSend->finished()) {
-                    completeFileTransfer();
+            if (!t->metaAccepted) {
+                t->metaAccepted = true;
+                t->metaQueued = false;
+                t->lastProgressUs = nowUs();
+                if (t->uploadFinished()) {
+                    finishTransfer(*t);
                     break;
                 }
-                if (!fileSend->resumeReceived)
-                    fileSend->resumeDeadlineUs = nowUs() + kFileResumeWaitUs;
+                if (!t->resumeReceived)
+                    t->resumeDeadlineUs = nowUs() + kFileResumeWaitUs;
             }
             break;
         }
         if (res.status != static_cast<uint8_t>(FileStatus::Accepted)) {
-            failFileTransfer("chunk failed", res.status == static_cast<uint8_t>(FileStatus::Failed)
-                                                 ? kFileFailWrite
-                                                 : kFileFailRejected);
+            failTransfer(*t, "chunk failed",
+                         res.status == static_cast<uint8_t>(FileStatus::Failed) ? kFileFailWrite : kFileFailRejected);
             break;
         }
-        if (res.part < fileSend->chunkCount) {
-            fileSend->markWritten(res.part);
-            fileSend->lastProgressUs = nowUs();
-            client.fileBytesDone.store(std::min<uint64_t>(fileSend->bytesDone, fileSend->size));
+        if (res.part < t->chunkCount) {
+            t->markWritten(res.part);
+            t->lastProgressUs = nowUs();
+            client.setTransferProgress(t->id, t->done, t->size);
         }
-        if (fileSend->finished())
-            completeFileTransfer();
+        if (t->uploadFinished())
+            finishTransfer(*t);
         break;
     }
     case ReliableApp::FileResume: {
-        if (!fileSend)
-            break;
         FileResumeMsg resume;
         if (!parseFileResume(msg, resume))
             break;
-        if (resume.fileId != fileSend->fileId)
+        Transfer* t = findTransfer(resume.fileId);
+        if (!t || t->download || t->finished)
             break;
-        if (fileSend->applyResume(resume, nowUs())) {
-            client.fileBytesDone.store(std::min<uint64_t>(fileSend->bytesDone, fileSend->size));
-            if (fileSend->finished())
-                completeFileTransfer();
+        if (t->applyResume(resume, nowUs())) {
+            client.setTransferProgress(t->id, t->done, t->size);
+            if (t->uploadFinished())
+                finishTransfer(*t);
         }
         break;
     }
+    case ReliableApp::FileGetMeta: handleFileGetMeta(msg); break;
+    case ReliableApp::FileData: handleFileData(msg); break;
+    case ReliableApp::DirListResult: handleDirListResult(msg); break;
+    case ReliableApp::FileOpResult: handleFileOpResult(msg); break;
     case ReliableApp::PasteResult: {
         PasteResultMsg pr;
         if (!parsePasteResult(msg, pr))
@@ -428,138 +415,12 @@ void StreamClient::NetSession::pumpActiveSession(uint64_t now) {
         }
     }
 
-    // File upload pump: meta first; chunks only after the host accepted it and
-    // the resume bitmap settled; at most 6 in flight so input/clipboard keep
-    // window room.
-    auto buildMeta = [&](FileSend& fs) {
-        AllowAuth auth{localAllowRev, c.host.revision()};
-        std::vector<uint8_t> m(1 + kAllowAuthSize + 18 + fs.name.size());
-        ByteWriter w(m);
-        w.put(static_cast<uint8_t>(ReliableApp::FileMeta));
-        write(w, auth);
-        w.put(fs.fileId);
-        w.put(fs.chunkCount);
-        w.put(fs.size);
-        w.put(static_cast<uint16_t>(fs.name.size()));
-        w.putBytes({reinterpret_cast<const uint8_t*>(fs.name.data()), fs.name.size()});
-        if (!w.ok())
-            return false;
-        fs.metaMsg.assign(m.begin(), m.begin() + static_cast<long>(w.size()));
-        return true;
-    };
-
-    if (!fileSend) {
-        std::string next;
-        {
-            std::lock_guard lk(client.fileMutex_);
-            if (!client.fileQueue_.empty()) {
-                next = std::move(client.fileQueue_.front());
-                client.fileQueue_.pop_front();
-                client.fileQueueCount.store(static_cast<uint32_t>(client.fileQueue_.size()));
-            }
-        }
-        if (!next.empty()) {
-            std::ifstream in(next, std::ios::binary | std::ios::ate);
-            if (in) {
-                FileSend fs;
-                fs.in = std::move(in);
-                fs.size = static_cast<uint64_t>(fs.in.tellg());
-                fs.in.seekg(0);
-                fs.fileId = cryptoRandomUniform(std::numeric_limits<uint32_t>::max()) + 1;
-                fs.chunkCount =
-                    fs.size == 0 ? 0 : static_cast<uint32_t>((fs.size + kFileChunkSize - 1) / kFileChunkSize);
-                fs.name = std::filesystem::path(next).filename().string();
-                fs.name.resize(std::min(fs.name.size(), kFileMetaMaxName));
-                fs.written.assign(FileSend::words(fs.chunkCount), 0);
-                fs.hostHave.assign(FileSend::words(fs.chunkCount), 0);
-                fs.lastProgressUs = now;
-                if (buildMeta(fs)) {
-                    {
-                        std::lock_guard lk(client.fileMutex_);
-                        client.fileActiveName_ = fs.name;
-                    }
-                    client.fileFailReason.store(kFileFailNone);
-                    client.fileBytesDone.store(0);
-                    client.fileBytesTotal.store(fs.size);
-                    remoteflash::log::info("file transfer: sending %s (%llu bytes, %u chunks)\n", fs.name.c_str(),
-                                           static_cast<unsigned long long>(fs.size), fs.chunkCount);
-                    fileSend = std::move(fs);
-                }
-            } else {
-                remoteflash::log::warn("file transfer: cannot open %s, skipped\n", next.c_str());
-                client.fileFailReason.store(kFileFailOpen);
-            }
-        }
-    }
-
-    if (fileSend && now - fileSend->lastProgressUs > kFileProgressTimeoutUs)
-        failFileTransfer("no progress", kFileFailTimeout);
-
-    if (fileSend) {
-        if (!fileSend->metaAccepted) {
-            if (fileSend->metaMsg.empty() && !buildMeta(*fileSend))
-                failFileTransfer("cannot build meta", kFileFailOpen);
-            if (fileSend && !fileSend->metaQueued && c.ch.rtx.queue(fileSend->metaMsg)) {
-                fileSend->metaQueued = true;
-                fileSend->lastProgressUs = now;
-            }
-        } else {
-            // A current host answers the accepted meta with FileResume almost
-            // immediately. An older host never does, so start from zero after
-            // a short grace period; duplicates are accepted by the host.
-            if (!fileSend->resumeReceived && fileSend->chunkCount > 0 && now >= fileSend->resumeDeadlineUs) {
-                fileSend->startWithoutResume();
-                fileSend->lastProgressUs = now;
-            }
-            while (fileSend && fileSend->resumeReceived && c.ch.rtx.inFlight() < 6) {
-                const bool retry = !fileSend->retryChunks.empty();
-                uint32_t idx = 0;
-                if (retry) {
-                    idx = fileSend->retryChunks.front();
-                    fileSend->retryChunks.pop_front();
-                } else if (fileSend->chunkPos < fileSend->chunkOrder.size()) {
-                    idx = fileSend->chunkOrder[fileSend->chunkPos++];
-                } else {
-                    break;
-                }
-                if (fileSend->isWritten(idx))
-                    continue;
-                const size_t len = fileSend->chunkLen(idx);
-                std::vector<uint8_t> m(1 + kAllowAuthSize + 8 + len);
-                ByteWriter w(m);
-                AllowAuth auth{localAllowRev, c.host.revision()};
-                w.put(static_cast<uint8_t>(ReliableApp::FileChunk));
-                write(w, auth);
-                w.put(fileSend->fileId);
-                w.put(idx);
-                fileSend->in.seekg(static_cast<std::streamoff>(static_cast<uint64_t>(idx) * kFileChunkSize));
-                fileSend->in.read(reinterpret_cast<char*>(m.data() + 1 + kAllowAuthSize + 8),
-                                  static_cast<std::streamsize>(len));
-                if (static_cast<size_t>(fileSend->in.gcount()) != len) {
-                    failFileTransfer("source shrank", kFileFailOpen);
-                    break;
-                }
-                if (!w.ok()) {
-                    if (retry)
-                        fileSend->retryChunks.push_front(idx);
-                    else
-                        --fileSend->chunkPos;
-                    break;
-                }
-                const auto id = c.ch.rtx.queue(std::span<const uint8_t>(m.data(), 1 + kAllowAuthSize + 8 + len));
-                if (!id) {
-                    if (retry)
-                        fileSend->retryChunks.push_front(idx);
-                    else
-                        --fileSend->chunkPos;
-                    break;  // window full: retry next tick
-                }
-                fileSend->chunkQueued[*id] = idx;
-            }
-        }
-    }
-    if (fileSend && fileSend->finished())
-        completeFileTransfer();
+    // File traffic: the directory listings and the host-side file operations.
+    // They share the reliable window with input and clipboard, so they stay
+    // inside a small in-flight budget. The transfers themselves are pumped
+    // by housekeeping() after this function.
+    pumpDirList(c, now);
+    pumpFileOps(c, now);
 
     // Reliable emission: UDP retransmits until acked; TCP sends each
     // fragment once and relies on the transport.
@@ -644,6 +505,783 @@ void StreamClient::NetSession::pumpActiveSession(uint64_t now) {
             } else {
                 pathProbe.id = 0;  // next round, fresh id
             }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// File transfers, directory listings and host-side file operations
+// ---------------------------------------------------------------------------
+
+StreamClient::NetSession::Transfer* StreamClient::NetSession::findTransfer(uint32_t id) {
+    for (auto& t : transfers_) {
+        if (t->id == id)
+            return t.get();
+    }
+    return nullptr;
+}
+
+void StreamClient::NetSession::publishTransferState(Transfer& t) {
+    client.setTransferState(t.id, t.rowState(), t.fail);
+}
+
+void StreamClient::NetSession::finishTransfer(Transfer& t) {
+    if (t.finished)
+        return;
+    if (t.download) {
+        if (t.localOpen) {
+            t.out.close();
+            t.localOpen = false;
+        }
+        // The destination is only replaced once the file is complete: a
+        // download that fails or is cancelled must not destroy what the user
+        // already had at that path.
+        if (!t.partPath.empty()) {
+            std::error_code ec;
+            std::filesystem::rename(t.partPath, t.localPath, ec);
+            if (ec) {
+                // A locked or replaced destination can still refuse the
+                // rename; copying keeps the finished data.
+                std::error_code copyEc;
+                std::filesystem::copy_file(t.partPath, t.localPath, std::filesystem::copy_options::overwrite_existing,
+                                           copyEc);
+                std::error_code removeEc;
+                std::filesystem::remove(t.partPath, removeEc);
+                if (copyEc) {
+                    failTransfer(t, "cannot move the finished download into place", kFileFailLocalWrite);
+                    return;
+                }
+            }
+            t.partPath.clear();
+        }
+    }
+    t.finished = true;
+    t.done = t.download ? t.fileSize : t.size;
+    if (t.download) {
+        remoteflash::log::info("file transfer: %s downloaded\n", t.name.c_str());
+    } else {
+        t.in.close();
+        remoteflash::log::info("file transfer: %s sent\n", t.name.c_str());
+    }
+    client.setTransferProgress(t.id, t.done, t.size);
+    publishTransferState(t);
+}
+
+void StreamClient::NetSession::failTransfer(Transfer& t, const char* why, int fail) {
+    if (t.finished)
+        return;
+    t.finished = true;
+    t.failed = true;
+    t.fail = fail;
+    remoteflash::log::warn("file transfer: %s aborted (%s)\n", t.name.c_str(), why);
+    if (t.download) {
+        // A failed download leaves no half file behind - but only the file
+        // this transfer created: the destination itself is never touched
+        // before the download is complete.
+        if (t.localOpen) {
+            t.out.close();
+            t.localOpen = false;
+        }
+        if (!t.partPath.empty()) {
+            std::error_code ec;
+            std::filesystem::remove(t.partPath, ec);
+            t.partPath.clear();
+        }
+    } else {
+        t.in.close();
+        client.fileFailReason.store(fail);
+    }
+    publishTransferState(t);
+}
+
+void StreamClient::NetSession::cancelTransferNow(Transfer& t) {
+    if (t.finished)
+        return;
+    t.finished = true;
+    t.cancelled = true;
+    if (active && active->ch.encrypted) {
+        // The host removes its partial file when the transfer is cancelled.
+        sendFileCtl(*active, t.id, FileCtlAction::Cancel);
+    }
+    if (t.download) {
+        if (t.localOpen) {
+            t.out.close();
+            t.localOpen = false;
+        }
+        if (!t.partPath.empty()) {
+            std::error_code ec;
+            std::filesystem::remove(t.partPath, ec);
+            t.partPath.clear();
+        }
+    } else {
+        t.in.close();
+    }
+    publishTransferState(t);
+}
+
+void StreamClient::NetSession::sweepFinishedTransfers() {
+    // The row in the shared table keeps the final state until the UI clears
+    // it; the heavy state (file handles, chunk bitmaps) goes away here.
+    std::erase_if(transfers_, [](const std::unique_ptr<Transfer>& t) { return t->finished; });
+}
+
+void StreamClient::NetSession::collectTransferCommands(uint64_t now) {
+    std::deque<StreamClient::TransferCommand> cmds;
+    {
+        std::lock_guard lk(client.fileBrowserMutex_);
+        cmds.swap(client.transferCommands_);
+    }
+    for (const auto& cmd : cmds) {
+        Transfer* t = findTransfer(cmd.id);
+        if (!t) {
+            // The transfer never started: the command only touches the row.
+            if (cmd.action == static_cast<uint8_t>(FileCtlAction::Cancel))
+                client.setTransferState(cmd.id, StreamClient::kTransferCancelled, kFileFailNone);
+            continue;
+        }
+        switch (cmd.action) {
+        case static_cast<uint8_t>(FileCtlAction::Pause):
+            t->paused = true;
+            if (t->download && active && active->ch.encrypted)
+                sendFileCtl(*active, t->id, FileCtlAction::Pause);
+            publishTransferState(*t);
+            break;
+        case static_cast<uint8_t>(FileCtlAction::Resume):
+            t->paused = false;
+            t->lastProgressUs = now;
+            publishTransferState(*t);
+            if (t->download) {
+                if (active && active->ch.encrypted) {
+                    sendFileCtl(*active, t->id, FileCtlAction::Resume);
+                } else {
+                    // No session: the next one asks for the file again.
+                    t->getSent = false;
+                }
+            }
+            break;
+        case static_cast<uint8_t>(FileCtlAction::Cancel): cancelTransferNow(*t); break;
+        default: break;
+        }
+    }
+}
+
+void StreamClient::NetSession::collectNewTransfers(uint64_t now) {
+    // The legacy path queue (sendFile) feeds the same transfer table.
+    std::string legacy;
+    {
+        std::lock_guard lk(client.fileMutex_);
+        if (!client.fileQueue_.empty()) {
+            legacy = std::move(client.fileQueue_.front());
+            client.fileQueue_.pop_front();
+        }
+    }
+    if (!legacy.empty()) {
+        std::lock_guard lk(client.fileBrowserMutex_);
+        const uint32_t id = client.allocTransferId();
+        StreamClient::TransferRow row;
+        row.id = id;
+        row.state = StreamClient::kTransferQueued;
+        row.localPath = legacy;
+        row.name = std::filesystem::path(legacy).filename().string();
+        if (row.name.size() > kFileMetaMaxName)
+            row.name.resize(kFileMetaMaxName);
+        client.transferRows_.push_back(std::move(row));
+    }
+    // The rows the UI created with startUpload / startDownload.
+    std::vector<std::pair<uint32_t, bool>> wanted;
+    {
+        std::lock_guard lk(client.fileBrowserMutex_);
+        for (const auto& r : client.transferRows_) {
+            if (r.state == StreamClient::kTransferQueued)
+                wanted.emplace_back(r.id, r.download);
+        }
+    }
+    for (const auto& [wantedId, download] : wanted) {
+        if (findTransfer(wantedId))
+            continue;
+        auto t = std::make_unique<Transfer>();
+        t->id = wantedId;
+        t->download = download;
+        t->lastProgressUs = now;
+        {
+            std::lock_guard lk(client.fileBrowserMutex_);
+            for (const auto& r : client.transferRows_) {
+                if (r.id != wantedId)
+                    continue;
+                t->localPath = r.localPath;
+                t->remotePath = r.remotePath;
+                t->name = r.name;
+                break;
+            }
+        }
+        transfers_.push_back(std::move(t));
+    }
+}
+
+bool StreamClient::NetSession::openUploadFile(Transfer& t) {
+    if (t.started)
+        return true;
+    std::ifstream in(t.localPath, std::ios::binary | std::ios::ate);
+    if (!in)
+        return false;
+    t.in = std::move(in);
+    const std::streamoff end = t.in.tellg();
+    t.size = end > 0 ? static_cast<uint64_t>(end) : 0;
+    t.in.seekg(0);
+    t.chunkCount = t.size == 0 ? 0 : static_cast<uint32_t>((t.size + kFileChunkSize - 1) / kFileChunkSize);
+    if (t.name.empty())
+        t.name = std::filesystem::path(t.localPath).filename().string();
+    if (t.name.size() > kFileMetaMaxName)
+        t.name.resize(kFileMetaMaxName);
+    t.written.assign(Transfer::words(t.chunkCount), 0);
+    t.hostHave.assign(Transfer::words(t.chunkCount), 0);
+    t.started = true;
+    client.setTransferProgress(t.id, 0, t.size);
+    remoteflash::log::info("file transfer: sending %s (%llu bytes, %u chunks)\n", t.name.c_str(),
+                           static_cast<unsigned long long>(t.size), t.chunkCount);
+    return true;
+}
+
+bool StreamClient::NetSession::openDownloadFile(Transfer& t) {
+    if (t.localOpen)
+        return true;
+    // The download writes next to its destination and only replaces it when
+    // the file is complete, so a failure or a cancel cannot destroy a file the
+    // user already had at that path. The part file is created first because
+    // fstream's in|out mode needs an existing file; truncating it also makes a
+    // restart of the same transfer start from zero.
+    t.partPath = t.localPath + ".part";
+    {
+        std::ofstream create(t.partPath, std::ios::binary | std::ios::trunc);
+        if (!create)
+            return false;
+    }
+    t.out.open(t.partPath, std::ios::binary | std::ios::in | std::ios::out);
+    if (!t.out)
+        return false;
+    t.localOpen = true;
+    remoteflash::log::info("file transfer: downloading %s to %s\n", t.remotePath.c_str(), t.localPath.c_str());
+    return true;
+}
+
+void StreamClient::NetSession::promoteTransfers(Candidate& c, uint64_t now, uint32_t perms) {
+    (void)c;
+    size_t activeCount = 0;
+    for (const auto& t : transfers_) {
+        if (t->activeSlot)
+            ++activeCount;
+    }
+    for (auto& up : transfers_) {
+        if (activeCount >= StreamClient::kMaxParallelTransfers)
+            break;
+        Transfer& t = *up;
+        if (t.activeSlot || t.paused || t.finished)
+            continue;
+        // Without the permission bit the host would refuse the request
+        // anyway: answer locally instead of leaving the UI waiting for a
+        // reply that never comes.
+        const uint32_t need = t.download ? kCapFileBrowse : kCapFileUpload;
+        if ((perms & need) == 0) {
+            failTransfer(t, "the host does not allow this transfer", kFileFailRejected);
+            continue;
+        }
+        const bool ok = t.download ? openDownloadFile(t) : openUploadFile(t);
+        if (!ok) {
+            failTransfer(t, t.download ? "cannot open the destination" : "cannot open the source",
+                         t.download ? kFileFailLocalWrite : kFileFailOpen);
+            continue;
+        }
+        t.activeSlot = true;
+        t.lastProgressUs = now;
+        ++activeCount;
+        publishTransferState(t);
+        if (!t.download) {
+            // The legacy atomics follow the first active upload.
+            client.fileFailReason.store(kFileFailNone);
+            client.fileBytesDone.store(0);
+            client.fileBytesTotal.store(t.size);
+            std::lock_guard lk(client.fileMutex_);
+            client.fileActiveName_ = t.name;
+        }
+    }
+}
+
+void StreamClient::NetSession::pumpUpload(Candidate& c, Transfer& t, uint64_t now) {
+    if (t.paused)
+        return;
+    const AllowAuth auth{localAllowRev, c.host.revision()};
+    if (!t.metaAccepted) {
+        if (t.metaMsg.empty()) {
+            FileMetaMsg meta;
+            meta.auth = auth;
+            meta.fileId = t.id;
+            meta.chunkCount = t.chunkCount;
+            meta.fileSize = t.size;
+            meta.name = t.name;
+            // An empty target directory is left out of the message: a host
+            // that predates the field keeps its default receive directory.
+            meta.dir = t.remotePath;
+            std::vector<uint8_t> m(1 + kFileMetaHeaderSize + t.name.size() + 2 + t.remotePath.size());
+            const size_t n = buildFileMeta(m, meta);
+            if (!n) {
+                failTransfer(t, "cannot build the file meta", kFileFailOpen);
+                return;
+            }
+            t.metaMsg.assign(m.begin(), m.begin() + static_cast<long>(n));
+        }
+        if (!t.metaQueued && c.ch.rtx.queue(t.metaMsg)) {
+            t.metaQueued = true;
+            t.lastProgressUs = now;
+        }
+        return;
+    }
+    // A current host answers the accepted meta with FileResume almost
+    // immediately. An older host never does, so start from zero after a
+    // short grace period; duplicates are accepted by the host.
+    if (!t.resumeReceived && t.chunkCount > 0 && now >= t.resumeDeadlineUs) {
+        t.startWithoutResume();
+        t.lastProgressUs = now;
+    }
+    if (!t.resumeReceived)
+        return;
+    // At most two chunks of one upload are in flight: the reliable window
+    // stays available for input, clipboard and the other transfers.
+    while (t.chunkQueued.size() < kUploadInFlight && c.ch.rtx.inFlight() < kFileInFlightBudget) {
+        const bool retry = !t.retryChunks.empty();
+        uint32_t idx = 0;
+        if (retry) {
+            idx = t.retryChunks.front();
+            t.retryChunks.pop_front();
+        } else if (t.chunkPos < t.chunkOrder.size()) {
+            idx = t.chunkOrder[t.chunkPos++];
+        } else {
+            break;
+        }
+        if (t.isWritten(idx))
+            continue;
+        const size_t len = t.chunkLen(idx);
+        chunkBuf_.resize(len);
+        t.in.seekg(static_cast<std::streamoff>(static_cast<uint64_t>(idx) * kFileChunkSize));
+        t.in.read(reinterpret_cast<char*>(chunkBuf_.data()), static_cast<std::streamsize>(len));
+        if (static_cast<size_t>(t.in.gcount()) != len) {
+            failTransfer(t, "source shrank", kFileFailOpen);
+            return;
+        }
+        FileChunkMsg chunk;
+        chunk.auth = auth;
+        chunk.fileId = t.id;
+        chunk.chunkIndex = idx;
+        chunk.data = {chunkBuf_.data(), chunkBuf_.size()};
+        std::vector<uint8_t> m(1 + kFileChunkHeaderSize + len);
+        const size_t n = buildFileChunk(m, chunk);
+        if (!n) {
+            if (retry)
+                t.retryChunks.push_front(idx);
+            else
+                --t.chunkPos;
+            break;
+        }
+        const auto id = c.ch.rtx.queue(std::span<const uint8_t>(m.data(), n));
+        if (!id) {
+            if (retry)
+                t.retryChunks.push_front(idx);
+            else
+                --t.chunkPos;
+            break;  // window full: retry next tick
+        }
+        t.chunkQueued[*id] = idx;
+    }
+}
+
+void StreamClient::NetSession::pumpDownload(Candidate& c, Transfer& t, uint64_t now) {
+    if (t.paused || t.getSent)
+        return;
+    FileGetMsg get;
+    get.auth = {localAllowRev, c.host.revision()};
+    get.transferId = t.id;
+    get.startChunk = t.contiguous;  // the local file keeps what it already has
+    get.path = t.remotePath;
+    std::vector<uint8_t> m(1 + kFileGetHeaderSize + get.path.size());
+    const size_t n = buildFileGet(m, get);
+    if (!n) {
+        failTransfer(t, "cannot build the file request", kFileFailOpen);
+        return;
+    }
+    if (c.ch.rtx.queue(std::span<const uint8_t>(m.data(), n))) {
+        t.getSent = true;
+        t.lastProgressUs = now;
+    }
+}
+
+void StreamClient::NetSession::pumpTransfers(uint64_t now) {
+    collectTransferCommands(now);
+    collectNewTransfers(now);
+    if (!active || !active->ch.encrypted || active->quiet) {
+        // Without a session (or while the session is handed over to another
+        // path) every transfer waits: the local files stay open and the
+        // queue order is kept.
+        publishUploadProgress();
+        return;
+    }
+    Candidate& c = *active;
+    const uint32_t perms = client.effectiveAllow_.load();
+
+    // Acknowledgements of written chunks go out first: the host repeats a
+    // chunk until it is acknowledged.
+    flushFileAcks();
+
+    // A transfer that stops making progress is failed instead of holding a
+    // slot forever. A queued transfer waits for its slot without a deadline:
+    // it has not started talking to the host yet.
+    for (auto& up : transfers_) {
+        Transfer& t = *up;
+        if (!t.activeSlot || t.finished || t.paused)
+            continue;
+        if (now - t.lastProgressUs > kFileProgressTimeoutUs)
+            failTransfer(t, "no progress", kFileFailTimeout);
+    }
+
+    promoteTransfers(c, now, perms);
+
+    // Round-robin over the active transfers: each of them gets a turn, so
+    // one large transfer cannot starve the others.
+    const size_t count = transfers_.size();
+    for (size_t i = 0; i < count; ++i) {
+        const size_t idx = (transferCursor_ + i) % count;
+        Transfer& t = *transfers_[idx];
+        if (!t.activeSlot || t.paused || t.finished)
+            continue;
+        if (t.download)
+            pumpDownload(c, t, now);
+        else
+            pumpUpload(c, t, now);
+    }
+    if (count)
+        transferCursor_ = (transferCursor_ + 1) % count;
+
+    sweepFinishedTransfers();
+    publishUploadProgress();
+}
+
+void StreamClient::NetSession::publishUploadProgress() {
+    // The legacy atomics mirror the first active upload. With no active
+    // upload they keep the values of the most recent one, so the UI still
+    // shows the last file after it finished.
+    for (const auto& up : transfers_) {
+        const Transfer& t = *up;
+        if (t.download || !t.activeSlot || t.finished)
+            continue;
+        client.fileBytesDone.store(std::min<uint64_t>(t.done, t.size));
+        client.fileBytesTotal.store(t.size);
+        std::lock_guard lk(client.fileMutex_);
+        client.fileActiveName_ = t.name;
+        break;
+    }
+    size_t queued = 0;
+    {
+        std::lock_guard lk(client.fileMutex_);
+        queued += client.fileQueue_.size();
+    }
+    for (const auto& up : transfers_) {
+        const Transfer& t = *up;
+        if (!t.download && !t.activeSlot && !t.finished)
+            ++queued;
+    }
+    client.fileQueueCount.store(static_cast<uint32_t>(queued));
+}
+
+void StreamClient::NetSession::sendFileCtl(Candidate& c, uint32_t id, FileCtlAction action) {
+    FileCtlMsg ctl;
+    ctl.auth = {localAllowRev, c.host.revision()};
+    ctl.transferId = id;
+    ctl.action = static_cast<uint8_t>(action);
+    uint8_t m[32];
+    const size_t n = buildFileCtl(m, ctl);
+    if (n)
+        c.ch.rtx.queue({m, n});
+}
+
+void StreamClient::NetSession::queueFileAck(uint32_t transferId, uint32_t chunkIndex, uint8_t status) {
+    pendingAcks_.push_back({transferId, chunkIndex, status});
+    // The host repeats a chunk until it is acknowledged, so a bounded queue
+    // is enough: the oldest one is dropped rather than growing forever.
+    while (pendingAcks_.size() > 64)
+        pendingAcks_.pop_front();
+    flushFileAcks();
+}
+
+void StreamClient::NetSession::flushFileAcks() {
+    if (!active || !active->ch.encrypted)
+        return;
+    while (!pendingAcks_.empty()) {
+        const FileAckPending ack = pendingAcks_.front();
+        uint8_t m[16];
+        const size_t n = buildFileAck(m, ack.transferId, ack.chunkIndex, ack.status);
+        if (!n || !active->ch.rtx.queue({m, n}))
+            break;  // the window is full: the acknowledgement goes out later
+        pendingAcks_.pop_front();
+    }
+}
+
+void StreamClient::NetSession::onReliableAck(uint32_t messageId, uint64_t now) {
+    for (auto& up : transfers_) {
+        Transfer& t = *up;
+        if (t.download)
+            continue;
+        if (t.chunkQueued.count(messageId) != 0) {
+            t.onChunkAcked(messageId, now);
+            return;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Downloads
+// ---------------------------------------------------------------------------
+
+bool StreamClient::NetSession::markDownloadChunk(Transfer& t, uint32_t idx, size_t len) {
+    if (idx / 64 >= t.received.size())
+        return false;
+    if (t.received[idx / 64] & Transfer::bit(idx))
+        return false;  // already on disk
+    t.received[idx / 64] |= Transfer::bit(idx);
+    ++t.receivedCount;
+    t.done += len;
+    if (t.size && t.done > t.size)
+        t.done = t.size;
+    // The contiguous prefix is what a reconnect resumes from.
+    while (t.contiguous / 64 < t.received.size() && (t.received[t.contiguous / 64] & Transfer::bit(t.contiguous)))
+        ++t.contiguous;
+    client.setTransferProgress(t.id, t.done, t.size);
+    return true;
+}
+
+void StreamClient::NetSession::handleFileGetMeta(std::vector<uint8_t>& msg) {
+    FileGetMetaMsg meta;
+    if (!parseFileGetMeta(msg, meta))
+        return;
+    Transfer* t = findTransfer(meta.transferId);
+    if (!t || !t->download || t->finished)
+        return;
+    if (meta.status != static_cast<uint8_t>(FileGetStatus::Ok)) {
+        // The host refused the file or could not read it.
+        int fail = kFileFailRejected;
+        if (meta.status == static_cast<uint8_t>(FileGetStatus::NotFound) ||
+            meta.status == static_cast<uint8_t>(FileGetStatus::NotAFile))
+            fail = kFileFailOpen;
+        else if (meta.status == static_cast<uint8_t>(FileGetStatus::Failed))
+            fail = kFileFailWrite;
+        failTransfer(*t, "the host did not serve the file", fail);
+        return;
+    }
+    t->fileSize = meta.fileSize;
+    t->size = meta.fileSize;
+    t->chunkCount = meta.chunkCount;
+    if (!meta.name.empty())
+        t->name = meta.name;
+    t->metaReceived = true;
+    // A reconnect repeats the meta: the prefix already on disk must survive.
+    if (t->received.size() != Transfer::words(t->chunkCount)) {
+        t->received.assign(Transfer::words(t->chunkCount), 0);
+        t->receivedCount = 0;
+        t->contiguous = 0;
+    }
+    t->lastProgressUs = nowUs();
+    client.setTransferProgress(t->id, t->done, t->size);
+    if (t->chunkCount == 0)
+        finishTransfer(*t);  // an empty file is complete right away
+}
+
+void StreamClient::NetSession::handleFileData(std::vector<uint8_t>& msg) {
+    FileDataMsg data;
+    if (!parseFileData(msg, data))
+        return;
+    Transfer* t = findTransfer(data.transferId);
+    // Data of an unknown or finished transfer has no home: ignore it.
+    if (!t || !t->download || t->finished || !t->localOpen)
+        return;
+    if (t->chunkCount && data.chunkIndex >= t->chunkCount)
+        return;  // a chunk beyond the announced file: it does not belong here
+    const uint64_t offset = static_cast<uint64_t>(data.chunkIndex) * kFileChunkSize;
+    // A short or long chunk would leave a hole that the chunk count alone
+    // cannot reveal, so the transfer fails instead of reporting a complete
+    // file with missing bytes.
+    if (t->size && data.data.size() != std::min<uint64_t>(kFileChunkSize, t->size - offset)) {
+        remoteflash::log::warn("file transfer: %s chunk %u has %zu bytes\n", t->name.c_str(), data.chunkIndex,
+                               data.data.size());
+        queueFileAck(t->id, data.chunkIndex, 1);
+        if (active)
+            sendFileCtl(*active, t->id, FileCtlAction::Cancel);
+        failTransfer(*t, "the host sent a chunk of the wrong size", kFileFailWrite);
+        return;
+    }
+    // Chunks may arrive out of order: each one is written at its own offset.
+    t->out.seekp(static_cast<std::streamoff>(offset));
+    t->out.write(reinterpret_cast<const char*>(data.data.data()), static_cast<std::streamsize>(data.data.size()));
+    if (!t->out.good()) {
+        // The local file cannot hold the data: tell the host to stop and drop
+        // the partial file.
+        queueFileAck(t->id, data.chunkIndex, 1);
+        if (active)
+            sendFileCtl(*active, t->id, FileCtlAction::Cancel);
+        failTransfer(*t, "cannot write the local file", kFileFailLocalWrite);
+        return;
+    }
+    queueFileAck(t->id, data.chunkIndex, 0);
+    if (!markDownloadChunk(*t, data.chunkIndex, data.data.size()))
+        return;  // a duplicate chunk: it is on disk already
+    t->lastProgressUs = nowUs();
+    if (t->chunkCount && t->receivedCount == t->chunkCount)
+        finishTransfer(*t);
+}
+
+// ---------------------------------------------------------------------------
+// Directory listings
+// ---------------------------------------------------------------------------
+
+void StreamClient::NetSession::publishDirListing(uint8_t status) {
+    if (!dirRequest_)
+        return;
+    StreamClient::DirListing out;
+    out.requestId = dirRequest_->requestId;
+    out.status = status;
+    out.path = dirRequest_->path;
+    out.entries = std::move(dirRequest_->entries);
+    dirRequest_.reset();
+    std::lock_guard lk(client.fileBrowserMutex_);
+    client.dirResults_.push_back(std::move(out));
+    while (client.dirResults_.size() > 2)
+        client.dirResults_.pop_front();
+}
+
+void StreamClient::NetSession::handleDirListResult(std::vector<uint8_t>& msg) {
+    DirListResultMsg res;
+    if (!parseDirListResult(msg, res))
+        return;
+    if (!dirRequest_ || dirRequest_->requestId != res.requestId)
+        return;  // a page of a listing that was superseded
+    dirRequest_->status = res.status;
+    if (!res.path.empty())
+        dirRequest_->path = res.path;
+    for (const auto& e : res.entries) {
+        StreamClient::RemoteEntry entry;
+        entry.name = e.name;
+        entry.type = e.type;
+        entry.size = e.size;
+        entry.mtimeSec = e.mtimeSec;
+        dirRequest_->entries.push_back(std::move(entry));
+    }
+    if (res.last || res.status != static_cast<uint8_t>(DirStatus::Ok))
+        publishDirListing(res.status);
+}
+
+void StreamClient::NetSession::pumpDirList(Candidate& c, uint64_t now) {
+    // A newer request supersedes the unfinished one.
+    std::deque<StreamClient::DirRequest> reqs;
+    {
+        std::lock_guard lk(client.fileBrowserMutex_);
+        reqs.swap(client.dirRequests_);
+    }
+    for (auto& r : reqs) {
+        DirAccum acc;
+        acc.requestId = r.requestId;
+        acc.path = std::move(r.path);
+        acc.startedUs = now;
+        dirRequest_ = std::move(acc);
+    }
+    if (!dirRequest_)
+        return;
+    if (!dirRequest_->sent) {
+        if ((client.effectiveAllow_.load() & kCapFileBrowse) == 0) {
+            // The host will never answer a listing it may not serve: answer
+            // locally instead of leaving the UI waiting.
+            publishDirListing(static_cast<uint8_t>(DirStatus::Denied));
+            return;
+        }
+        DirListMsg list;
+        list.auth = {localAllowRev, c.host.revision()};
+        list.requestId = dirRequest_->requestId;
+        list.path = dirRequest_->path;
+        std::vector<uint8_t> m(1 + kDirListHeaderSize + list.path.size());
+        const size_t n = buildDirList(m, list);
+        if (!n) {
+            publishDirListing(static_cast<uint8_t>(DirStatus::Failed));
+            return;
+        }
+        if (c.ch.rtx.queue(std::span<const uint8_t>(m.data(), n))) {
+            dirRequest_->sent = true;
+            dirRequest_->startedUs = now;
+        }
+        return;
+    }
+    // The host did not answer in time.
+    if (now - dirRequest_->startedUs > kFileProgressTimeoutUs)
+        publishDirListing(static_cast<uint8_t>(DirStatus::Failed));
+}
+
+// ---------------------------------------------------------------------------
+// Host-side file operations
+// ---------------------------------------------------------------------------
+
+void StreamClient::NetSession::publishFileOpResult(uint32_t requestId, FileOpStatus status) {
+    std::lock_guard lk(client.fileBrowserMutex_);
+    client.fileOpResults_.push_back({requestId, static_cast<uint8_t>(status)});
+    while (client.fileOpResults_.size() > 16)
+        client.fileOpResults_.pop_front();
+}
+
+void StreamClient::NetSession::handleFileOpResult(std::vector<uint8_t>& msg) {
+    FileOpResultMsg res;
+    if (!parseFileOpResult(msg, res))
+        return;
+    pendingOps_.erase(res.requestId);
+    publishFileOpResult(res.requestId, static_cast<FileOpStatus>(res.status));
+}
+
+void StreamClient::NetSession::pumpFileOps(Candidate& c, uint64_t now) {
+    std::deque<StreamClient::FileOpRequest> reqs;
+    {
+        std::lock_guard lk(client.fileBrowserMutex_);
+        reqs.swap(client.fileOpRequests_);
+    }
+    for (size_t i = 0; i < reqs.size(); ++i) {
+        const StreamClient::FileOpRequest& r = reqs[i];
+        if ((client.effectiveAllow_.load() & kCapFileModify) == 0) {
+            // The host would refuse the operation: answer locally.
+            publishFileOpResult(r.requestId, FileOpStatus::Denied);
+            continue;
+        }
+        FileOpMsg op;
+        op.auth = {localAllowRev, c.host.revision()};
+        op.requestId = r.requestId;
+        op.op = r.op;
+        op.path = r.path;
+        op.arg = r.arg;
+        std::vector<uint8_t> m(1 + kFileOpHeaderSize + op.path.size() + op.arg.size());
+        const size_t n = buildFileOp(m, op);
+        if (!n) {
+            publishFileOpResult(r.requestId, FileOpStatus::Failed);
+            continue;
+        }
+        if (!c.ch.rtx.queue(std::span<const uint8_t>(m.data(), n))) {
+            // The reliable window is full: the whole batch goes back and is
+            // retried on the next tick.
+            std::lock_guard lk(client.fileBrowserMutex_);
+            for (size_t k = reqs.size(); k > i; --k)
+                client.fileOpRequests_.push_front(reqs[k - 1]);
+            break;
+        }
+        pendingOps_[r.requestId] = now;
+    }
+    // An operation the host never answered is failed instead of waiting
+    // forever.
+    for (auto it = pendingOps_.begin(); it != pendingOps_.end();) {
+        if (now - it->second > kFileProgressTimeoutUs) {
+            const uint32_t id = it->first;
+            it = pendingOps_.erase(it);
+            publishFileOpResult(id, FileOpStatus::Failed);
+        } else {
+            ++it;
         }
     }
 }

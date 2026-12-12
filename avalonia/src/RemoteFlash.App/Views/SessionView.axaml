@@ -40,6 +40,10 @@
             </Button>
             <Button Classes="chrome" Content="{x:Static loc:Strings.FullScreen}" Click="FullScreen_Click"
                     IsVisible="{Binding !Main.IsAndroid}" />
+            <!-- The desktop browses the host's files in its own window; the
+                 phone hosts the same page inside the session page. -->
+            <Button Classes="chrome" Content="{x:Static loc:Strings.FileTransfer}" Click="OpenFileTransfer_Click"
+                    IsEnabled="{Binding SessionConnected}" />
             <Button Classes="chrome" Content="{x:Static loc:Strings.TakeControl}" Click="TakeControl_Click"
                     IsVisible="{Binding WatchMode}" />
             <Button Name="MoreButton" Classes="chrome" Click="More_Click">
@@ -128,6 +132,24 @@
                   HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
         </Grid>
       </Border>
+
+      <!-- The phone has no separate window, so the file transfer page is a
+           full-page overlay of the session page. The session keeps running
+           behind it; closing the page only stops its polling. -->
+      <Grid Grid.Row="0" Grid.RowSpan="6" IsVisible="{Binding FileTransferVisible}"
+            Background="{DynamicResource SessionBackgroundBrush}">
+        <Grid.RowDefinitions>Auto,*</Grid.RowDefinitions>
+        <Border Grid.Row="0" Padding="12,8" Background="{DynamicResource SessionBarBrush}"
+                BorderBrush="{DynamicResource SessionHairlineBrush}" BorderThickness="0,0,0,1">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Grid.Column="0" Text="{x:Static loc:Strings.FileTransfer}" FontSize="13" FontWeight="SemiBold"
+                       Foreground="{DynamicResource SessionTextBrush}" VerticalAlignment="Center" />
+            <Button Grid.Column="1" Classes="chrome" Content="{x:Static loc:Strings.Close}"
+                    Click="CloseFileTransfer_Click" />
+          </Grid>
+        </Border>
+        <views:FileTransferView Grid.Row="1" DataContext="{Binding FileTransfer}" />
+      </Grid>
     </Grid>
   </ThemeVariantScope>
 </UserControl>

@@ -1,0 +1,203 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:loc="using:RemoteFlash.App"
+             xmlns:vm="using:RemoteFlash.App.ViewModels"
+             xmlns:ic="using:FluentIcons.Avalonia"
+             x:Class="RemoteFlash.App.Views.FileTransferView"
+             x:DataType="vm:FileTransferViewModel">
+  <!-- The file transfer page: an FTP style browser of the host's file system
+       plus the transfer queue. It is a plain user control so the desktop can
+       host it in its own window and the phone can host it inside the session
+       page. -->
+  <UserControl.Styles>
+    <Style Selector="Border.fileRow">
+      <Setter Property="Padding" Value="12,7" />
+      <Setter Property="BorderBrush" Value="{DynamicResource HairlineBrush}" />
+      <Setter Property="BorderThickness" Value="0,1,0,0" />
+    </Style>
+    <Style Selector="Border.fileRow:pointerover">
+      <Setter Property="Background" Value="{DynamicResource ControlHoverBrush}" />
+    </Style>
+    <Style Selector="Border.fileRow.selected">
+      <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+    </Style>
+    <Style Selector="Button.icon">
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="Width" Value="28" />
+      <Setter Property="MinHeight" Value="26" />
+      <Setter Property="Height" Value="26" />
+    </Style>
+  </UserControl.Styles>
+
+  <Grid RowDefinitions="Auto,Auto,*,Auto,Auto">
+
+    <!-- Where the list is showing: up, refresh, the host root and the path. -->
+    <Border Grid.Row="0" Padding="12,8"
+            Background="{DynamicResource SurfaceRaisedBrush}"
+            BorderBrush="{DynamicResource HairlineBrush}" BorderThickness="0,0,0,1">
+      <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto" ColumnSpacing="6">
+        <Button Grid.Column="0" Classes="icon" Command="{Binding GoUpCommand}" IsEnabled="{Binding CanGoUp}"
+                ToolTip.Tip="{x:Static loc:Strings.FileTransferUpLevel}">
+          <ic:FluentIcon Icon="ArrowUp" IconSize="Size16" FontSize="12" Width="14" Height="14" />
+        </Button>
+        <Button Grid.Column="1" Classes="icon" Command="{Binding RefreshCommand}"
+                ToolTip.Tip="{x:Static loc:Strings.FileTransferRefresh}">
+          <ic:FluentIcon Icon="ArrowSync" IconSize="Size16" FontSize="12" Width="14" Height="14" />
+        </Button>
+        <Button Grid.Column="2" Classes="icon" Command="{Binding GoToRootCommand}"
+                ToolTip.Tip="{x:Static loc:Strings.FileTransferRootView}">
+          <ic:FluentIcon Icon="Home" IconSize="Size16" FontSize="12" Width="14" Height="14" />
+        </Button>
+        <TextBlock Grid.Column="3" Text="{Binding PathText}" Classes="secondary" VerticalAlignment="Center"
+                   TextTrimming="CharacterEllipsis" Margin="6,0" />
+        <TextBlock Grid.Column="4" Text="{Binding StatusText}" Classes="muted" VerticalAlignment="Center" />
+      </Grid>
+    </Border>
+
+    <!-- What can be done with the listing. -->
+    <Border Grid.Row="1" Padding="12,8"
+            BorderBrush="{DynamicResource HairlineBrush}" BorderThickness="0,0,0,1">
+      <StackPanel Orientation="Horizontal" Spacing="8">
+        <Button Classes="sm" Command="{Binding UploadCommand}" IsEnabled="{Binding CanUpload}">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <ic:FluentIcon Icon="ArrowUpload" IconSize="Size16" FontSize="11" Width="13" Height="13" />
+            <TextBlock Text="{x:Static loc:Strings.FileTransferUploadHere}" />
+          </StackPanel>
+        </Button>
+        <Button Classes="sm" Command="{Binding DownloadSelectedCommand}" IsEnabled="{Binding CanDownload}">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <ic:FluentIcon Icon="ArrowDownload" IconSize="Size16" FontSize="11" Width="13" Height="13" />
+            <TextBlock Text="{x:Static loc:Strings.FileTransferDownloadSelected}" />
+          </StackPanel>
+        </Button>
+        <Button Classes="sm" Command="{Binding NewFolderCommand}">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <ic:FluentIcon Icon="FolderAdd" IconSize="Size16" FontSize="11" Width="13" Height="13" />
+            <TextBlock Text="{x:Static loc:Strings.FileTransferNewFolder}" />
+          </StackPanel>
+        </Button>
+        <Button Classes="sm" Command="{Binding RenameCommand}" IsEnabled="{Binding CanRename}">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <ic:FluentIcon Icon="Rename" IconSize="Size16" FontSize="11" Width="13" Height="13" />
+            <TextBlock Text="{x:Static loc:Strings.FileTransferRename}" />
+          </StackPanel>
+        </Button>
+        <Button Classes="sm danger" Command="{Binding DeleteCommand}" IsEnabled="{Binding CanDelete}">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <ic:FluentIcon Icon="Delete" IconSize="Size16" FontSize="11" Width="13" Height="13" />
+            <TextBlock Text="{x:Static loc:Strings.FileTransferDelete}" />
+          </StackPanel>
+        </Button>
+      </StackPanel>
+    </Border>
+
+    <!-- The listing of the current directory. -->
+    <Grid Grid.Row="2" RowDefinitions="Auto,*" Margin="0,4,0,0">
+      <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="12" Margin="12,6,12,2">
+        <TextBlock Grid.Column="0" Text="{x:Static loc:Strings.Name}" Classes="section" />
+        <TextBlock Grid.Column="1" Text="{x:Static loc:Strings.FileTransferType}" Classes="section" Width="92" />
+        <TextBlock Grid.Column="2" Text="{x:Static loc:Strings.FileTransferSize}" Classes="section" Width="92" />
+        <TextBlock Grid.Column="3" Text="{x:Static loc:Strings.FileTransferModified}" Classes="section" Width="140" />
+      </Grid>
+
+      <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+        <ItemsControl ItemsSource="{Binding Entries}">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:FileTransferEntry">
+              <Border Classes="fileRow" Classes.selected="{Binding IsSelected}"
+                      DoubleTapped="Entry_DoubleTapped" PointerPressed="Entry_PointerPressed">
+                <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="12">
+                  <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <ic:FluentIcon Icon="Folder" IconSize="Size16" FontSize="12" Width="15" Height="15"
+                                   IsVisible="{Binding IsDirectory}" />
+                    <ic:FluentIcon Icon="Document" IconSize="Size16" FontSize="12" Width="15" Height="15"
+                                   IsVisible="{Binding !IsDirectory}" />
+                    <TextBlock Text="{Binding Name}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                  </StackPanel>
+                  <TextBlock Grid.Column="1" Text="{Binding TypeText}" Classes="secondary" Width="92"
+                             VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="2" Text="{Binding SizeText}" Classes="secondary" Width="92"
+                             VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="3" Text="{Binding ModifiedText}" Classes="secondary" Width="140"
+                             VerticalAlignment="Center" />
+                </Grid>
+              </Border>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </ScrollViewer>
+
+      <TextBlock Grid.Row="1" Text="{x:Static loc:Strings.FileTransferEmptyFolder}" Classes="muted"
+                 HorizontalAlignment="Center" VerticalAlignment="Center" IsVisible="{Binding !HasEntries}" />
+    </Grid>
+
+    <!-- The transfer queue of the host. -->
+    <Border Grid.Row="3" Padding="12,8" MaxHeight="220"
+            Background="{DynamicResource SurfaceRaisedBrush}"
+            BorderBrush="{DynamicResource HairlineBrush}" BorderThickness="0,1,0,0">
+      <Grid RowDefinitions="Auto,*">
+        <Grid Grid.Row="0" ColumnDefinitions="*,Auto">
+          <TextBlock Grid.Column="0" Text="{x:Static loc:Strings.FileTransferTransfers}" Classes="section" />
+          <Button Grid.Column="1" Classes="ghost sm" Content="{x:Static loc:Strings.FileTransferClearFinished}"
+                  Command="{Binding ClearFinishedCommand}" />
+        </Grid>
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Margin="0,6,0,0">
+          <ItemsControl ItemsSource="{Binding Transfers}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:FileTransferRow">
+                <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto" ColumnSpacing="8" Margin="0,3">
+                  <TextBlock Grid.Column="0" Text="{Binding DirectionText}" Classes="secondary" Width="56"
+                             VerticalAlignment="Center" />
+                  <StackPanel Grid.Column="1" Spacing="3">
+                    <TextBlock Text="{Binding Name}" FontSize="12" TextTrimming="CharacterEllipsis" />
+                    <ProgressBar Value="{Binding Progress}" Minimum="0" Maximum="1" Height="4" />
+                    <TextBlock Text="{Binding ProgressText}" FontSize="11" Classes="muted" />
+                  </StackPanel>
+                  <TextBlock Grid.Column="2" Text="{Binding StateText}" Classes="secondary" Width="84"
+                             VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                  <Button Grid.Column="3" Classes="icon" Click="PauseTransfer_Click" IsEnabled="{Binding CanPause}"
+                          ToolTip.Tip="{x:Static loc:Strings.FileTransferPause}">
+                    <ic:FluentIcon Icon="Pause" IconSize="Size16" FontSize="11" Width="13" Height="13" />
+                  </Button>
+                  <Button Grid.Column="4" Classes="icon" Click="ResumeTransfer_Click" IsEnabled="{Binding CanResume}"
+                          ToolTip.Tip="{x:Static loc:Strings.FileTransferResume}">
+                    <ic:FluentIcon Icon="Play" IconSize="Size16" FontSize="11" Width="13" Height="13" />
+                  </Button>
+                  <Button Grid.Column="5" Classes="icon" Click="CancelTransfer_Click" IsEnabled="{Binding CanCancel}"
+                          ToolTip.Tip="{x:Static loc:Strings.FileTransferCancelTransfer}">
+                    <ic:FluentIcon Icon="Stop" IconSize="Size16" FontSize="11" Width="13" Height="13" />
+                  </Button>
+                </Grid>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
+      </Grid>
+    </Border>
+
+    <!-- What the host answered. -->
+    <Grid Grid.Row="4" ColumnDefinitions="*,Auto" Margin="12,6">
+      <TextBlock Grid.Column="0" Text="{Binding ErrorText}" Classes="error" TextWrapping="Wrap" />
+      <TextBlock Grid.Column="1" Text="{Binding StatusText}" Classes="muted" />
+    </Grid>
+
+    <!-- Delete, rename and new folder ask in the page itself: the phone has no
+         dialog window, so both platforms get the same in-app overlay. -->
+    <Border Grid.Row="0" Grid.RowSpan="5" Background="{DynamicResource ScrimBrush}" IsVisible="{Binding PromptVisible}">
+      <Border Classes="sheet" MaxWidth="420" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="24">
+        <StackPanel Spacing="12">
+          <TextBlock Text="{Binding PromptTitle}" Classes="sheetTitle" />
+          <TextBlock Text="{Binding PromptMessage}" Classes="secondary" TextWrapping="Wrap" />
+          <TextBox Text="{Binding PromptInput}" IsVisible="{Binding PromptHasInput}" />
+          <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" Margin="0,6,0,0">
+            <Button Content="{x:Static loc:Strings.Cancel}" Command="{Binding CancelPromptCommand}" />
+            <Button Content="{x:Static loc:Strings.Confirm}" Classes="primary" Command="{Binding ConfirmPromptCommand}"
+                    IsVisible="{Binding !PromptIsDanger}" />
+            <Button Content="{x:Static loc:Strings.Confirm}" Classes="danger" Command="{Binding ConfirmPromptCommand}"
+                    IsVisible="{Binding PromptIsDanger}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </Border>
+  </Grid>
+</UserControl>

@@ -510,11 +510,161 @@
   <data name="FileTransfer" xml:space="preserve">
     <value>File transfer</value>
   </data>
+  <data name="FileTransferAccessDenied" xml:space="preserve">
+    <value>The host refused the request</value>
+  </data>
+  <data name="FileTransferActive" xml:space="preserve">
+    <value>Transferring</value>
+  </data>
+  <data name="FileTransferAlreadyExists" xml:space="preserve">
+    <value>An item with that name already exists</value>
+  </data>
+  <data name="FileTransferCancelled" xml:space="preserve">
+    <value>Cancelled</value>
+  </data>
+  <data name="FileTransferCancelTransfer" xml:space="preserve">
+    <value>Cancel transfer</value>
+  </data>
+  <data name="FileTransferChooseFolderFirst" xml:space="preserve">
+    <value>Open a folder before uploading</value>
+  </data>
+  <data name="FileTransferChooseSaveLocation" xml:space="preserve">
+    <value>Choose where to save the file</value>
+  </data>
+  <data name="FileTransferClearFinished" xml:space="preserve">
+    <value>Clear finished</value>
+  </data>
+  <data name="FileTransferConfirmDelete" xml:space="preserve">
+    <value>Delete "{0}"? This cannot be undone.</value>
+  </data>
+  <data name="FileTransferDelete" xml:space="preserve">
+    <value>Delete</value>
+  </data>
+  <data name="FileTransferDone" xml:space="preserve">
+    <value>Done</value>
+  </data>
+  <data name="FileTransferDownload" xml:space="preserve">
+    <value>Download</value>
+  </data>
+  <data name="FileTransferDownloadKeptPrivate" xml:space="preserve">
+    <value>Kept in the app folder: {0}</value>
+  </data>
+  <data name="FileTransferDownloadPublishFailed" xml:space="preserve">
+    <value>Could not move the download out of the app folder: {0}</value>
+  </data>
+  <data name="FileTransferDownloadSaved" xml:space="preserve">
+    <value>Saved to {0}</value>
+  </data>
+  <data name="FileTransferDownloadSelected" xml:space="preserve">
+    <value>Download selected</value>
+  </data>
+  <data name="FileTransferEmptyFolder" xml:space="preserve">
+    <value>This folder is empty</value>
+  </data>
+  <data name="FileTransferFailed" xml:space="preserve">
+    <value>Failed</value>
+  </data>
+  <data name="FileTransferFolderName" xml:space="preserve">
+    <value>Folder name</value>
+  </data>
+  <data name="FileTransferListingFailed" xml:space="preserve">
+    <value>Could not read the folder</value>
+  </data>
+  <data name="FileTransferListingTruncated" xml:space="preserve">
+    <value>Showing the first {0} entries</value>
+  </data>
+  <data name="FileTransferModified" xml:space="preserve">
+    <value>Modified</value>
+  </data>
+  <data name="FileTransferNewFolder" xml:space="preserve">
+    <value>New folder</value>
+  </data>
+  <data name="FileTransferNotADirectory" xml:space="preserve">
+    <value>That path is not a folder</value>
+  </data>
+  <data name="FileTransferNotEmpty" xml:space="preserve">
+    <value>The folder is not empty</value>
+  </data>
+  <data name="FileTransferNotFound" xml:space="preserve">
+    <value>That path does not exist</value>
+  </data>
+  <data name="FileTransferOperationDone" xml:space="preserve">
+    <value>Done</value>
+  </data>
+  <data name="FileTransferOperationFailed" xml:space="preserve">
+    <value>The operation failed</value>
+  </data>
   <data name="FileTransferPasswordHelp" xml:space="preserve">
-    <value>Enter this computer's access password. The file picker opens after you connect so you can send files to the host.</value>
+    <value>Enter this computer's access password. The file transfer view opens after you connect, where you can browse, download and upload files.</value>
+  </data>
+  <data name="FileTransferPause" xml:space="preserve">
+    <value>Pause</value>
+  </data>
+  <data name="FileTransferPaused" xml:space="preserve">
+    <value>Paused</value>
+  </data>
+  <data name="FileTransferPickFilesToUpload" xml:space="preserve">
+    <value>Choose files to upload to the host</value>
+  </data>
+  <data name="FileTransferProgress" xml:space="preserve">
+    <value>{0} / {1} ({2}%)</value>
+  </data>
+  <data name="FileTransferQueued" xml:space="preserve">
+    <value>Queued</value>
+  </data>
+  <data name="FileTransferRefresh" xml:space="preserve">
+    <value>Refresh</value>
+  </data>
+  <data name="FileTransferRename" xml:space="preserve">
+    <value>Rename</value>
+  </data>
+  <data name="FileTransferRenamePrompt" xml:space="preserve">
+    <value>Rename "{0}" to</value>
+  </data>
+  <data name="FileTransferResume" xml:space="preserve">
+    <value>Resume</value>
+  </data>
+  <data name="FileTransferRootView" xml:space="preserve">
+    <value>This computer</value>
+  </data>
+  <data name="FileTransferSavePathUnavailable" xml:space="preserve">
+    <value>The chosen place cannot be used</value>
+  </data>
+  <data name="FileTransferSelectAFileFirst" xml:space="preserve">
+    <value>Select a file first</value>
+  </data>
+  <data name="FileTransferSize" xml:space="preserve">
+    <value>Size</value>
   </data>
   <data name="FileTransferTimeout" xml:space="preserve">
     <value>The file transfer timed out and was stopped</value>
+  </data>
+  <data name="FileTransferTransfers" xml:space="preserve">
+    <value>Transfers</value>
+  </data>
+  <data name="FileTransferType" xml:space="preserve">
+    <value>Type</value>
+  </data>
+  <data name="FileTransferTypeDirectory" xml:space="preserve">
+    <value>Folder</value>
+  </data>
+  <data name="FileTransferTypeFile" xml:space="preserve">
+    <value>File</value>
+  </data>
+  <data name="FileTransferTypeOther" xml:space="preserve">
+    <value>Other</value>
+  </data>
+  <data name="FileTransferTypeSymlink" xml:space="preserve">
+    <value>Shortcut</value>
+  </data>
+  <data name="FileTransferUpLevel" xml:space="preserve">
+    <value>Up one level</value>
+  </data>
+  <data name="FileTransferUpload" xml:space="preserve">
+    <value>Upload</value>
+  </data>
+  <data name="FileTransferUploadHere" xml:space="preserve">
+    <value>Upload here</value>
   </data>
   <data name="FileWriteFailed" xml:space="preserve">
     <value>File transfer failed: the host could not write the file</value>

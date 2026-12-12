@@ -50,6 +50,60 @@ char* copyString(const std::string& text) {
     return out;
 }
 
+// Copies UTF-8 bytes into a caller buffer: NUL-terminated, truncated to
+// size - 1. No encoding conversion happens here.
+void copyToBuffer(char* out, int size, const std::string& text) {
+    if (!out || size <= 0)
+        return;
+    const size_t max = static_cast<size_t>(size) - 1;
+    const size_t len = text.size() < max ? text.size() : max;
+    if (len)
+        std::memcpy(out, text.data(), len);
+    out[len] = '\0';
+}
+
+// The listing taken by rf_dir_list_pop stays reachable through
+// rf_dir_list_entry, so its entries are kept per session handle.
+std::mutex dirListingMutex;
+std::unordered_map<void*, std::vector<remoteflash::StreamClient::RemoteEntry>> lastDirListings;
+
+void rememberDirEntries(void* h, std::vector<remoteflash::StreamClient::RemoteEntry> entries) {
+    std::lock_guard lock(dirListingMutex);
+    lastDirListings[h] = std::move(entries);
+}
+
+bool lastDirEntry(void* h, int index, remoteflash::StreamClient::RemoteEntry& out) {
+    std::lock_guard lock(dirListingMutex);
+    const auto found = lastDirListings.find(h);
+    if (found == lastDirListings.end() || index < 0 || static_cast<size_t>(index) >= found->second.size())
+        return false;
+    out = found->second[static_cast<size_t>(index)];
+    return true;
+}
+
+void forgetDirEntries(void* h) {
+    std::lock_guard lock(dirListingMutex);
+    lastDirListings.erase(h);
+}
+
+// Looks up one transfer in the snapshot; returns false for an unknown id.
+bool findTransfer(remoteflash::StreamClient& client, uint32_t id, remoteflash::StreamClient::TransferInfo& out) {
+    const auto list = client.transfers();
+    for (const auto& item : list) {
+        if (item.id == id) {
+            out = item;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool transferFinished(const remoteflash::StreamClient::TransferInfo& info) {
+    return info.state == remoteflash::StreamClient::kTransferDone ||
+           info.state == remoteflash::StreamClient::kTransferFailed ||
+           info.state == remoteflash::StreamClient::kTransferCancelled;
+}
+
 }  // namespace
 
 extern "C" {
@@ -69,6 +123,7 @@ RF_API void rf_destroy(void* h) {
         std::lock_guard lock(sessionsMutex);
         removed = sessions.extract(h);
     }
+    forgetDirEntries(h);
 }
 
 RF_API int rf_start_v2(void* h, const char* host, int port, const char* password, const char* relay,
@@ -329,6 +384,166 @@ RF_API char* rf_current_file_name(void* h) {
     if (!s)
         return nullptr;
     return copyString(s->client.currentFileName());
+}
+
+// ---------------------------------------------------------------------------
+// File browser
+// ---------------------------------------------------------------------------
+
+RF_API uint32_t rf_request_dir_list(void* h, const char* path) {
+    auto s = acquireSession(h);
+    if (!s || !path)
+        return 0;
+    return s->client.requestDirList(path);
+}
+
+RF_API int rf_dir_list_pop(void* h, uint32_t* request_id, int* status, char* path, int path_size) {
+    auto s = acquireSession(h);
+    if (!s)
+        return -1;
+    auto listing = s->client.fetchDirListing();
+    if (!listing)
+        return -1;
+    if (request_id)
+        *request_id = listing->requestId;
+    if (status)
+        *status = listing->status;
+    copyToBuffer(path, path_size, listing->path);
+    const int count = static_cast<int>(listing->entries.size());
+    rememberDirEntries(h, std::move(listing->entries));
+    return count;
+}
+
+RF_API int rf_dir_list_entry(void* h, int index, char* name, int name_size, int* type, uint64_t* size,
+                             uint64_t* mtime) {
+    auto s = acquireSession(h);
+    if (!s || index < 0 || !name || name_size <= 0)
+        return 0;
+    remoteflash::StreamClient::RemoteEntry entry;
+    if (!lastDirEntry(h, index, entry))
+        return 0;
+    copyToBuffer(name, name_size, entry.name);
+    if (type)
+        *type = entry.type;
+    if (size)
+        *size = entry.size;
+    if (mtime)
+        *mtime = entry.mtimeSec;
+    return 1;
+}
+
+RF_API int rf_transfer_count(void* h) {
+    auto s = acquireSession(h);
+    if (!s)
+        return 0;
+    return static_cast<int>(s->client.transfers().size());
+}
+
+RF_API int rf_transfer_info(void* h, int index, rf_transfer_info_t* out, char* name, int name_size, char* local_path,
+                            int local_size, char* remote_path, int remote_size) {
+    auto s = acquireSession(h);
+    if (!s || index < 0 || !out || !name || name_size <= 0 || !local_path || local_size <= 0 || !remote_path ||
+        remote_size <= 0)
+        return 0;
+    const auto list = s->client.transfers();
+    if (static_cast<size_t>(index) >= list.size())
+        return 0;
+    const auto& item = list[static_cast<size_t>(index)];
+    out->id = item.id;
+    out->download = item.download ? 1 : 0;
+    out->state = item.state;
+    out->fail = item.fail;
+    out->size = item.size;
+    out->done = item.done;
+    copyToBuffer(name, name_size, item.name);
+    copyToBuffer(local_path, local_size, item.localPath);
+    copyToBuffer(remote_path, remote_size, item.remotePath);
+    return 1;
+}
+
+RF_API uint32_t rf_start_upload(void* h, const char* local_path, const char* remote_dir) {
+    auto s = acquireSession(h);
+    if (!s || !local_path || !remote_dir)
+        return 0;
+    return s->client.startUpload(local_path, remote_dir);
+}
+
+RF_API uint32_t rf_start_download(void* h, const char* remote_path, const char* local_path) {
+    auto s = acquireSession(h);
+    if (!s || !remote_path || !local_path)
+        return 0;
+    return s->client.startDownload(remote_path, local_path);
+}
+
+RF_API int rf_pause_transfer(void* h, uint32_t id) {
+    auto s = acquireSession(h);
+    if (!s || id == 0)
+        return 0;
+    remoteflash::StreamClient::TransferInfo info;
+    if (!findTransfer(s->client, id, info) || transferFinished(info))
+        return 0;
+    s->client.pauseTransfer(id);
+    return 1;
+}
+
+RF_API int rf_resume_transfer(void* h, uint32_t id) {
+    auto s = acquireSession(h);
+    if (!s || id == 0)
+        return 0;
+    remoteflash::StreamClient::TransferInfo info;
+    if (!findTransfer(s->client, id, info) || info.state != remoteflash::StreamClient::kTransferPaused)
+        return 0;
+    s->client.resumeTransfer(id);
+    return 1;
+}
+
+RF_API int rf_cancel_transfer(void* h, uint32_t id) {
+    auto s = acquireSession(h);
+    if (!s || id == 0)
+        return 0;
+    remoteflash::StreamClient::TransferInfo info;
+    if (!findTransfer(s->client, id, info) || transferFinished(info))
+        return 0;
+    s->client.cancelTransfer(id);
+    return 1;
+}
+
+RF_API void rf_clear_finished_transfers(void* h) {
+    if (auto s = acquireSession(h))
+        s->client.clearFinishedTransfers();
+}
+
+RF_API uint32_t rf_request_delete(void* h, const char* path) {
+    auto s = acquireSession(h);
+    if (!s || !path || !*path)
+        return 0;
+    return s->client.requestDelete(path);
+}
+
+RF_API uint32_t rf_request_rename(void* h, const char* path, const char* new_name) {
+    auto s = acquireSession(h);
+    if (!s || !path || !*path || !new_name || !*new_name)
+        return 0;
+    return s->client.requestRename(path, new_name);
+}
+
+RF_API uint32_t rf_request_mkdir(void* h, const char* path) {
+    auto s = acquireSession(h);
+    if (!s || !path || !*path)
+        return 0;
+    return s->client.requestMkdir(path);
+}
+
+RF_API int rf_fetch_file_op_result(void* h, uint32_t* request_id, int* status) {
+    auto s = acquireSession(h);
+    if (!s || !request_id || !status)
+        return 0;
+    const auto result = s->client.fetchFileOpResult();
+    if (!result)
+        return 0;
+    *request_id = result->requestId;
+    *status = result->status;
+    return 1;
 }
 
 RF_API int rf_post_clipboard(void* h, int mode, const void* data, int size) {

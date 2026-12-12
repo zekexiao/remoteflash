@@ -44,6 +44,7 @@ enum FileFail : int {
     kFileFailRejected = 2,  // the host refused the meta or a chunk
     kFileFailWrite = 3,     // the host could not write a chunk
     kFileFailTimeout = 4,   // no progress for too long
+    kFileFailLocalWrite = 5, // a download could not be written to the local file
 };
 
 // Where the current connection attempt is. Unlike SessionFail this is not an
@@ -251,11 +252,84 @@ public:
     // Execution result for a clipboard version this client published.
     std::optional<ClipResultMsg> fetchClipResult();
 
-    // File transfer, thread-safe. sendFile queues a local file for upload;
-    // files are sent one at a time in queue order. The UI polls progress
-    // through the atomics below plus currentFileName().
+    // File transfer, thread-safe. sendFile queues a local file for upload into
+    // the host's default receive directory; files are sent one at a time in
+    // queue order. The UI polls progress through the atomics below plus
+    // currentFileName(). The transfer API further down is the full file
+    // browser: uploads and downloads into or out of any directory, several at
+    // once, with pause / resume / cancel.
     void sendFile(std::string path);
     std::string currentFileName();
+
+    // ------------------------------------------------------------------
+    // Remote file browser (thread-safe). Requests are queued for the network
+    // thread; results and progress are polled. Every operation needs its
+    // permission bit in effectiveAllow() (kCapFileBrowse for listing and
+    // downloads, kCapFileModify for delete / rename / mkdir, kCapFileUpload
+    // for uploads); without it the host answers Denied.
+    // ------------------------------------------------------------------
+
+    struct RemoteEntry {
+        std::string name;
+        uint8_t type = 0;  // DirEntryType
+        uint64_t size = 0;
+        uint64_t mtimeSec = 0;
+    };
+    struct DirListing {
+        uint32_t requestId = 0;
+        uint8_t status = 0;  // DirStatus
+        std::string path;     // canonical directory the host listed; empty = root view
+        std::vector<RemoteEntry> entries;
+    };
+    // Queues a directory listing; an empty path lists the host's root view.
+    // Returns the request id. A newer request supersedes an unfinished one.
+    uint32_t requestDirList(std::string path);
+    // The next finished listing, or nullopt while none is ready.
+    std::optional<DirListing> fetchDirListing();
+
+    enum TransferState : int {
+        kTransferQueued = 0,
+        kTransferActive = 1,
+        kTransferPaused = 2,
+        kTransferDone = 3,
+        kTransferFailed = 4,
+        kTransferCancelled = 5,
+    };
+    struct TransferInfo {
+        uint32_t id = 0;
+        bool download = false;
+        int state = kTransferQueued;  // TransferState
+        int fail = kFileFailNone;     // FileFail
+        std::string name;             // file name, for display
+        std::string localPath;        // upload source / download destination
+        std::string remotePath;       // host directory (upload) / host file (download)
+        uint64_t size = 0;
+        uint64_t done = 0;
+    };
+    // Uploads and downloads run at most this many at a time; the rest wait in
+    // queue order.
+    static constexpr size_t kMaxParallelTransfers = 4;
+    // Queues an upload of `localPath` into the host directory `remoteDir`
+    // (empty = the host's default receive directory). Returns the transfer id.
+    uint32_t startUpload(std::string localPath, std::string remoteDir);
+    // Queues a download of the host file `remotePath` to `localPath`, which is
+    // overwritten when it exists. Returns the transfer id.
+    uint32_t startDownload(std::string remotePath, std::string localPath);
+    void pauseTransfer(uint32_t id);
+    void resumeTransfer(uint32_t id);
+    void cancelTransfer(uint32_t id);
+    // Snapshot of every transfer in start order, finished ones included until
+    // clearFinishedTransfers().
+    std::vector<TransferInfo> transfers() const;
+    void clearFinishedTransfers();
+
+    // Host-side file operations: delete a file or an empty directory, rename
+    // within its directory (never overwriting), create one directory. Each
+    // returns a request id; the result arrives through fetchFileOpResult().
+    uint32_t requestDelete(std::string path);
+    uint32_t requestRename(std::string path, std::string newName);
+    uint32_t requestMkdir(std::string path);
+    std::optional<FileOpResultMsg> fetchFileOpResult();
 
     // Client-driven session requirement (media only in v3; clipboard moved to
     // the authorization layer). The host clamps it against the capabilities it
@@ -381,8 +455,65 @@ private:
     std::atomic<uint64_t> netChangeGeneration_{0};  // bumped by notifyNetworkChanged()
 
     std::mutex fileMutex_;
-    std::deque<std::string> fileQueue_;   // paths written by the UI thread
-    std::string fileActiveName_;          // written by the net thread
+    // Legacy upload paths (the startup test hook). The network thread turns
+    // them into transfers of the shared table.
+    std::deque<std::string> fileQueue_;
+    std::string fileActiveName_;  // written by the net thread
+
+    // ------------------------------------------------------------------
+    // Remote file browser: the queues between the UI thread and the network
+    // thread, plus the shared transfer table.
+    // ------------------------------------------------------------------
+    // One queued directory listing. The network thread keeps only the newest
+    // request: a listing supersedes the unfinished one before it.
+    struct DirRequest {
+        uint32_t requestId = 0;
+        std::string path;
+    };
+    // One queued host-side file operation (delete / rename / mkdir).
+    struct FileOpRequest {
+        uint32_t requestId = 0;
+        uint8_t op = 0;  // FileOpKind
+        std::string path;
+        std::string arg;
+    };
+    // A pause / resume / cancel request for one transfer.
+    struct TransferCommand {
+        uint8_t action = 0;  // FileCtlAction
+        uint32_t id = 0;
+    };
+    // The shared view of one transfer. The network thread owns the file
+    // handles and the chunk bookkeeping; this row is what the UI polls.
+    struct TransferRow {
+        uint32_t id = 0;
+        bool download = false;
+        int state = kTransferQueued;  // TransferState
+        int fail = kFileFailNone;     // FileFail
+        std::string name;
+        std::string localPath;
+        std::string remotePath;
+        uint64_t size = 0;
+        uint64_t done = 0;
+    };
+    mutable std::mutex fileBrowserMutex_;
+    std::deque<DirRequest> dirRequests_;
+    std::deque<DirListing> dirResults_;
+    std::deque<FileOpRequest> fileOpRequests_;
+    std::deque<FileOpResultMsg> fileOpResults_;
+    std::deque<TransferCommand> transferCommands_;
+    std::vector<TransferRow> transferRows_;
+    std::atomic<uint32_t> nextTransferId_{1};
+    uint32_t nextRequestId_ = 1;
+    // Mirrors one transfer's state into the shared table (network thread).
+    void setTransferState(uint32_t id, int state, int fail);
+    void setTransferProgress(uint32_t id, uint64_t done, uint64_t size);
+    // A fresh transfer id. 0 is reserved so an id is never "no transfer".
+    uint32_t allocTransferId();
+    // Drops the oldest finished rows when the table grew past its cap, so a
+    // long session that never clears them cannot grow it without bound.
+    void trimTransferRows();
+    // Queues one host-side file operation and returns its request id.
+    uint32_t queueFileOp(uint8_t op, std::string path, std::string arg);
 
     std::mutex inputMutex_;
     // v3 ordered business queue: op descriptors awaiting seq assignment and

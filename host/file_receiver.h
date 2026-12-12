@@ -10,10 +10,32 @@
 
 #include "remoteflash/protocol.h"
 
+// Who an upload belongs to.
+//
+// A client that presents a SessionOpen nonce keeps its uploads across a
+// reconnect: the nonce is the resume identity, and a different client cannot
+// collide with or resume somebody else's partial file.
+//
+// A client without a nonce (nonce 0, which several clients may use at the same
+// time) has no such identity, so its uploads are keyed by the host session id
+// instead. File ids are small per-client counters, so two nonce-less clients
+// would otherwise pick the same id and write into each other's file; the
+// separate namespace makes that impossible. Such an upload cannot be resumed
+// after its session ends.
+struct UploadOwner {
+    uint64_t id = 0;
+    bool bySession = false;  // `id` is a host session id rather than a client nonce
+    bool operator==(const UploadOwner&) const = default;
+};
+
+inline UploadOwner uploadOwner(uint64_t sessionNonce, uint64_t sessionId) {
+    return sessionNonce != 0 ? UploadOwner{sessionNonce, false} : UploadOwner{sessionId, true};
+}
+
 struct IncomingFile {
     std::fstream out;
     std::filesystem::path path;  // kept so a retired upload can be reopened for resume
-    uint64_t ownerNonce = 0;     // SessionOpen nonce; a different client may not resume
+    UploadOwner owner;            // who may resume or cancel this upload
     uint32_t chunkCount = 0;
     uint64_t fileSize = 0;
     uint32_t received = 0;
@@ -21,6 +43,7 @@ struct IncomingFile {
     uint64_t lastTouchedUs = 0;
     uint64_t retiredAtUs = 0;  // nonzero: session ended, state kept for resume
     std::string displayName;
+    std::string targetDir;  // canonical target directory; empty: the default receive directory
 };
 
 // What the network thread must report back as a FileResult. `fileId`/`part`
@@ -32,35 +55,44 @@ struct FileOpResult {
 };
 
 struct FileKey {
-    uint64_t ownerNonce = 0;
+    UploadOwner owner;
     uint32_t fileId = 0;
     bool operator==(const FileKey&) const = default;
 };
 
 struct FileKeyHash {
     size_t operator()(const FileKey& k) const noexcept {
-        return std::hash<uint64_t>{}(k.ownerNonce) ^ (std::hash<uint32_t>{}(k.fileId) * 0x9e3779b97f4a7c15ull);
+        size_t h = std::hash<uint64_t>{}(k.owner.id);
+        h ^= std::hash<uint32_t>{}(k.fileId) * 0x9e3779b97f4a7c15ull;
+        // The two namespaces must not produce the same key.
+        h ^= static_cast<size_t>(k.owner.bySession ? 0x9e3779b97f4a7c15ull : 0x100000001b3ull);
+        return h;
     }
 };
 
 using IncomingFileMap = std::unordered_map<FileKey, IncomingFile, FileKeyHash>;
 
-// v3 payloads after the ReliableApp tag: auth(16) + the v2 layout. The
-// authorization check happens in the network thread before these calls.
-// `sessionNonce` binds an upload to the SessionOpen that created it, so a
-// different client cannot collide with or resume somebody else's partial file.
-FileOpResult handleFileMeta(IncomingFileMap& files, uint64_t sessionNonce, std::span<const uint8_t> p);
-FileOpResult handleFileChunk(IncomingFileMap& files, uint64_t sessionNonce, std::span<const uint8_t> p);
+// v3 payloads including the ReliableApp tag: the shared protocol parsers
+// read the whole message. The authorization check happens in the network
+// thread before these calls. `owner` binds an upload to the identity that
+// created it, so another client cannot collide with or resume somebody else's
+// partial file.
+FileOpResult handleFileMeta(IncomingFileMap& files, UploadOwner owner, std::span<const uint8_t> p);
+FileOpResult handleFileChunk(IncomingFileMap& files, UploadOwner owner, std::span<const uint8_t> p);
 
-// Revocation: close every in-progress handle owned by `ownerNonce` and forget
+// Cancels an upload of `owner`: the handle is closed and an incomplete
+// partial file is removed. A finished file stays where it is.
+void cancelIncomingFile(IncomingFileMap& files, UploadOwner owner, uint32_t fileId);
+
+// Revocation: close every in-progress handle owned by `owner` and forget
 // those entries, leaving other concurrent clients' uploads untouched.
-void closeIncomingFiles(IncomingFileMap& files, uint64_t ownerNonce);
+void closeIncomingFiles(IncomingFileMap& files, UploadOwner owner);
 
-// Session end: close handles owned by `ownerNonce` but keep incomplete /
+// Session end: close handles owned by `owner` but keep incomplete /
 // completed metadata for a short resume window. A later FileMeta with the same
-// fileId, size, name and session nonce reopens the same file and continues from
-// its bitmap.
-void retireIncomingFiles(IncomingFileMap& files, uint64_t ownerNonce, uint64_t nowUs);
+// fileId, size, name and owner reopens the same file and continues from its
+// bitmap.
+void retireIncomingFiles(IncomingFileMap& files, UploadOwner owner, uint64_t nowUs);
 
 // Packs IncomingFile::bitmap into the wire-order bytes used by FileResume.
 std::vector<uint8_t> incomingFileBitmap(const IncomingFile& f);

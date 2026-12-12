@@ -105,6 +105,61 @@ RF_API void rf_send_file(void* h, const char* path);
 RF_API int rf_file_progress(void* h, int64_t* out);
 RF_API char* rf_current_file_name(void* h);
 
+// ---------------------------------------------------------------------------
+// File browser: directory listing, transfers, host-side file operations
+// ---------------------------------------------------------------------------
+//
+// Every call is thread-safe, returns immediately and is polled for results.
+// Strings are UTF-8.
+
+// Queues a listing of `path` (empty = the host's root view). Returns the
+// request id.
+RF_API uint32_t rf_request_dir_list(void* h, const char* path);
+// Takes the next finished listing and returns its entry count, or -1 when no
+// listing is ready. `path` receives the canonical directory the host listed
+// (NUL-terminated, truncated to path_size - 1).
+RF_API int rf_dir_list_pop(void* h, uint32_t* request_id, int* status, char* path, int path_size);
+// Entry `index` of the listing last taken by rf_dir_list_pop. Returns 1 when
+// filled. type: 1 file, 2 directory, 3 symlink, 4 other.
+RF_API int rf_dir_list_entry(void* h, int index, char* name, int name_size, int* type, uint64_t* size, uint64_t* mtime);
+
+// state: 0 queued, 1 active, 2 paused, 3 done, 4 failed, 5 cancelled.
+// fail: 0 none, 1 local file could not be opened, 2 host refused,
+//       3 host could not write, 4 no progress, 5 local write failed.
+// The typedef carries the _t suffix because the accessor below is named
+// rf_transfer_info: a typedef and a function may not share an identifier.
+typedef struct rf_transfer_info {
+    uint32_t id;
+    int32_t download;
+    int32_t state;
+    int32_t fail;
+    uint64_t size;
+    uint64_t done;
+} rf_transfer_info_t;
+// Number of transfers in the table; finished ones stay until cleared.
+RF_API int rf_transfer_count(void* h);
+// Fills `out` and the three paths (NUL-terminated, truncated) for transfer
+// `index`. Returns 1 when filled, 0 otherwise.
+RF_API int rf_transfer_info(void* h, int index, rf_transfer_info_t* out, char* name, int name_size, char* local_path,
+                            int local_size, char* remote_path, int remote_size);
+// Return the transfer id, or 0 when the request could not be queued.
+RF_API uint32_t rf_start_upload(void* h, const char* local_path, const char* remote_dir);
+RF_API uint32_t rf_start_download(void* h, const char* remote_path, const char* local_path);
+RF_API int rf_pause_transfer(void* h, uint32_t id);
+RF_API int rf_resume_transfer(void* h, uint32_t id);
+RF_API int rf_cancel_transfer(void* h, uint32_t id);
+RF_API void rf_clear_finished_transfers(void* h);
+
+// Host-side file operations; each returns a request id and the result arrives
+// through rf_fetch_file_op_result. status: 0 ok, 1 denied, 2 not found,
+// 3 not empty, 4 already exists, 5 failed.
+RF_API uint32_t rf_request_delete(void* h, const char* path);
+RF_API uint32_t rf_request_rename(void* h, const char* path, const char* new_name);
+RF_API uint32_t rf_request_mkdir(void* h, const char* path);
+// Takes the next finished result. Returns 1 when one was taken, 0 when none is
+// ready or an argument is null.
+RF_API int rf_fetch_file_op_result(void* h, uint32_t* request_id, int* status);
+
 // Clipboard modes: 1 = UTF-8, 2 = clear (receive only), 3 = PNG.
 // Returns 1 queued, -1 invalid data or over the size limit, 0 unavailable.
 RF_API int rf_post_clipboard(void* h, int mode, const void* data, int size);

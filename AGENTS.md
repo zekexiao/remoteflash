@@ -14,6 +14,7 @@ remoteflash 是远程桌面项目：Windows/Linux（X11）主机 C++20，Windows
 - `Register`/`LookupId` 的认证尾部（`AccessKey` 或 `Account`）长度变化同样要同步这三处。
 - master 和 forwarder 各自发布 UDP/TCP 端口，NAT 探测使用 master 的 UDP 端口加 2；改 [Compose](docker-compose.enterprise.yml)（独立 Forward 见 [docker-compose.forward.yml](docker-compose.forward.yml)）时同时检查对外映射和 forwarder 宣告的端口。
 - `core/` 和 `session/` 的源文件列表在 `cmake/RemoteflashSources.cmake`，Windows 与 Android 构建共用。
+- 文件浏览器用 `ReliableApp` 标签 15–23 和能力位 `kCapFileBrowse`（bit 8）、`kCapFileModify`（bit 9）。客户端在 `SessionOpen` 里不带这两位，激活后确认主机 caps 含它们才递增修订发 `AllowUpdate`，因此旧主机不会判协议错误；`FileMeta` 的尾部目录字段是可选的，旧主机忽略后退回默认接收目录。改动这些标签、位或字段时要同时覆盖主机、会话层、Android FFI、桌面/Android 文件页和固定字节测试。
 
 ## 安全与授权边界
 
@@ -37,6 +38,7 @@ remoteflash 是远程桌面项目：Windows/Linux（X11）主机 C++20，Windows
 - 控制中心保持普通权限。非提权 `start` 收到 `elevation-required` 后用 `--service-elevate-start` 一次性 UAC 助手重发，正常控制中心连接保持打开。管道限制交互客户端的会话归属；控制台会话变化时服务断开旧会话客户端，最后一个客户端断开即停止共享。
 - 采集重建前在采集线程调用 `followInputDesktopNow()`；网络线程用节流的 `followInputDesktop()` 跟随输入桌面后再处理光标和输入。
 - 永久密码在服务模式下以机器范围 DPAPI 保存，便携模式用用户范围。SYSTEM 主机中文件接收器以控制台用户身份解析 Downloads 并创建上传文件，后续写入沿用已打开的句柄。
+- 文件浏览器（`host/file_browser.cpp`、`host/file_access.h`）的每一次磁盘访问都在 `UserImpersonation` 下进行：目录枚举、下载读盘、删除/重命名/新建目录都按控制台用户执行，SYSTEM 主机不会跟随用户放的junction。上传按会话归属键控：有 `SessionOpen` nonce 的客户端跨重连可续传，没有 nonce 的按主机会话 id 键控，两个这样的客户端不会撞同一个文件 id。
 - 临时密码默认在首次接受使用该密码的 `SessionOpen` 后轮换，也可按日轮换。
 
 ## Linux（X11）
@@ -64,6 +66,7 @@ Windows 首次配置和中继部署见[构建与部署参考](docs/build-and-dep
 | master 或 forwarder | `relay_tcp_e2e`（需 Python 3 和空闲的 47810/47811）、`relay_access_key_e2e`、`account_e2e`、`admin_e2e`，以及 `relay_master_unit`。 |
 | Windows UI、渲染、主机 | 用测试凭据环回，检查会话激活、绘制、输入坐标和失焦行为。高帧率用 `python tests/video_fps_e2e.py`（`--min-fps` 默认 100）。Avalonia 环回用 `REMOTEFLASH_AUTOSTART_SHARE=1`、`REMOTEFLASH_HOST/PORT/PASSWORD`、`REMOTEFLASH_STATS_STDOUT=1`。 |
 | UDP 丢包、TCP 启动、上传 | 在独立测试进程中设 `REMOTEFLASH_DROP_PERCENT=5`、`REMOTEFLASH_TCP_ONLY=1` 或 `REMOTEFLASH_TEST_SEND_FILE`；上传中切路径/重连用 `REMOTEFLASH_FORCE_SWITCH` / `REMOTEFLASH_FORCE_RECONNECT`；端到端弱网用 `python tests/weak_network_e2e.py`。 |
+| 文件传输（目录列表、下载、上传到指定目录、文件操作、暂停/继续/取消） | `python tests/file_browser_e2e.py build/win-release/bin --port 47960`（真实主机 + FFI 客户端环回，需要桌面；用 `-DREMOTEFLASH_FILE_BROWSER_E2E=ON` 配置后可登记进 CTest）；`ctest --preset win-release` 覆盖协议固定字节与主机状态机；`dotnet test avalonia/tests/RemoteFlash.App.Tests`。 |
 | Linux 主机或控制端 | `cmake --preset linux-release -DREMOTEFLASH_BUILD_MASTER=OFF`、`ctest --preset linux-release`；主机在 `Xvfb :1` 上运行，控制端在另一个显示上连接 `127.0.0.1`，检查画面、点击/键盘、剪贴板双向和窗口缩放。 |
 | Android UI 或 FFI | 先用 `avalonia/native/android` 生成 `libremoteflash_ffi.so`，再 `dotnet workload install android` 构建 `avalonia/src/RemoteFlash.Android`；跨端原生行为做真机联调。 |
 | macOS UI、渲染、FFI | `ctest --preset mac-release --output-on-failure`，再 `dotnet publish ... -r osx-arm64` 或 `osx-x64` 启动客户端；真机连接 Windows 主机核对视频、输入、剪贴板和 Keychain。 |

@@ -14,9 +14,7 @@
 #include <string>
 #include <string_view>
 
-#ifdef _WIN32
-#include "utf8_conv.h"
-#endif
+#include "file_access.h"
 #include "remoteflash/clock.h"
 #include "remoteflash/log.h"
 
@@ -25,47 +23,6 @@ using namespace remoteflash;
 namespace {
 
 #ifdef _WIN32
-// The service-launched host runs as SYSTEM inside the user's session. Its own
-// process token resolves Downloads to the system profile, so every received
-// file would land somewhere the user never sees. WTSQueryUserToken only works
-// for SYSTEM (SeTcbPrivilege); a portable per-user host gets nullptr and keeps
-// its own profile.
-HANDLE sessionUserToken() {
-    DWORD session = 0;
-    if (!ProcessIdToSessionId(GetCurrentProcessId(), &session))
-        return nullptr;
-    HANDLE token = nullptr;
-    if (!WTSQueryUserToken(session, &token))
-        return nullptr;
-    return token;
-}
-
-// Impersonates the session user for the lifetime of the object. Creating the
-// file as the user rather than as SYSTEM is a security property, not just a
-// convenience: a local user can replace their Downloads folder with a junction,
-// and SYSTEM must not follow it with its own rights.
-class UserImpersonation {
-public:
-    UserImpersonation() : token_(sessionUserToken()) {
-        if (token_)
-            active_ = ImpersonateLoggedOnUser(token_) != FALSE;
-    }
-    ~UserImpersonation() {
-        if (active_)
-            RevertToSelf();
-        if (token_)
-            CloseHandle(token_);
-    }
-    UserImpersonation(const UserImpersonation&) = delete;
-    UserImpersonation& operator=(const UserImpersonation&) = delete;
-
-    HANDLE token() const { return token_; }
-
-private:
-    HANDLE token_ = nullptr;
-    bool active_ = false;
-};
-
 std::filesystem::path receiveDir(HANDLE token) {
     wchar_t* wide = nullptr;
     std::filesystem::path dir;
@@ -79,17 +36,7 @@ std::filesystem::path receiveDir(HANDLE token) {
     std::filesystem::create_directories(dir, ec);
     return dir;
 }
-
-std::filesystem::path nativeName(const std::string& utf8) {
-    return std::filesystem::path(utf8ToWide(utf8));
-}
 #else
-// The Linux host runs as the desktop user, so no impersonation is needed.
-class UserImpersonation {
-public:
-    void* token() const { return nullptr; }
-};
-
 // XDG_DOWNLOAD_DIR from $XDG_CONFIG_HOME/user-dirs.dirs (xdg-user-dirs), which
 // holds localized or relocated folders as `XDG_DOWNLOAD_DIR="$HOME/..."`.
 std::filesystem::path xdgDownloadDir(const std::string& home) {
@@ -137,10 +84,6 @@ std::filesystem::path receiveDir(void*) {
     return dir;
 }
 
-// Linux paths are byte strings; the UTF-8 name is used as is.
-std::filesystem::path nativeName(const std::string& utf8) {
-    return std::filesystem::path(utf8);
-}
 #endif
 
 std::string sanitizeFileName(const std::string& raw) {
@@ -164,7 +107,7 @@ std::filesystem::path dedupePath(const std::filesystem::path& dir, const std::st
         std::error_code ec;
         return !std::filesystem::exists(p, ec) && !ec;
     };
-    const std::filesystem::path base = dir / nativeName(name);
+    const std::filesystem::path base = dir / nativePath(name);
     if (isFree(base))
         return base;
     const auto stem = base.stem().native();
@@ -195,41 +138,54 @@ bool reopenForResume(IncomingFile& f) {
 
 }  // namespace
 
-FileOpResult handleFileMeta(IncomingFileMap& files, uint64_t sessionNonce, std::span<const uint8_t> p) {
-    // auth(16) fileId(4) chunkCount(4) fileSize(8) nameLen(2) name(utf8)
+FileOpResult handleFileMeta(IncomingFileMap& files, UploadOwner owner, std::span<const uint8_t> p) {
+    // The whole message, tag included: the shared parser reads the auth
+    // prefix, the ids, the name and the optional target directory.
     FileOpResult result;
     result.part = kFileResultMetaPart;
-    if (p.size() < kAllowAuthSize + 18) {
-        result.status = FileStatus::Rejected;
-        return result;
-    }
-    const uint8_t* b = p.data() + kAllowAuthSize;
-    auto rd32 = [&](size_t off) {
-        uint32_t v;
-        std::memcpy(&v, b + off, 4);
-        return v;
-    };
-    result.fileId = rd32(0);
-    const uint32_t chunkCount = rd32(4);
-    uint64_t fileSize;
-    std::memcpy(&fileSize, b + 8, 8);
-    uint16_t nameLen;
-    std::memcpy(&nameLen, b + 16, 2);
     result.status = FileStatus::Rejected;
-    if (nameLen == 0 || nameLen > kFileMetaMaxName || p.size() < kAllowAuthSize + 18ull + nameLen)
+    FileMetaMsg meta;
+    if (!parseFileMeta(p, meta))
         return result;
+    result.fileId = meta.fileId;
+    const uint32_t chunkCount = meta.chunkCount;
+    const uint64_t fileSize = meta.fileSize;
     if (fileSize > 64ull * 1024 * 1024 * 1024)
         return result;
-    const std::string name = sanitizeFileName(std::string(reinterpret_cast<const char*>(b + 18), nameLen));
+    const std::string name = sanitizeFileName(meta.name);
     const uint64_t expectedChunks = fileSize == 0 ? 0 : (fileSize + kFileChunkSize - 1) / kFileChunkSize;
     if (chunkCount != expectedChunks)
         return result;
 
-    const FileKey key{sessionNonce, result.fileId};
+    // The optional target directory: an upload either lands in the default
+    // receive directory or in a directory the client picked. The directory
+    // has to exist and has to be a directory, and it is resolved as the
+    // session user so that a SYSTEM host cannot be pointed at a path the
+    // console user may not reach.
+    std::filesystem::path targetDir;
+    std::string targetDirKey;
+    if (!meta.dir.empty()) {
+        const FilePathResult resolved = resolveHostPath(meta.dir);
+        if (resolved.status != FilePathStatus::Ok)
+            return result;
+        UserImpersonation imp;
+        if (!imp.ok())
+            return result;
+        std::error_code ec;
+        if (!std::filesystem::is_directory(resolved.path, ec) || ec)
+            return result;
+        targetDir = resolved.path;
+        targetDirKey = resolved.utf8;
+    }
+
+    const FileKey key{owner, result.fileId};
     if (const auto existing = files.find(key); existing != files.end()) {
         IncomingFile& f = existing->second;
-        const bool same = f.chunkCount == chunkCount && f.fileSize == fileSize && f.displayName == name;
-        const bool owned = f.ownerNonce == sessionNonce;
+        // The target directory belongs to the identity of the upload: the
+        // same file id in another directory is a different file.
+        const bool same = f.chunkCount == chunkCount && f.fileSize == fileSize && f.displayName == name &&
+                          f.targetDir == targetDirKey;
+        const bool owned = f.owner == owner;
         if (same && owned) {
             // A complete upload (including an empty file) needs no handle; an
             // incomplete one was retired with the previous session and gets
@@ -251,16 +207,17 @@ FileOpResult handleFileMeta(IncomingFileMap& files, uint64_t sessionNonce, std::
     }
 
     IncomingFile f;
-    f.ownerNonce = sessionNonce;
+    f.owner = owner;
     f.chunkCount = chunkCount;
     f.fileSize = fileSize;
     f.bitmap.resize((chunkCount + 63) / 64, 0);
     f.displayName = name;
+    f.targetDir = targetDirKey;
     f.lastTouchedUs = nowUs();
     // The directory lookup, dedupe probing and open all happen as the session
     // user; the later chunk writes go through the already-open handle.
     UserImpersonation imp;
-    const std::filesystem::path path = dedupePath(receiveDir(imp.token()), name);
+    const std::filesystem::path path = dedupePath(targetDir.empty() ? receiveDir(imp.token()) : targetDir, name);
     f.path = path;
     f.out.open(path, std::ios::binary | std::ios::out | std::ios::trunc);
     if (!f.out)
@@ -281,25 +238,29 @@ FileOpResult handleFileMeta(IncomingFileMap& files, uint64_t sessionNonce, std::
     return result;
 }
 
-FileOpResult handleFileChunk(IncomingFileMap& files, uint64_t sessionNonce, std::span<const uint8_t> p) {
+FileOpResult handleFileChunk(IncomingFileMap& files, UploadOwner owner, std::span<const uint8_t> p) {
     // auth(16) fileId(4) chunkIndex(4) data(...)
     FileOpResult result;
     result.status = FileStatus::Rejected;
-    if (p.size() < kAllowAuthSize + 8) {
-        if (p.size() >= kAllowAuthSize + 4)
-            std::memcpy(&result.fileId, p.data() + kAllowAuthSize, 4);
+    FileChunkMsg chunk;
+    if (!parseFileChunk(p, chunk)) {
+        // Best effort: report the ids so the sender can correlate the
+        // rejection with the chunk it sent.
+        if (p.size() >= 1 + kFileChunkHeaderSize) {
+            std::memcpy(&result.fileId, p.data() + 1 + kAllowAuthSize, 4);
+            std::memcpy(&result.part, p.data() + 1 + kAllowAuthSize + 4, 4);
+        }
         return result;
     }
-    const uint8_t* b = p.data() + kAllowAuthSize;
-    std::memcpy(&result.fileId, b, 4);
-    std::memcpy(&result.part, b + 4, 4);
-    const auto it = files.find(FileKey{sessionNonce, result.fileId});
+    result.fileId = chunk.fileId;
+    result.part = chunk.chunkIndex;
+    const auto it = files.find(FileKey{owner, result.fileId});
     if (it == files.end())
         return result;
     IncomingFile& f = it->second;
-    if (f.ownerNonce != sessionNonce || f.retiredAtUs != 0 || result.part >= f.chunkCount)
+    if (f.owner != owner || f.retiredAtUs != 0 || result.part >= f.chunkCount)
         return result;
-    const std::span<const uint8_t> data = p.subspan(kAllowAuthSize + 8);
+    const std::span<const uint8_t> data = chunk.data;
     const size_t expected = result.part == f.chunkCount - 1
                                 ? static_cast<size_t>(f.fileSize - static_cast<uint64_t>(result.part) * kFileChunkSize)
                                 : kFileChunkSize;
@@ -333,9 +294,27 @@ FileOpResult handleFileChunk(IncomingFileMap& files, uint64_t sessionNonce, std:
     return result;
 }
 
-void closeIncomingFiles(IncomingFileMap& files, uint64_t ownerNonce) {
+void cancelIncomingFile(IncomingFileMap& files, UploadOwner owner, uint32_t fileId) {
+    const auto it = files.find(FileKey{owner, fileId});
+    if (it == files.end())
+        return;
+    IncomingFile& f = it->second;
+    const bool complete = f.received == f.chunkCount;
+    if (f.out.is_open())
+        f.out.close();
+    if (!complete) {
+        // A cancelled upload leaves nothing behind: the partial file is
+        // removed. A file that was already complete stays where it is.
+        std::error_code ec;
+        std::filesystem::remove(f.path, ec);
+        remoteflash::log::warn("file transfer: %s cancelled, partial file removed\n", f.displayName.c_str());
+    }
+    files.erase(it);
+}
+
+void closeIncomingFiles(IncomingFileMap& files, UploadOwner owner) {
     for (auto it = files.begin(); it != files.end();) {
-        if (it->first.ownerNonce != ownerNonce) {
+        if (it->first.owner != owner) {
             ++it;
             continue;
         }
@@ -350,9 +329,9 @@ void closeIncomingFiles(IncomingFileMap& files, uint64_t ownerNonce) {
     }
 }
 
-void retireIncomingFiles(IncomingFileMap& files, uint64_t ownerNonce, uint64_t nowUs) {
+void retireIncomingFiles(IncomingFileMap& files, UploadOwner owner, uint64_t nowUs) {
     for (auto& [key, f] : files) {
-        if (key.ownerNonce != ownerNonce)
+        if (key.owner != owner)
             continue;
         if (f.out.is_open())
             f.out.close();

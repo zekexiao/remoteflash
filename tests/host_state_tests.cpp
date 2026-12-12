@@ -1,11 +1,18 @@
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <initializer_list>
+#include <span>
+#include <string>
 #include <tuple>
 #include <vector>
 
 #include "clipboard_worker.h"
 #include "common/service_protocol.h"
 #include "cursor_shape.h"
+#include "file_access.h"
+#include "file_browser.h"
+#include "file_receiver.h"
 #include "input_backend.h"
 
 using namespace remoteflash;
@@ -247,10 +254,595 @@ void testServiceSettings() {
 
 }  // namespace
 
+namespace {
+
+// A transport that keeps every message the file browser produced. The
+// browser never writes to a socket, so the whole message flow can be
+// inspected here.
+class FakeFileTransport final : public FileBrowserTransport {
+public:
+    bool queueMessage(std::span<const uint8_t> msg) override {
+        if (refuse)
+            return false;  // a full reliable window
+        messages.emplace_back(msg.begin(), msg.end());
+        return true;
+    }
+    size_t inFlight() const override { return 0; }
+
+    std::vector<std::vector<uint8_t>> messages;
+    bool refuse = false;
+};
+
+std::filesystem::path makeTempDir() {
+    static int counter = 0;
+    const auto dir = std::filesystem::temp_directory_path() / ("remoteflash-host-state-" + std::to_string(++counter));
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir, ec);
+    return dir;
+}
+
+void testFilePathRules() {
+    // A path has to be absolute, free of embedded NUL and within the wire
+    // limit; everything else is refused before it reaches the disk.
+    CHECK(resolveHostPath("").status == FilePathStatus::Invalid);
+    CHECK(resolveHostPath("relative/dir").status == FilePathStatus::Invalid);
+    CHECK(resolveHostPath(std::string("a\0b", 3)).status == FilePathStatus::Invalid);
+    CHECK(resolveHostPath(std::string(kFilePathMax + 1, 'a')).status == FilePathStatus::Invalid);
+
+    const auto dir = makeTempDir();
+    const FilePathResult ok = resolveHostPath(utf8Path(dir));
+    CHECK(ok.status == FilePathStatus::Ok);
+    std::error_code ec;
+    const auto canonical = std::filesystem::weakly_canonical(dir, ec);
+    CHECK(ok.path == canonical);
+    CHECK(ok.utf8 == utf8Path(canonical));
+
+    // A name is one path component without separators.
+    CHECK(validEntryName("file.txt"));
+    CHECK(!validEntryName(""));
+    CHECK(!validEntryName("."));
+    CHECK(!validEntryName(".."));
+    CHECK(!validEntryName("a/b"));
+    CHECK(!validEntryName("a\\b"));
+    CHECK(validEntryName(std::string(kFileMetaMaxName, 'x')));
+    CHECK(!validEntryName(std::string(kFileMetaMaxName + 1, 'x')));
+}
+
+void testDirPageBudget() {
+    // The entries of a page have to fit into the message cap together with
+    // the echoed path.
+    CHECK(dirPageEntryBudget(0) + 1 + kDirListResultHeaderSize == kDirListResultMax);
+    CHECK(dirPageEntryBudget(100) + 1 + kDirListResultHeaderSize + 100 == kDirListResultMax);
+
+    DirListResultMsg res;
+    res.requestId = 3;
+    res.status = static_cast<uint8_t>(DirStatus::Ok);
+    res.last = true;
+    res.entries.push_back({static_cast<uint8_t>(DirEntryType::File), 12, 34, "a.txt"});
+    std::vector<uint8_t> buf(kDirListResultMax);
+    const size_t n = buildDirListResult(buf, res);
+    CHECK(n > 0);
+    DirListResultMsg parsed;
+    CHECK(parseDirListResult({buf.data(), n}, parsed));
+    CHECK(parsed.entries.size() == 1 && parsed.entries[0].name == "a.txt" && parsed.entries[0].size == 12);
+}
+
+void testFileBrowserListing() {
+    const auto dir = makeTempDir();
+    std::filesystem::create_directory(dir / "sub");
+    {
+        std::ofstream out(dir / "a.txt");
+        out << "hello";
+    }
+
+    FakeFileTransport tx;
+    FileBrowser browser;
+    DirListMsg req;
+    req.requestId = 7;
+    req.path = utf8Path(dir);
+    browser.onDirList(req, 1, tx);
+    browser.pump(1, tx);
+
+    CHECK(tx.messages.size() == 1);
+    DirListResultMsg res;
+    CHECK(parseDirListResult(tx.messages[0], res));
+    CHECK(res.requestId == 7);
+    CHECK(res.status == static_cast<uint8_t>(DirStatus::Ok));
+    CHECK(res.last);
+    CHECK(res.entries.size() == 2);
+    bool sawFile = false, sawDir = false;
+    for (const auto& e : res.entries) {
+        if (e.name == "a.txt") {
+            sawFile = true;
+            CHECK(e.type == static_cast<uint8_t>(DirEntryType::File));
+            CHECK(e.size == 5);
+            CHECK(e.mtimeSec > 0);
+        }
+        if (e.name == "sub") {
+            sawDir = true;
+            CHECK(e.type == static_cast<uint8_t>(DirEntryType::Directory));
+            CHECK(e.size == 0);
+        }
+    }
+    CHECK(sawFile && sawDir);
+    CHECK(!browser.hasListing(1));
+
+    // A missing directory and a file are told apart from an empty one.
+    DirListMsg missing;
+    missing.requestId = 8;
+    missing.path = utf8Path(dir / "nope");
+    browser.onDirList(missing, 1, tx);
+    CHECK(tx.messages.size() == 2);
+    DirListResultMsg miss;
+    CHECK(parseDirListResult(tx.messages[1], miss));
+    CHECK(miss.requestId == 8 && miss.last);
+    CHECK(miss.status == static_cast<uint8_t>(DirStatus::NotFound));
+
+    DirListMsg notDir;
+    notDir.requestId = 9;
+    notDir.path = utf8Path(dir / "a.txt");
+    browser.onDirList(notDir, 1, tx);
+    DirListResultMsg file;
+    CHECK(parseDirListResult(tx.messages[2], file));
+    CHECK(file.status == static_cast<uint8_t>(DirStatus::NotADirectory));
+
+    // A new request supersedes the running listing of the session.
+    const auto empty = makeTempDir();
+    DirListMsg second;
+    second.requestId = 10;
+    second.path = utf8Path(empty);
+    browser.onDirList(second, 1, tx);
+    browser.pump(1, tx);
+    DirListResultMsg emptyRes;
+    CHECK(parseDirListResult(tx.messages.back(), emptyRes));
+    CHECK(emptyRes.requestId == 10 && emptyRes.last && emptyRes.entries.empty());
+}
+
+void testFileBrowserOps() {
+    const auto dir = makeTempDir();
+    FakeFileTransport tx;
+    FileBrowser browser;
+    FileOpResultMsg res;
+
+    FileOpMsg op;
+    op.requestId = 1;
+    op.op = static_cast<uint8_t>(FileOpKind::Mkdir);
+    op.path = utf8Path(dir / "new");
+    browser.onFileOp(op, 1, tx);
+    CHECK(parseFileOpResult(tx.messages.back(), res));
+    CHECK(res.requestId == 1 && res.status == static_cast<uint8_t>(FileOpStatus::Ok));
+    CHECK(std::filesystem::is_directory(dir / "new"));
+
+    // An existing directory is reported, not reused.
+    op.requestId = 2;
+    browser.onFileOp(op, 1, tx);
+    CHECK(parseFileOpResult(tx.messages.back(), res));
+    CHECK(res.requestId == 2 && res.status == static_cast<uint8_t>(FileOpStatus::Exists));
+
+    // A second level is not created on demand: the parent has to exist.
+    op.requestId = 3;
+    op.path = utf8Path(dir / "missing" / "deeper");
+    browser.onFileOp(op, 1, tx);
+    CHECK(parseFileOpResult(tx.messages.back(), res));
+    CHECK(res.requestId == 3 && res.status == static_cast<uint8_t>(FileOpStatus::Failed));
+    CHECK(!std::filesystem::exists(dir / "missing"));
+
+    {
+        std::ofstream out(dir / "a.txt");
+        out << "x";
+    }
+    op.requestId = 4;
+    op.op = static_cast<uint8_t>(FileOpKind::Rename);
+    op.path = utf8Path(dir / "a.txt");
+    op.arg = "b.txt";
+    browser.onFileOp(op, 1, tx);
+    CHECK(parseFileOpResult(tx.messages.back(), res));
+    CHECK(res.requestId == 4 && res.status == static_cast<uint8_t>(FileOpStatus::Ok));
+    CHECK(std::filesystem::exists(dir / "b.txt"));
+
+    // An existing target is never overwritten.
+    {
+        std::ofstream out(dir / "c.txt");
+        out << "y";
+    }
+    op.requestId = 5;
+    op.path = utf8Path(dir / "b.txt");
+    op.arg = "c.txt";
+    browser.onFileOp(op, 1, tx);
+    CHECK(parseFileOpResult(tx.messages.back(), res));
+    CHECK(res.requestId == 5 && res.status == static_cast<uint8_t>(FileOpStatus::Exists));
+    CHECK(std::filesystem::file_size(dir / "c.txt") == 1);
+
+    // A name with a separator is refused.
+    op.requestId = 6;
+    op.path = utf8Path(dir / "b.txt");
+    op.arg = "sub/x.txt";
+    browser.onFileOp(op, 1, tx);
+    CHECK(parseFileOpResult(tx.messages.back(), res));
+    CHECK(res.requestId == 6 && res.status == static_cast<uint8_t>(FileOpStatus::Failed));
+
+    // A directory that still holds entries is not deleted.
+    {
+        std::ofstream out(dir / "new" / "f.txt");
+        out << "z";
+    }
+    op.requestId = 7;
+    op.op = static_cast<uint8_t>(FileOpKind::Delete);
+    op.path = utf8Path(dir / "new");
+    browser.onFileOp(op, 1, tx);
+    CHECK(parseFileOpResult(tx.messages.back(), res));
+    CHECK(res.requestId == 7 && res.status == static_cast<uint8_t>(FileOpStatus::NotEmpty));
+    CHECK(std::filesystem::is_directory(dir / "new"));
+
+    // A file is deleted.
+    op.requestId = 8;
+    op.path = utf8Path(dir / "b.txt");
+    browser.onFileOp(op, 1, tx);
+    CHECK(parseFileOpResult(tx.messages.back(), res));
+    CHECK(res.requestId == 8 && res.status == static_cast<uint8_t>(FileOpStatus::Ok));
+    CHECK(!std::filesystem::exists(dir / "b.txt"));
+
+    // Something that is not there is reported as missing.
+    op.requestId = 9;
+    op.path = utf8Path(dir / "gone.txt");
+    browser.onFileOp(op, 1, tx);
+    CHECK(parseFileOpResult(tx.messages.back(), res));
+    CHECK(res.requestId == 9 && res.status == static_cast<uint8_t>(FileOpStatus::NotFound));
+}
+
+void testFileBrowserImpersonationRequired() {
+    struct ResetOverride {
+        ~ResetOverride() { g_impersonationRequiredOverride = -1; }
+    } reset;
+    g_impersonationRequiredOverride = 1;
+
+    const auto dir = makeTempDir();
+    const auto file = dir / "held.txt";
+    {
+        std::ofstream out(file);
+        out << "x";
+    }
+    FakeFileTransport tx;
+    FileBrowser browser;
+
+    DirListMsg list;
+    list.requestId = 30;
+    list.path = utf8Path(dir);
+    browser.onDirList(list, 1, tx);
+    CHECK(tx.messages.size() == 1);
+    DirListResultMsg listRes;
+    CHECK(parseDirListResult(tx.messages[0], listRes));
+    CHECK(listRes.status == static_cast<uint8_t>(DirStatus::Denied));
+    CHECK(listRes.last);
+    CHECK(!browser.hasListing(1));
+
+    FileGetMsg get;
+    get.transferId = 31;
+    get.path = utf8Path(file);
+    browser.onFileGet(get, 1, tx);
+    CHECK(tx.messages.size() == 2);
+    FileGetMetaMsg meta;
+    CHECK(parseFileGetMeta(tx.messages[1], meta));
+    CHECK(meta.status == static_cast<uint8_t>(FileGetStatus::Denied));
+    CHECK(browser.downloadCount(1) == 0);
+
+    FileOpMsg op;
+    op.requestId = 32;
+    op.op = static_cast<uint8_t>(FileOpKind::Delete);
+    op.path = utf8Path(file);
+    browser.onFileOp(op, 1, tx);
+    CHECK(tx.messages.size() == 3);
+    FileOpResultMsg opRes;
+    CHECK(parseFileOpResult(tx.messages[2], opRes));
+    CHECK(opRes.status == static_cast<uint8_t>(FileOpStatus::Denied));
+    CHECK(std::filesystem::exists(file));
+
+    CHECK(resolveHostPath(utf8Path(dir)).status == FilePathStatus::Denied);
+}
+
+void testFileBrowserSymlinkOps() {
+    const auto dir = makeTempDir();
+    CHECK(resolveHostEntryPath(utf8Path(dir / "..")).status != FilePathStatus::Ok);
+    {
+        std::ofstream out(dir / "target.txt");
+        out << "target";
+    }
+    std::error_code ec;
+    std::filesystem::create_symlink(dir / "target.txt", dir / "link.txt", ec);
+    if (ec) {
+        std::printf("SKIP symlink operations: create_symlink failed: %s\n", ec.message().c_str());
+        return;
+    }
+
+    FakeFileTransport tx;
+    FileBrowser browser;
+    FileOpResultMsg res;
+    FileOpMsg op;
+    op.requestId = 40;
+    op.op = static_cast<uint8_t>(FileOpKind::Delete);
+    op.path = utf8Path(dir / "link.txt");
+    browser.onFileOp(op, 1, tx);
+    CHECK(parseFileOpResult(tx.messages.back(), res));
+    CHECK(res.requestId == 40 && res.status == static_cast<uint8_t>(FileOpStatus::Ok));
+    CHECK(std::filesystem::exists(dir / "target.txt"));
+    std::error_code linkEc;
+    CHECK(!std::filesystem::exists(std::filesystem::symlink_status(dir / "link.txt", linkEc)));
+
+    std::filesystem::create_symlink(dir / "target.txt", dir / "link2.txt", ec);
+    CHECK(!ec);
+    if (ec)
+        return;
+    op.requestId = 41;
+    op.op = static_cast<uint8_t>(FileOpKind::Rename);
+    op.path = utf8Path(dir / "link2.txt");
+    op.arg = "renamed.txt";
+    browser.onFileOp(op, 1, tx);
+    CHECK(parseFileOpResult(tx.messages.back(), res));
+    CHECK(res.requestId == 41 && res.status == static_cast<uint8_t>(FileOpStatus::Ok));
+    CHECK(std::filesystem::is_symlink(std::filesystem::symlink_status(dir / "renamed.txt", linkEc)));
+    CHECK(std::filesystem::exists(dir / "target.txt"));
+
+    // A dangling link still occupies its name.
+    {
+        std::ofstream out(dir / "rename-me.txt");
+        out << "x";
+    }
+    std::filesystem::create_symlink(dir / "missing.txt", dir / "dangling.txt", ec);
+    CHECK(!ec);
+    if (ec)
+        return;
+    op.requestId = 42;
+    op.path = utf8Path(dir / "rename-me.txt");
+    op.arg = "dangling.txt";
+    browser.onFileOp(op, 1, tx);
+    CHECK(parseFileOpResult(tx.messages.back(), res));
+    CHECK(res.requestId == 42 && res.status == static_cast<uint8_t>(FileOpStatus::Exists));
+    CHECK(std::filesystem::exists(dir / "rename-me.txt"));
+}
+
+void testDownloadStale() {
+    CHECK(!downloadStale(true, 0, kFileBrowserTransferTtlUs * 10));
+    CHECK(downloadStale(false, 0, kFileBrowserTransferTtlUs + 1));
+    CHECK(!downloadStale(false, 100, 100 + kFileBrowserTransferTtlUs));
+}
+
+void testFileBrowserDownload() {
+    const auto dir = makeTempDir();
+    const auto path = dir / "big.bin";
+    const std::string content(kFileChunkSize * 2 + 17, 'x');
+    {
+        std::ofstream out(path, std::ios::binary);
+        out << content;
+    }
+
+    FakeFileTransport tx;
+    FileBrowser browser;
+    FileGetMsg get;
+    get.transferId = 5;
+    get.path = utf8Path(path);
+    browser.onFileGet(get, 1, tx);
+
+    CHECK(tx.messages.size() == 1);
+    FileGetMetaMsg meta;
+    CHECK(parseFileGetMeta(tx.messages[0], meta));
+    CHECK(meta.transferId == 5);
+    CHECK(meta.status == static_cast<uint8_t>(FileGetStatus::Ok));
+    CHECK(meta.chunkCount == 3);
+    CHECK(meta.fileSize == content.size());
+    CHECK(meta.name == "big.bin");
+
+    browser.pump(1, tx);
+    CHECK(tx.messages.size() == 4);
+    for (uint32_t i = 0; i < 3; ++i) {
+        FileDataMsg data;
+        CHECK(parseFileData(tx.messages[1 + i], data));
+        CHECK(data.transferId == 5 && data.chunkIndex == i);
+        CHECK(data.data.size() == (i == 2 ? 17u : static_cast<size_t>(kFileChunkSize)));
+    }
+    CHECK(browser.downloadCount(1) == 1);
+
+    // The acknowledgements advance the transfer and finish it.
+    for (uint32_t i = 0; i < 3; ++i) {
+        FileAckMsg ack;
+        ack.transferId = 5;
+        ack.chunkIndex = i;
+        ack.status = 0;
+        browser.onFileAck(ack, 1);
+    }
+    CHECK(browser.downloadCount(1) == 0);
+
+    // A directory is not a file, and a missing path is reported as such.
+    FileGetMsg dirGet;
+    dirGet.transferId = 6;
+    dirGet.path = utf8Path(dir);
+    browser.onFileGet(dirGet, 1, tx);
+    FileGetMetaMsg dirMeta;
+    CHECK(parseFileGetMeta(tx.messages.back(), dirMeta));
+    CHECK(dirMeta.status == static_cast<uint8_t>(FileGetStatus::NotAFile));
+
+    FileGetMsg missing;
+    missing.transferId = 7;
+    missing.path = utf8Path(dir / "gone.bin");
+    browser.onFileGet(missing, 1, tx);
+    FileGetMetaMsg missingMeta;
+    CHECK(parseFileGetMeta(tx.messages.back(), missingMeta));
+    CHECK(missingMeta.status == static_cast<uint8_t>(FileGetStatus::NotFound));
+
+    // Another session may not touch the transfer.
+    browser.onFileGet(get, 1, tx);
+    CHECK(browser.hasDownload(1, 5));
+    CHECK(!browser.hasDownload(2, 5));
+}
+
+void testFileReceiverTargetDir() {
+    const auto dir = makeTempDir();
+    const auto other = makeTempDir();
+    IncomingFileMap files;
+
+    FileMetaMsg meta;
+    meta.auth = {1, 1};
+    meta.fileId = 1;
+    meta.chunkCount = 1;
+    meta.fileSize = 4;
+    meta.name = "note.txt";
+    meta.dir = utf8Path(dir);
+    std::vector<uint8_t> msg(1 + kFileMetaHeaderSize + meta.name.size() + meta.dir.size() + 8);
+    size_t n = buildFileMeta(msg, meta);
+    CHECK(n > 0);
+
+    FileOpResult r = handleFileMeta(files, UploadOwner{42, false}, {msg.data(), n});
+    CHECK(r.status == FileStatus::Accepted);
+    CHECK(std::filesystem::exists(dir / "note.txt"));
+
+    // The same upload again resumes instead of creating a second file.
+    r = handleFileMeta(files, UploadOwner{42, false}, {msg.data(), n});
+    CHECK(r.status == FileStatus::Accepted);
+    CHECK(!std::filesystem::exists(dir / "note (1).txt"));
+
+    // The target directory belongs to the identity of the upload.
+    meta.dir = utf8Path(other);
+    std::vector<uint8_t> otherMsg(1 + kFileMetaHeaderSize + meta.name.size() + meta.dir.size() + 8);
+    n = buildFileMeta(otherMsg, meta);
+    CHECK(n > 0);
+    r = handleFileMeta(files, UploadOwner{42, false}, {otherMsg.data(), n});
+    CHECK(r.status == FileStatus::Accepted);
+    CHECK(std::filesystem::exists(other / "note.txt"));
+    CHECK(std::filesystem::exists(dir / "note.txt"));
+
+    // A directory that does not exist is refused.
+    meta.dir = utf8Path(dir / "missing");
+    std::vector<uint8_t> badMsg(1 + kFileMetaHeaderSize + meta.name.size() + meta.dir.size() + 8);
+    n = buildFileMeta(badMsg, meta);
+    CHECK(n > 0);
+    r = handleFileMeta(files, UploadOwner{42, false}, {badMsg.data(), n});
+    CHECK(r.status == FileStatus::Rejected);
+}
+
+void testFileReceiverOwners() {
+    const auto dir = makeTempDir();
+    IncomingFileMap files;
+
+    FileMetaMsg meta;
+    meta.auth = {1, 1};
+    meta.fileId = 1;
+    meta.chunkCount = 1;
+    meta.fileSize = 4;
+    meta.name = "note.txt";
+    meta.dir = utf8Path(dir);
+    std::vector<uint8_t> msg(1 + kFileMetaHeaderSize + meta.name.size() + meta.dir.size() + 8);
+    const size_t n = buildFileMeta(msg, meta);
+    CHECK(n > 0);
+
+    // Two clients without a nonce are keyed by their own session, so the same
+    // file id cannot make one of them write into the other's file.
+    const UploadOwner first = uploadOwner(0, 7);
+    const UploadOwner second = uploadOwner(0, 8);
+    CHECK(first != second);
+    // A session id never collides with a nonce of the same value.
+    CHECK(uploadOwner(7, 7) != uploadOwner(0, 7));
+    CHECK(handleFileMeta(files, first, {msg.data(), n}).status == FileStatus::Accepted);
+    CHECK(handleFileMeta(files, second, {msg.data(), n}).status == FileStatus::Accepted);
+    CHECK(files.size() == 2);
+    CHECK(std::filesystem::exists(dir / "note.txt"));
+    CHECK(std::filesystem::exists(dir / "note (1).txt"));
+
+    // A session-keyed upload has no resume identity: it is closed and
+    // forgotten when the session ends.
+    closeIncomingFiles(files, second);
+    CHECK(files.size() == 1);
+}
+
+void testFileBrowserResume() {
+    const auto dir = makeTempDir();
+    const auto path = dir / "resume.bin";
+    const std::string content(static_cast<size_t>(kFileChunkSize) * 8, 'x');
+    {
+        std::ofstream out(path, std::ios::binary);
+        out << content;
+    }
+
+    FakeFileTransport tx;
+    FileBrowser browser;
+    FileGetMsg get;
+    get.transferId = 9;
+    get.path = utf8Path(path);
+    browser.onFileGet(get, 1, tx);
+    browser.pump(1, tx);
+
+    // Acknowledge everything that went out: the transfer now idles exactly at
+    // the boundary between sent and unsent chunks.
+    for (uint32_t i = 0; i < 5; ++i) {
+        FileAckMsg ack;
+        ack.transferId = 9;
+        ack.chunkIndex = i;
+        ack.status = 0;
+        browser.onFileAck(ack, 1);
+    }
+
+    FileCtlMsg ctl;
+    ctl.transferId = 9;
+    ctl.action = static_cast<uint8_t>(FileCtlAction::Pause);
+    browser.onFileCtl(ctl, 1);
+    ctl.action = static_cast<uint8_t>(FileCtlAction::Resume);
+    browser.onFileCtl(ctl, 1);
+
+    // The first chunk after a resume is the first one that was never
+    // confirmed - not the one behind it, which would leave a hole.
+    const size_t before = tx.messages.size();
+    browser.pump(1, tx);
+    CHECK(tx.messages.size() > before);
+    FileDataMsg next;
+    CHECK(parseFileData(tx.messages[before], next));
+    CHECK(next.chunkIndex == 5);
+}
+
+void testFileBrowserHeldBack() {
+    const auto dir = makeTempDir();
+    {
+        std::ofstream out(dir / "a.txt");
+        out << "hello";
+    }
+
+    FakeFileTransport tx;
+    FileBrowser browser;
+    DirListMsg req;
+    req.requestId = 21;
+    req.path = utf8Path(dir);
+    tx.refuse = true;  // the reliable window is full
+    browser.onDirList(req, 1, tx);
+    browser.pump(1, tx);
+    CHECK(tx.messages.empty());
+    CHECK(browser.pendingCount(1) == 1);
+
+    // The page is not lost: it goes out as soon as the channel has room.
+    tx.refuse = false;
+    browser.pump(1, tx);
+    CHECK(browser.pendingCount(1) == 0);
+    CHECK(tx.messages.size() == 1);
+    DirListResultMsg res;
+    CHECK(parseDirListResult(tx.messages[0], res));
+    CHECK(res.requestId == 21 && res.last && res.entries.size() == 1);
+}
+
+}  // namespace
+
 int main() {
     testInputSessions();
     testClipboard();
     testCursorPosition();
     testServiceSettings();
+    testFilePathRules();
+    testDirPageBudget();
+    testFileBrowserListing();
+    testFileBrowserOps();
+    testFileBrowserImpersonationRequired();
+    testFileBrowserSymlinkOps();
+    testDownloadStale();
+    testFileBrowserDownload();
+    testFileBrowserResume();
+    testFileBrowserHeldBack();
+    testFileReceiverTargetDir();
+    testFileReceiverOwners();
     return failures ? 1 : 0;
 }

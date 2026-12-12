@@ -23,8 +23,18 @@ namespace RemoteFlash.Android;
                            ConfigChanges.SmallestScreenSize | ConfigChanges.ScreenLayout | ConfigChanges.Density)]
 public class MainActivity : AvaloniaMainActivity
 {
+    // The activity that is on screen, for the parts of the app that need one
+    // (the document picker of the file transfer page).
+    internal static MainActivity? Current { get; private set; }
+
+    private const int SaveLocationRequest = 0x5246;
+    private static readonly TimeSpan SaveLocationTimeout = TimeSpan.FromMinutes(5);
+
     private ConnectivityManager? _connectivity;
     private NetworkCallback? _networkCallback;
+    // The Android namespace is relative to this one, so the uri type of the
+    // framework needs the global name.
+    private TaskCompletionSource<global::Android.Net.Uri?>? _pendingSaveLocation;
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
@@ -35,6 +45,12 @@ public class MainActivity : AvaloniaMainActivity
         PlatformFeatures.ShowSoftKeyboard = ShowSoftKeyboard;
         PlatformFeatures.HideSoftKeyboard = HideSoftKeyboard;
         base.OnCreate(savedInstanceState);
+        Current = this;
+        // The phone has no storage permission: the file transfer page stages
+        // its downloads in the app's own folder and moves them to a visible
+        // place afterwards. The application context keeps the static hooks
+        // from holding the activity.
+        AndroidFileTransfer.Install(ApplicationContext ?? this);
         PromoteAvaloniaSurface();
         // Pre-Android 15 keeps the viewport above the soft keyboard this way.
         // Newer releases force edge-to-edge and ignore AdjustResize, so the
@@ -61,7 +77,47 @@ public class MainActivity : AvaloniaMainActivity
     protected override void OnDestroy()
     {
         UnregisterNetworkMonitor();
+        if (ReferenceEquals(Current, this))
+            Current = null;
         base.OnDestroy();
+    }
+
+    // The document picker of API 28: the user chooses where a finished
+    // download goes. Answers the chosen document, or null when the picker
+    // was cancelled or did not come back.
+    internal async Task<global::Android.Net.Uri?> PickSaveLocationAsync(string fileName)
+    {
+        var pending = new TaskCompletionSource<global::Android.Net.Uri?>();
+        _pendingSaveLocation = pending;
+        var intent = new Intent(Intent.ActionCreateDocument);
+        intent.AddCategory(Intent.CategoryOpenable);
+        intent.SetType("*/*");
+        intent.PutExtra(Intent.ExtraTitle, fileName);
+        try
+        {
+            StartActivityForResult(intent, SaveLocationRequest);
+        }
+        catch (Exception)
+        {
+            _pendingSaveLocation = null;
+            return null;
+        }
+        // The activity can be recreated while the picker is open; the wait
+        // ends then instead of hanging the transfer.
+        var finished = await Task.WhenAny(pending.Task, Task.Delay(SaveLocationTimeout));
+        if (!ReferenceEquals(finished, pending.Task))
+            return null;
+        return await pending.Task;
+    }
+
+    protected override void OnActivityResult(int requestCode, Result resultCode, Intent? data)
+    {
+        base.OnActivityResult(requestCode, resultCode, data);
+        if (requestCode != SaveLocationRequest)
+            return;
+        var pending = _pendingSaveLocation;
+        _pendingSaveLocation = null;
+        pending?.TrySetResult(resultCode == Result.Ok ? data?.Data : null);
     }
 
     // Avalonia composites its whole UI into a SurfaceView of its own, and the

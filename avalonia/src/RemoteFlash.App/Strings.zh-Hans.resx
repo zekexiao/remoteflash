@@ -510,11 +510,161 @@
   <data name="FileTransfer" xml:space="preserve">
     <value>文件传输</value>
   </data>
+  <data name="FileTransferAccessDenied" xml:space="preserve">
+    <value>主机拒绝了该请求</value>
+  </data>
+  <data name="FileTransferActive" xml:space="preserve">
+    <value>传输中</value>
+  </data>
+  <data name="FileTransferAlreadyExists" xml:space="preserve">
+    <value>已存在同名的项目</value>
+  </data>
+  <data name="FileTransferCancelled" xml:space="preserve">
+    <value>已取消</value>
+  </data>
+  <data name="FileTransferCancelTransfer" xml:space="preserve">
+    <value>取消传输</value>
+  </data>
+  <data name="FileTransferChooseFolderFirst" xml:space="preserve">
+    <value>请先进入一个文件夹再上传</value>
+  </data>
+  <data name="FileTransferChooseSaveLocation" xml:space="preserve">
+    <value>选择文件的保存位置</value>
+  </data>
+  <data name="FileTransferClearFinished" xml:space="preserve">
+    <value>清除已完成</value>
+  </data>
+  <data name="FileTransferConfirmDelete" xml:space="preserve">
+    <value>确定删除“{0}”吗？此操作无法撤销。</value>
+  </data>
+  <data name="FileTransferDelete" xml:space="preserve">
+    <value>删除</value>
+  </data>
+  <data name="FileTransferDone" xml:space="preserve">
+    <value>已完成</value>
+  </data>
+  <data name="FileTransferDownload" xml:space="preserve">
+    <value>下载</value>
+  </data>
+  <data name="FileTransferDownloadKeptPrivate" xml:space="preserve">
+    <value>文件保留在应用目录：{0}</value>
+  </data>
+  <data name="FileTransferDownloadPublishFailed" xml:space="preserve">
+    <value>无法把下载文件移出应用目录：{0}</value>
+  </data>
+  <data name="FileTransferDownloadSaved" xml:space="preserve">
+    <value>已保存到 {0}</value>
+  </data>
+  <data name="FileTransferDownloadSelected" xml:space="preserve">
+    <value>下载选中</value>
+  </data>
+  <data name="FileTransferEmptyFolder" xml:space="preserve">
+    <value>此文件夹为空</value>
+  </data>
+  <data name="FileTransferFailed" xml:space="preserve">
+    <value>失败</value>
+  </data>
+  <data name="FileTransferFolderName" xml:space="preserve">
+    <value>文件夹名称</value>
+  </data>
+  <data name="FileTransferListingFailed" xml:space="preserve">
+    <value>无法读取该文件夹</value>
+  </data>
+  <data name="FileTransferListingTruncated" xml:space="preserve">
+    <value>仅显示前 {0} 项</value>
+  </data>
+  <data name="FileTransferModified" xml:space="preserve">
+    <value>修改时间</value>
+  </data>
+  <data name="FileTransferNewFolder" xml:space="preserve">
+    <value>新建目录</value>
+  </data>
+  <data name="FileTransferNotADirectory" xml:space="preserve">
+    <value>该路径不是文件夹</value>
+  </data>
+  <data name="FileTransferNotEmpty" xml:space="preserve">
+    <value>文件夹不为空</value>
+  </data>
+  <data name="FileTransferNotFound" xml:space="preserve">
+    <value>该路径不存在</value>
+  </data>
+  <data name="FileTransferOperationDone" xml:space="preserve">
+    <value>操作已完成</value>
+  </data>
+  <data name="FileTransferOperationFailed" xml:space="preserve">
+    <value>操作失败</value>
+  </data>
   <data name="FileTransferPasswordHelp" xml:space="preserve">
-    <value>输入这台电脑的访问密码。连接成功后会自动打开文件选择器，把文件发送到主机。</value>
+    <value>输入这台电脑的访问密码。连接成功后会自动打开文件传输界面，可以浏览、下载和上传文件。</value>
+  </data>
+  <data name="FileTransferPause" xml:space="preserve">
+    <value>暂停</value>
+  </data>
+  <data name="FileTransferPaused" xml:space="preserve">
+    <value>已暂停</value>
+  </data>
+  <data name="FileTransferPickFilesToUpload" xml:space="preserve">
+    <value>选择要上传到主机的文件</value>
+  </data>
+  <data name="FileTransferProgress" xml:space="preserve">
+    <value>{0} / {1}（{2}%）</value>
+  </data>
+  <data name="FileTransferQueued" xml:space="preserve">
+    <value>排队中</value>
+  </data>
+  <data name="FileTransferRefresh" xml:space="preserve">
+    <value>刷新</value>
+  </data>
+  <data name="FileTransferRename" xml:space="preserve">
+    <value>重命名</value>
+  </data>
+  <data name="FileTransferRenamePrompt" xml:space="preserve">
+    <value>将“{0}”重命名为</value>
+  </data>
+  <data name="FileTransferResume" xml:space="preserve">
+    <value>继续</value>
+  </data>
+  <data name="FileTransferRootView" xml:space="preserve">
+    <value>此电脑</value>
+  </data>
+  <data name="FileTransferSavePathUnavailable" xml:space="preserve">
+    <value>所选位置不可用</value>
+  </data>
+  <data name="FileTransferSelectAFileFirst" xml:space="preserve">
+    <value>请先选择一个文件</value>
+  </data>
+  <data name="FileTransferSize" xml:space="preserve">
+    <value>大小</value>
   </data>
   <data name="FileTransferTimeout" xml:space="preserve">
     <value>文件传输超时，已停止</value>
+  </data>
+  <data name="FileTransferTransfers" xml:space="preserve">
+    <value>传输队列</value>
+  </data>
+  <data name="FileTransferType" xml:space="preserve">
+    <value>类型</value>
+  </data>
+  <data name="FileTransferTypeDirectory" xml:space="preserve">
+    <value>文件夹</value>
+  </data>
+  <data name="FileTransferTypeFile" xml:space="preserve">
+    <value>文件</value>
+  </data>
+  <data name="FileTransferTypeOther" xml:space="preserve">
+    <value>其他</value>
+  </data>
+  <data name="FileTransferTypeSymlink" xml:space="preserve">
+    <value>快捷方式</value>
+  </data>
+  <data name="FileTransferUpLevel" xml:space="preserve">
+    <value>上一级</value>
+  </data>
+  <data name="FileTransferUpload" xml:space="preserve">
+    <value>上传</value>
+  </data>
+  <data name="FileTransferUploadHere" xml:space="preserve">
+    <value>上传到此目录</value>
   </data>
   <data name="FileWriteFailed" xml:space="preserve">
     <value>文件传输失败：主机写入失败</value>

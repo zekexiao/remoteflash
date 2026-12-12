@@ -244,14 +244,58 @@ public sealed partial class SessionViewModel : ObservableObject
     internal void RequestSendFile()
     {
         if (SessionConnected)
-            SendFileRequested?.Invoke();
+            RequestFileTransferPage();
         else
             _pendingFileTransfer = true;
     }
 
-    // Raised once a file-transfer connect reaches the host; the session page
-    // owns the platform file picker, so the view model only asks for it.
+    // The file transfer page of this session. The desktop opens it in a
+    // window of its own; the phone has no separate window and hosts it
+    // inside the session page.
+    private void RequestFileTransferPage()
+    {
+        if (Main.IsAndroid)
+        {
+            OpenFileTransfer();
+            return;
+        }
+        SendFileRequested?.Invoke();
+    }
+
+    // Raised once a file-transfer connect reaches the host; the desktop
+    // session page opens the file transfer window of the session.
     public event Action? SendFileRequested;
+
+    // The phone has no separate window, so the file transfer page is a
+    // full-page overlay of the session page.
+    [ObservableProperty] private bool _fileTransferVisible;
+
+    private FileTransferViewModel? _fileTransfer;
+
+    // The page of this session. It is created when the page is opened the
+    // first time and lives as long as the session does.
+    internal FileTransferViewModel? FileTransfer
+    {
+        get => _fileTransfer;
+        private set => SetProperty(ref _fileTransfer, value);
+    }
+
+    // Opens the file transfer page of this session. The session keeps
+    // running behind it; only the page stops polling when it is closed.
+    internal void OpenFileTransfer()
+    {
+        if (!SessionConnected)
+            return;
+        FileTransfer ??= new FileTransferViewModel(this);
+        FileTransferVisible = true;
+        FileTransfer.Start();
+    }
+
+    internal void CloseFileTransfer()
+    {
+        FileTransferVisible = false;
+        FileTransfer?.StopPolling();
+    }
 
     public IReadOnlyList<string> QualityOptions { get; } =
     [
@@ -830,7 +874,7 @@ public sealed partial class SessionViewModel : ObservableObject
                 if (_pendingFileTransfer)
                 {
                     _pendingFileTransfer = false;
-                    SendFileRequested?.Invoke();
+                    RequestFileTransferPage();
                 }
                 if (Environment.GetEnvironmentVariable("REMOTEFLASH_AUTOTEST_INPUT") == "1" &&
                     !_inputSelfTestStarted)
@@ -1095,6 +1139,10 @@ public sealed partial class SessionViewModel : ObservableObject
         StopPolling();
         IsBusy = false;
         PromptVisible = false;
+        // The file transfer page browses this session, so it goes with it.
+        CloseFileTransfer();
+        FileTransfer?.Dispose();
+        FileTransfer = null;
         _connected = false;
         SessionConnected = false;
         _serverTicketInUse = false;

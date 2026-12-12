@@ -33,6 +33,10 @@ std::string knownHostsPath(const std::string& stateDir) {
 }  // namespace detail
 
 uint32_t StreamClient::NetSession::computeAllow() {
+    // The file browser bits are deliberately missing: they go into the
+    // SessionOpen of a host that does not know them, and such a host calls
+    // the unknown bit a protocol error and drops the session. They are added
+    // after the host proved it understands them (see activateSession).
     uint32_t a = kCapKeyPhysical | kCapTextEdit | kCapPointer | kCapFileUpload;
     if (clipboardOn)
         a |= kCapClipToHost | kCapClipFromHost | kCapPasteVersioned;
@@ -110,12 +114,11 @@ void StreamClient::NetSession::deactivateSession(const char* why) {
         resetCandidateKeys(*active);  // the old epoch can never resume
     }
     active = nullptr;
-    // The upload itself is not lost: keep the file open and rebuild its state
-    // from the host's resume bitmap when the next session activates.
-    if (fileSend) {
-        fileSend->onSessionLost(nowUs());
-        client.fileBytesDone.store(0);
-    }
+    // The transfers themselves are not lost: keep the files open and rebuild
+    // their state from the host when the next session activates.
+    for (auto& t : transfers_)
+        t->onSessionLost(nowUs());
+    client.fileBytesDone.store(0);
     resetSessionEpoch();
     client.stats.activated = false;
     client.stats.overTcp = false;
@@ -178,10 +181,10 @@ void StreamClient::NetSession::activateSession(Candidate& c) {
         auto* old = active;
         old->active = false;
         old->quiet = false;
-        // Re-queue file chunks that were in flight on the old path before its
-        // reliable stream is discarded.
-        if (fileSend)
-            fileSend->onPathSwitch(nowUs());
+        // Re-queue the file chunks that were in flight on the old path before
+        // its reliable stream is discarded.
+        for (auto& t : transfers_)
+            t->onPathSwitch(nowUs());
         old->ch.rtx.reset();  // abandoned app traffic; the path stays a standby
         old->clipPngRx.reset();
         old->clipPngTx.reset();
@@ -191,8 +194,8 @@ void StreamClient::NetSession::activateSession(Candidate& c) {
     active = &c;
     c.active = true;
     c.quiet = false;
-    if (fileSend)
-        fileSend->onSessionActive(nowUs());  // a reconnect gets a fresh progress window
+    for (auto& t : transfers_)
+        t->onSessionActive(nowUs());  // a reconnect gets a fresh progress window
     reconnecting = false;
     if (switchTarget == &c)
         lastSwitchUs = nowUs();
@@ -217,6 +220,20 @@ void StreamClient::NetSession::activateSession(Candidate& c) {
     // effectiveAllow_ stays at zero for the whole session: pointer moves,
     // host->client clipboard and the FFI clipboard writes would all be
     // silently denied.
+    //
+    // The file browser bits join the allow only here: a host that predates
+    // them reads an unknown allow bit as a protocol error and drops the
+    // session, so they may only appear once the host's caps prove that it
+    // understands them. The revision grows with them, which is why every
+    // session epoch repeats this step.
+    const uint32_t hostFileCaps = c.host.snapshot().caps & (kCapFileBrowse | kCapFileModify);
+    if (hostFileCaps != 0 && (localAllow & hostFileCaps) != hostFileCaps) {
+        localAllow |= hostFileCaps;
+        ++localAllowRev;
+        remoteflash::log::info("client: host offers the file browser (browse %s, modify %s)\n",
+                               (hostFileCaps & kCapFileBrowse) ? "yes" : "no",
+                               (hostFileCaps & kCapFileModify) ? "yes" : "no");
+    }
     updateEffective();
     {
         uint8_t m[24];
@@ -617,6 +634,10 @@ void StreamClient::NetSession::housekeeping() {
     pumpPendingOpen(now);
     pumpManagedLease();
     pumpActiveSession(now);
+    // The transfer table runs after the session pump: the authorization
+    // update that carries the file permissions is queued first, so the host
+    // sees it before the file traffic that depends on it.
+    pumpTransfers(now);
 }
 
 void StreamClient::NetSession::run() {

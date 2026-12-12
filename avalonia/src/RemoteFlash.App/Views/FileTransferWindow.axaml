@@ -1,0 +1,15 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="using:RemoteFlash.App.Views"
+        x:Class="RemoteFlash.App.Views.FileTransferWindow"
+        Title="remoteflash"
+        Icon="avares://RemoteFlash.App/Assets/appicon.png"
+        Width="980" Height="660"
+        MinWidth="640" MinHeight="420"
+        Background="{DynamicResource AppBackgroundBrush}"
+        WindowStartupLocation="CenterScreen">
+  <!-- The desktop host of the file transfer page. Closing the window only
+       closes this view; the session keeps running and the session page can
+       open the window again. -->
+  <views:FileTransferView />
+</Window>

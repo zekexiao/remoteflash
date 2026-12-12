@@ -263,15 +263,32 @@ private:
     std::optional<std::vector<uint8_t>> configPending;  // SessionConfig awaiting the window
     uint64_t configPendingGeneration = 0;               // generation encoded in configPending
     std::vector<uint8_t> sessionOpenRequest;            // exact request for this session epoch
-    // Upload state survives a path switch and a session reconnect. Chunks are
-    // tracked by index, never by ReliableTx message id alone: the new path's
-    // message ids start over at 1, so an id from the old path must never be
-    // mistaken for a fresh message.
-    struct FileSend {
-        std::ifstream in;
+    // ------------------------------------------------------------------
+    // File transfers (uploads and downloads)
+    // ------------------------------------------------------------------
+    // Upload and download state survives a path switch and a session
+    // reconnect. Chunks are tracked by index, never by ReliableTx message id
+    // alone: the new path's message ids start over at 1, so an id from the
+    // old path must never be mistaken for a fresh message.
+    struct Transfer {
+        uint32_t id = 0;
+        bool download = false;
+        std::string localPath;   // upload source / download destination
+        std::string remotePath;  // upload target directory / host file
         std::string name;
-        uint32_t fileId = 0;
         uint64_t size = 0;
+        uint64_t done = 0;
+        bool paused = false;
+        bool started = false;    // the local file is open
+        bool activeSlot = false; // holds one of the parallel slots
+        bool finished = false;
+        bool failed = false;
+        bool cancelled = false;
+        int fail = kFileFailNone;
+        uint64_t lastProgressUs = 0;
+
+        // --- upload ---
+        std::ifstream in;
         uint32_t chunkCount = 0;
         std::vector<uint8_t> metaMsg;  // kept for re-sends after a path/session change
         bool metaQueued = false;       // queued on the current path
@@ -284,10 +301,19 @@ private:
         std::unordered_set<uint32_t> chunkAcked;             // reassembled, no FileResult yet
         std::vector<uint64_t> written;                       // FileResult/remote bitmap confirmed
         uint32_t writtenCount = 0;
-        uint64_t bytesDone = 0;
-        uint64_t lastProgressUs = 0;
         std::vector<uint32_t> chunkOrder;  // chunks still to send this session
         size_t chunkPos = 0;
+
+        // --- download ---
+        std::fstream out;
+        std::string partPath;     // the download writes here and moves it into place when complete
+        bool localOpen = false;
+        bool getSent = false;      // FileGet is on the wire
+        bool metaReceived = false; // FileGetMeta arrived
+        uint64_t fileSize = 0;
+        uint32_t receivedCount = 0;
+        uint32_t contiguous = 0;   // chunks [0, contiguous) are on disk
+        std::vector<uint64_t> received;
 
         static size_t words(uint32_t chunks) { return (static_cast<size_t>(chunks) + 63) / 64; }
         static uint64_t bit(uint32_t idx) { return 1ull << (idx % 64); }
@@ -301,14 +327,14 @@ private:
                 return false;
             written[idx / 64] |= bit(idx);
             ++writtenCount;
-            bytesDone += chunkLen(idx);
+            done += chunkLen(idx);
             chunkAcked.erase(idx);
             return true;
         }
         void buildOrderFromHostHave() {
             written.assign(words(chunkCount), 0);
             writtenCount = 0;
-            bytesDone = 0;
+            done = 0;
             chunkOrder.clear();
             chunkPos = 0;
             retryChunks.clear();
@@ -338,47 +364,61 @@ private:
             }
         }
         void onPathSwitch(uint64_t now) {
-            // Everything sent on the old path but not confirmed written is
-            // re-queued on the new one. Duplicates are harmless: the host
-            // answers an already-written chunk with Accepted.
-            for (const auto& [id, idx] : chunkQueued) {
-                (void)id;
-                if (!isWritten(idx))
-                    retryChunks.push_back(idx);
-            }
-            for (const uint32_t idx : chunkAcked) {
-                if (!isWritten(idx))
-                    retryChunks.push_back(idx);
-            }
-            chunkQueued.clear();
-            chunkAcked.clear();
-            if (!metaAccepted) {
-                metaQueued = false;
-                metaMsg.clear();  // rebuilt with the new epoch's authorization revisions
+            if (!download) {
+                // Everything sent on the old path but not confirmed written is
+                // re-queued on the new one. Duplicates are harmless: the host
+                // answers an already-written chunk with Accepted.
+                for (const auto& [msgId, idx] : chunkQueued) {
+                    (void)msgId;
+                    if (!isWritten(idx))
+                        retryChunks.push_back(idx);
+                }
+                for (const uint32_t idx : chunkAcked) {
+                    if (!isWritten(idx))
+                        retryChunks.push_back(idx);
+                }
+                chunkQueued.clear();
+                chunkAcked.clear();
+                if (!metaAccepted) {
+                    metaQueued = false;
+                    metaMsg.clear();  // rebuilt with the new epoch's authorization revisions
+                }
+            } else {
+                getSent = false;  // the new path needs its own FileGet
             }
             lastProgressUs = now;
         }
         void onSessionLost(uint64_t now) {
-            // The host may have kept the partial file, but only its resume
-            // bitmap is authoritative after a reconnect.
-            metaQueued = false;
-            metaAccepted = false;
-            resumeReceived = false;
-            resumeDeadlineUs = 0;
-            hostHave.clear();
-            retryChunks.clear();
-            chunkQueued.clear();
-            chunkAcked.clear();
-            written.clear();
-            writtenCount = 0;
-            bytesDone = 0;
-            chunkOrder.clear();
-            chunkPos = 0;
-            metaMsg.clear();  // rebuilt with the new session's authorization revisions
+            if (!download) {
+                // The host may have kept the partial file, but only its resume
+                // bitmap is authoritative after a reconnect.
+                metaQueued = false;
+                metaAccepted = false;
+                resumeReceived = false;
+                resumeDeadlineUs = 0;
+                hostHave.clear();
+                retryChunks.clear();
+                chunkQueued.clear();
+                chunkAcked.clear();
+                written.clear();
+                writtenCount = 0;
+                done = 0;
+                chunkOrder.clear();
+                chunkPos = 0;
+                metaMsg.clear();  // rebuilt with the new session's authorization revisions
+            } else {
+                // The written prefix stays on disk; only the request is lost.
+                getSent = false;
+                metaReceived = false;
+            }
             lastProgressUs = now;
         }
-        void onSessionActive(uint64_t now) { lastProgressUs = now; }
-        bool finished() const {
+        void onSessionActive(uint64_t now) {
+            lastProgressUs = now;
+            if (download)
+                getSent = false;  // ask for the file again on the new session
+        }
+        bool uploadFinished() const {
             if (!metaAccepted)
                 return false;
             if (chunkCount == 0)
@@ -386,9 +426,46 @@ private:
             return resumeReceived && chunkPos == chunkOrder.size() && retryChunks.empty() && chunkQueued.empty() &&
                    chunkAcked.empty() && writtenCount == chunkCount;
         }
+        // The state the shared table shows. The finished flags win over the
+        // slot: a done transfer keeps its row until the UI clears it.
+        int rowState() const {
+            if (cancelled)
+                return StreamClient::kTransferCancelled;
+            if (failed)
+                return StreamClient::kTransferFailed;
+            if (finished)
+                return StreamClient::kTransferDone;
+            if (paused)
+                return StreamClient::kTransferPaused;
+            if (activeSlot)
+                return StreamClient::kTransferActive;
+            return StreamClient::kTransferQueued;
+        }
         bool applyResume(const FileResumeMsg& resume, uint64_t now);
     };
-    std::optional<FileSend> fileSend;
+    std::vector<std::unique_ptr<Transfer>> transfers_;
+    size_t transferCursor_ = 0;  // round-robin position over the active transfers
+    std::vector<uint8_t> chunkBuf_;  // reusable read buffer for one chunk
+    // The directory listing in flight: one request, its pages accumulate here.
+    struct DirAccum {
+        uint32_t requestId = 0;
+        uint8_t status = 0;
+        std::string path;
+        std::vector<StreamClient::RemoteEntry> entries;
+        bool sent = false;
+        uint64_t startedUs = 0;
+    };
+    std::optional<DirAccum> dirRequest_;
+    // Host-side file operations waiting for their answer.
+    std::unordered_map<uint32_t, uint64_t> pendingOps_;
+    // Download acknowledgements waiting for a free slot in the reliable
+    // window: the host repeats a chunk until it is acknowledged.
+    struct FileAckPending {
+        uint32_t transferId = 0;
+        uint32_t chunkIndex = 0;
+        uint8_t status = 0;
+    };
+    std::deque<FileAckPending> pendingAcks_;
     struct PathProbe {
         bool running = false;
         int fullFailRounds = 0;
@@ -467,8 +544,35 @@ private:
     // --- Reliable application messages (net_app.cpp) -----------------------
     void dispatchReliable(Candidate& c, std::vector<uint8_t>& msg);
     void pumpActiveSession(uint64_t now);
-    void completeFileTransfer();
-    void failFileTransfer(const char* why, FileFail reason);
+    // File transfers, directory listings and host-side file operations.
+    void pumpTransfers(uint64_t now);
+    void collectTransferCommands(uint64_t now);
+    void collectNewTransfers(uint64_t now);
+    void promoteTransfers(Candidate& c, uint64_t now, uint32_t perms);
+    void pumpUpload(Candidate& c, Transfer& t, uint64_t now);
+    void pumpDownload(Candidate& c, Transfer& t, uint64_t now);
+    bool openUploadFile(Transfer& t);
+    bool openDownloadFile(Transfer& t);
+    void finishTransfer(Transfer& t);
+    void failTransfer(Transfer& t, const char* why, int fail);
+    void cancelTransferNow(Transfer& t);
+    void sweepFinishedTransfers();
+    void publishTransferState(Transfer& t);
+    void publishUploadProgress();
+    Transfer* findTransfer(uint32_t id);
+    void sendFileCtl(Candidate& c, uint32_t id, FileCtlAction action);
+    void queueFileAck(uint32_t transferId, uint32_t chunkIndex, uint8_t status);
+    void flushFileAcks();
+    void onReliableAck(uint32_t messageId, uint64_t now);
+    void pumpDirList(Candidate& c, uint64_t now);
+    void pumpFileOps(Candidate& c, uint64_t now);
+    void publishDirListing(uint8_t status);
+    void publishFileOpResult(uint32_t requestId, FileOpStatus status);
+    void handleDirListResult(std::vector<uint8_t>& msg);
+    void handleFileGetMeta(std::vector<uint8_t>& msg);
+    void handleFileData(std::vector<uint8_t>& msg);
+    void handleFileOpResult(std::vector<uint8_t>& msg);
+    bool markDownloadChunk(Transfer& t, uint32_t idx, size_t len);
 
     // --- Ordered input and the pointer slot (net_input.cpp) ----------------
     void pumpInput(Candidate& c);

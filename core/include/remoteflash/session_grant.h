@@ -55,7 +55,7 @@ inline uint32_t grantAllow(uint8_t permissions) {
     if (permissions & kGrantClipboard)
         allow |= kCapClipToHost | kCapClipFromHost;
     if (permissions & kGrantFile)
-        allow |= kCapFileUpload;
+        allow |= kCapFileUpload | kCapFileBrowse | kCapFileModify;
     if ((permissions & (kGrantInput | kGrantClipboard)) == (kGrantInput | kGrantClipboard))
         allow |= kCapPasteVersioned;
     return allow;

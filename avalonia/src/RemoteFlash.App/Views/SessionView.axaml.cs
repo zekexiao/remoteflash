@@ -70,6 +70,9 @@ public partial class SessionView : UserControl
         if (OperatingSystem.IsAndroid() && TopLevel.GetTopLevel(this) is { } topLevel)
         {
             _topLevel = topLevel;
+            // The phone has no separate window, so the system back button
+            // closes the file transfer page first.
+            topLevel.BackRequested += OnBackRequested;
             _transparencyFallback = topLevel.GetVisualDescendants().OfType<Border>()
                 .FirstOrDefault(border => border.Name == "PART_TransparencyFallback");
             SessionPage.Background = Brushes.Transparent;
@@ -214,6 +217,8 @@ public partial class SessionView : UserControl
         VideoArea.SizeChanged -= OnVideoAreaSizeChanged;
         VideoArea.LayoutUpdated -= OnVideoAreaLayoutUpdated;
         _window = null;
+        if (_topLevel is not null)
+            _topLevel.BackRequested -= OnBackRequested;
         _topLevel = null;
         _transparencyFallback = null;
         ClearVideoHost();
@@ -370,7 +375,10 @@ public partial class SessionView : UserControl
         }
 
         var wantHud = vm.InSession && (vm.ShowHud || !vm.SessionConnected || vm.Error.Length > 0);
-        var blocked = !vm.IsPresented || vm.PromptVisible || (!vm.IsDetached && vm.Main.SheetVisible);
+        // The file transfer page covers the picture on the phone, so the
+        // floating HUD has nothing to float above.
+        var blocked = !vm.IsPresented || vm.PromptVisible || vm.FileTransferVisible ||
+                      (!vm.IsDetached && vm.Main.SheetVisible);
         var useNativeOverlay = _hudOverlay is not null && !OperatingSystem.IsAndroid() &&
                                VideoSlot.Content is NativeControlHost;
 
@@ -1061,6 +1069,12 @@ public partial class SessionView : UserControl
         sendFiles.Click += SendFile_Click;
         items.Add(sendFiles);
 
+        // The phone sends files with the system picker; both platforms browse
+        // the host's file system in the file transfer page.
+        var fileTransfer = new MenuItem { Header = Strings.FileTransfer };
+        fileTransfer.Click += OpenFileTransfer_Click;
+        items.Add(fileTransfer);
+
         var keyframe = new MenuItem { Header = Strings.RequestKeyframe };
         keyframe.Click += RequestKeyFrame_Click;
         items.Add(keyframe);
@@ -1275,9 +1289,38 @@ public partial class SessionView : UserControl
         // surface has necessarily been created; let that pass finish first.
         Dispatcher.UIThread.Post(() =>
         {
-            if (Vm is { InSession: true })
-                SendFile_Click(this, new RoutedEventArgs());
+            if (Vm is not { InSession: true } vm)
+                return;
+            // The desktop gets the file transfer window of the session; the
+            // phone hosts the page inside the session page.
+            vm.Main.OpenFileTransfer(vm);
         }, DispatcherPriority.Background);
+    }
+
+    // Opens the file transfer page of this session. The desktop shows it in
+    // its own window; the phone shows it in the session page. The session
+    // itself keeps running either way.
+    private void OpenFileTransfer_Click(object? sender, RoutedEventArgs e)
+    {
+        CloseMenus();
+        if (Vm is not { } vm)
+            return;
+        if (OperatingSystem.IsAndroid())
+            vm.OpenFileTransfer();
+        else
+            vm.Main.OpenFileTransfer(vm);
+    }
+
+    private void CloseFileTransfer_Click(object? sender, RoutedEventArgs e) => Vm?.CloseFileTransfer();
+
+    // The phone has no separate window, so the system back button closes the
+    // file transfer page before it leaves the app.
+    private void OnBackRequested(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not { FileTransferVisible: true } vm)
+            return;
+        vm.CloseFileTransfer();
+        e.Handled = true;
     }
 
     private async void SendFile_Click(object? sender, RoutedEventArgs e)
@@ -1303,17 +1346,7 @@ public partial class SessionView : UserControl
                 // Android pickers return content:// URIs; copy through the
                 // provider into the app cache so the native sender can open a
                 // real filesystem path.
-                // One directory per copy: uploads of the same name to several
-                // sessions must not overwrite each other's queued file.
-                var root = Path.Combine(Path.GetTempPath(), "remoteflash-upload");
-                PruneUploadCache(root);
-                var cache = Path.Combine(root, Guid.NewGuid().ToString("N"));
-                Directory.CreateDirectory(cache);
-                var name = string.IsNullOrWhiteSpace(files[0].Name) ? $"upload-{Guid.NewGuid():N}" : files[0].Name;
-                path = Path.Combine(cache, name);
-                await using (var source = await files[0].OpenReadAsync())
-                await using (var target = File.Create(path))
-                    await source.CopyToAsync(target);
+                path = await UploadCache.CopyAsync(files[0]);
             }
             vm.Session.SendFile(path);
             vm.ReportStatus(Strings.AddedToTheSendQueue);
@@ -1323,32 +1356,6 @@ public partial class SessionView : UserControl
             vm.ReportStatus(Strings.CouldNotOpenTheFilePicker);
         }
         VideoArea.Focus();
-    }
-
-    // Copies older than a day are long sent or abandoned.
-    private static void PruneUploadCache(string root)
-    {
-        try
-        {
-            if (!Directory.Exists(root))
-                return;
-            var cutoff = DateTime.UtcNow.AddDays(-1);
-            foreach (var entry in new DirectoryInfo(root).EnumerateFileSystemInfos())
-            {
-                if (entry.LastWriteTimeUtc >= cutoff)
-                    continue;
-                if (entry is DirectoryInfo directory)
-                    directory.Delete(true);
-                else
-                    entry.Delete();
-            }
-        }
-        catch (IOException)
-        {
-        }
-        catch (UnauthorizedAccessException)
-        {
-        }
     }
 
     private void ReleaseKeys_Click(object? sender, RoutedEventArgs e)
