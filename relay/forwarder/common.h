@@ -11,18 +11,19 @@
 
 #include <uv.h>
 
+#include <array>
 #include <cstdint>
-#include <cstdio>
-#include <functional>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include <remoteflash/record_framing.h>
+#include <remoteflash/relay_protocol.h>
 
 namespace relayd {
 
-std::string endpointKey(const sockaddr* sa);
-size_t endpointLen(const sockaddr* sa);
-std::string endpointText(const sockaddr* sa);
+using Token = std::array<uint8_t, remoteflash::relay::kTokenSize>;
+std::string endpointText(const sockaddr_in& address);
 
 // Fire-and-forget send: try_send does not queue, so a congested kernel buffer
 // drops instead of adding server-side latency. A dropped packet is
@@ -53,7 +54,6 @@ void signForwarderHello(uint8_t* msg, const std::string& secret);
 // Signs the extension written by writeForwarderHelloExt after
 // signForwarderHello filled the base HMAC; `size` is the total hello size.
 void signForwarderHelloExt(uint8_t* msg, size_t size, const std::string& secret);
-bool verifyForwarderHello(const uint8_t* msg, size_t size, const std::string& secret);
 
 // ---------------------------------------------------------------------------
 // Record-framed TCP stream
@@ -70,14 +70,14 @@ struct TcpStream {
     uv_tcp_t handle{};
     remoteflash::RecordFrameDecoder decoder;
     size_t inflightBytes = 0;  // framed writes queued in user space + kernel
-    TcpStream* backSource = nullptr;  // upstream side to pause when we congest
+    TcpStream* peer = nullptr;  // paired stream, also the upstream reader for backpressure
+    std::optional<Token> token;
     bool readPaused = false;
     bool closing = false;
-    void* owner = nullptr;  // daemon-side state (registration, pairing slot, ...)
 
-    std::function<void(TcpStream&, const uint8_t* record, size_t n)> onRecord;
-    std::function<void(TcpStream&)> onClosed;
-    std::function<void(TcpStream&, int status)> onConnected;  // outbound only
+    void (*onRecord)(TcpStream&, const uint8_t*, size_t) = nullptr;
+    void (*onClosed)(TcpStream&) = nullptr;
+    void (*onConnected)(TcpStream&) = nullptr;  // set only while connecting
 };
 
 // Backpressure watermarks per direction. Session records are at most 1200
@@ -86,22 +86,20 @@ struct TcpStream {
 inline constexpr size_t kTcpHighWater = 1024 * 1024;
 inline constexpr size_t kTcpLowWater = 256 * 1024;
 
-// Starts a TCP listener on 0.0.0.0:port. onIncoming receives a freshly
-// accepted, already-reading TcpStream (owner field free for assignment).
-bool startTcpListener(uv_tcp_t& server, uint16_t port, std::function<void(TcpStream&)> onIncoming);
+struct TcpListener {
+    uv_tcp_t handle{};
+    void (*onIncoming)(TcpStream&) = nullptr;
+};
 
-// Dials an outbound TCP connection. The returned stream is live once
-// stream.onConnected reports status 0; failures fire onClosed. Returns the
-// stream (allocation only fails on OOM).
+bool startTcpListener(TcpListener& server, uint16_t port, void (*onIncoming)(TcpStream&));
+
+// An outbound stream calls onConnected once on success. Failures fire onClosed.
 TcpStream* connectTcp(const sockaddr_in& dest);
 
-// Queues one record (length-framed internally). Returns false when the record
-// is oversized or the stream is closing. When this stream's unread backlog
-// passes the high-water mark its backSource's reads pause (end-to-end
-// backpressure: TCP must never drop records); write completions resume them
-// once the backlog drains below the low-water mark. Set backSource on the
-// destination stream when forwarding.
-bool tcpSend(TcpStream& stream, const uint8_t* data, size_t size);
+// Batch only complete records from one read. The write owns the buffer until completion.
+void appendRecord(std::vector<uint8_t>& batch, const uint8_t* data, size_t size);
+void tcpWrite(TcpStream& stream, std::vector<uint8_t> batch);
+void tcpSend(TcpStream& stream, const uint8_t* data, size_t size);
 
 // Begins shutdown; onClosed fires once, then the object is deleted.
 void tcpClose(TcpStream& stream);

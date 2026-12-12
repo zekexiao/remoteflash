@@ -87,9 +87,7 @@ if(Python3_Interpreter_FOUND AND TARGET remoteflash_avalonia_ffi)
   endif()
 endif()
 
-# Relay end-to-end: every master deployment is an organization now, so these
-# tests need the account database and skip without one. They share the
-# enterprise_test_database resource lock because they share the database.
+# Relay fixtures share a database when REMOTEFLASH_TEST_POSTGRES is set.
 if(Python3_Interpreter_FOUND AND TARGET remoteflash_master AND TARGET remoteflash_forwarder)
   add_test(NAME relay_tcp_e2e
     COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/relay_tcp_e2e.py

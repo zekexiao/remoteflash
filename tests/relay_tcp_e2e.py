@@ -7,11 +7,12 @@ a session grant, so the test enrolls a computer through the account API first.
 
 import socket
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from relay_test_identity import HostIdentity
 from relay_test_support import (
-    SKIP_RETURN_CODE, EnterpriseAccount, account_auth, connect, frame, loopback, read_record,
-    relay_fixture, relay_ports_n, require_postgres, start_forwarder, start_master,
+    EnterpriseAccount, account_auth, connect, frame, loopback, read_exact, read_record,
+    relay_fixture, relay_ports_n, start_forwarder, start_master,
 )
 
 MAGIC = b'TFR3'
@@ -26,13 +27,10 @@ def bind(token, mac=b""):
 
 
 def main():
-    postgres = require_postgres()
-    if not postgres:
-        return SKIP_RETURN_CODE
     with relay_fixture("relay-tcp") as (bin_dir, temp, stack):
         relay_port, public_port, admin_port, forwarder_port = relay_ports_n(4)
         start_master(stack, bin_dir, temp, port=relay_port, admin_port=admin_port, public_port=public_port,
-                     postgres=postgres, deployment_id=DEPLOYMENT_ID, admin_key=ADMIN_KEY,
+                     deployment_id=DEPLOYMENT_ID, admin_key=ADMIN_KEY,
                      forwarder_secret=SECRET)
         start_forwarder(stack, bin_dir, port=forwarder_port, master_port=relay_port, secret=SECRET)
 
@@ -88,6 +86,14 @@ def main():
         got = read_record(f1)
         assert got == b'\x02back-again', got
         print('tcp forwarding works both ways')
+
+        # Let a slow reader build up pressure, then drain and verify the entire stream.
+        burst = b"".join(frame(i.to_bytes(4, "little") + bytes(1196)) for i in range(8192))
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            sender = pool.submit(f1.sendall, burst)
+            time.sleep(0.1)
+            assert read_exact(f2, len(burst)) == burst
+            sender.result()
 
         # a bind without the master's token MAC is rejected
         bad = stack.enter_context(connect(forwarder_port))

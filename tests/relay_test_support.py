@@ -4,6 +4,7 @@ import base64
 import json
 import os
 import re
+import secrets
 import shutil
 import socket
 import struct
@@ -21,8 +22,6 @@ DEFAULT_BIN = os.path.join(ROOT, "build", "win-release", "bin")
 EXE = ".exe" if os.name == "nt" else ""
 DEFAULT_MASTER_PORT = 47810
 DEFAULT_FORWARDER_PORT = 47811
-# CTest reports this exit code as "skipped".
-SKIP_RETURN_CODE = 77
 RECORD_SIZE = struct.Struct("<H")
 STEADY_RE = re.compile(
     r"steady path=(?P<path>[\w-]+) frames=(?P<frames>\d+) lossEvents=(?P<loss_events>\d+) "
@@ -113,12 +112,11 @@ def relay_ports_n(count):
 def _reserve_port(stack, udp_offsets=()):
     for _ in range(20):
         with ExitStack() as attempt:
-            tcp = attempt.enter_context(socket.socket())
-            tcp.bind(("127.0.0.1", 0))
-            port = tcp.getsockname()[1]
-            if port + max(udp_offsets, default=0) > 65535:
-                continue
+            # Consecutive ephemeral TCP ports can all fall in a reserved UDP range.
+            port = 20000 + secrets.randbelow(40000)
             try:
+                tcp = attempt.enter_context(socket.socket())
+                tcp.bind(("127.0.0.1", port))
                 for offset in udp_offsets:
                     udp = attempt.enter_context(socket.socket(type=socket.SOCK_DGRAM))
                     udp.bind(("127.0.0.1", port + offset))
@@ -129,26 +127,21 @@ def _reserve_port(stack, udp_offsets=()):
     raise RuntimeError("could not find free relay test ports")
 
 
-def require_postgres(name="REMOTEFLASH_TEST_POSTGRES"):
-    """The master keeps its accounts in PostgreSQL, so a test that needs one
-    skips when the environment does not configure a database."""
-    value = os.environ.get(name)
-    if not value:
-        print(f"{name} is not configured")
-        return None
-    return value
+def master_environment(temp, database="REMOTEFLASH_TEST_POSTGRES"):
+    """Use an explicit test PostgreSQL database or a per-fixture SQLite file."""
+    env = os.environ.copy()
+    env.pop("REMOTEFLASH_POSTGRES", None)
+    env.pop("REMOTEFLASH_SQLITE", None)
+    if postgres := env.get(database):
+        env["REMOTEFLASH_POSTGRES"] = postgres
+    else:
+        env["REMOTEFLASH_SQLITE"] = os.path.join(temp, "master.db")
+    return env
 
 
 def start_master(stack, bin_dir, temp, *options, port=None, admin_port=None, public_port=None,
-                 postgres=None, deployment_id="rf-test-deployment", forwarder_secret="test-forwarder-secret",
+                 deployment_id="rf-test-deployment", forwarder_secret="test-forwarder-secret",
                  admin_key="test-admin-key", account_dir=None, public_origin=None, **process_options):
-    """Starts the enterprise master.
-
-    The master is enterprise-only: it needs a deployment id, an account
-    directory with the signing key, a PostgreSQL connection string in the
-    environment and two HTTP listeners - the customer API on --public-addr and
-    the private console on --admin-addr - with different ports.
-    """
     exe = os.path.join(bin_dir, "master", "remoteflash_master" + EXE)
     if not os.path.exists(exe):
         exe = os.path.join(bin_dir, "remoteflash_master" + EXE)
@@ -164,9 +157,7 @@ def start_master(stack, bin_dir, temp, *options, port=None, admin_port=None, pub
         public_origin = "http://" + loopback(public_port)
     if public_origin:
         args += ["--public-origin", public_origin]
-    env = dict(process_options.pop("env", None) or os.environ)
-    if postgres:
-        env["REMOTEFLASH_POSTGRES"] = postgres
+    env = master_environment(temp)
     log = process_options.pop("log", None) or os.path.join(temp, "master.log")
     master = start_process(stack, args + list(options), log=log, env=env, **process_options)
     wait_port(port, master)

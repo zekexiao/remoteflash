@@ -2,9 +2,9 @@
 
 import base64
 import json
-import os
 from pathlib import Path
 import socket
+import struct
 import subprocess
 import sys
 import urllib.error
@@ -12,14 +12,10 @@ import urllib.request
 from urllib.parse import urlencode
 
 from relay_standalone_e2e import ACK, LOOKUP, REGISTER, REPLY, authenticated
-from relay_test_support import EXE, frame, http_json, loopback, read_record, relay_fixture, relay_ports, start_process, wait_port
+from relay_test_support import EXE, frame, http_json, loopback, master_environment, read_record, relay_fixture, relay_ports, start_process, wait_port
 
 
 def main():
-    postgres = os.environ.get("REMOTEFLASH_TEST_POSTGRES")
-    if not postgres:
-        print("REMOTEFLASH_TEST_POSTGRES is not configured")
-        return 77
     with relay_fixture("enterprise-admission") as (bin_dir, temp, stack):
         relay, public, admin = relay_ports()
         exe = Path(bin_dir) / "master" / ("remoteflash_master" + EXE)
@@ -29,13 +25,14 @@ def main():
                 "--public-origin", "http://" + loopback(public),
                 "--account-dir", str(Path(temp) / "account"), "--forwarder-secret", "test-worker",
                 "--admin-key", "test-admin"]
-        env = {**os.environ, "REMOTEFLASH_POSTGRES": postgres}
+        env = master_environment(temp)
         for extra, reason in ((["--access-key", "disallowed"], "unknown flag --access-key"),
                               (["--state-file", "legacy.state"], "unknown flag --state-file"),
                               (["--public-addr", loopback(admin)], "must both be host:port and use different ports")):
             rejected = subprocess.run(args + extra, env=env, capture_output=True, text=True, timeout=8)
             assert rejected.returncode == 2 and reason in rejected.stderr, rejected.stderr
-        rejected = subprocess.run(args, env={**env, "REMOTEFLASH_POSTGRES": ""}, capture_output=True, text=True, timeout=8)
+        rejected = subprocess.run(args, env={**env, "REMOTEFLASH_POSTGRES": "", "REMOTEFLASH_SQLITE": ""},
+                                  capture_output=True, text=True, timeout=8)
         assert rejected.returncode == 2 and "requires --account-dir, REMOTEFLASH_POSTGRES" in rejected.stderr
         master = start_process(stack, args, log=log, env=env)
         try:
@@ -147,6 +144,19 @@ def main():
                                   user_headers)
             assert status == 200 and http_json(customer + "/v1/join", "POST", {"token": link["token"]},
                                                accept_error=True)[0] == 404
+            # Both listeners answer a primary probe. The second only handles probes.
+            with socket.socket(type=socket.SOCK_DGRAM) as sock:
+                sock.settimeout(3)
+                sock.bind(("127.0.0.1", 0))
+                primary, secondary = ("127.0.0.1", relay), ("127.0.0.1", relay + 2)
+                src = socket.inet_aton("127.0.0.1") + struct.pack(">H", sock.getsockname()[1])
+                probe = b"TFR3\x0btest"
+                reply = b"TFR3\x0ctest" + src
+                sock.sendto(probe, primary)
+                assert {sock.recvfrom(64), sock.recvfrom(64)} == {(reply, primary), (reply, secondary)}
+                sock.sendto(REGISTER, secondary)
+                sock.sendto(probe, secondary)
+                assert sock.recvfrom(64) == (reply, secondary)
             for request, reject in ((REGISTER, ACK), (LOOKUP, REPLY)):
                 for message in (request, authenticated(request)):
                     with socket.socket(type=socket.SOCK_DGRAM) as udp, \

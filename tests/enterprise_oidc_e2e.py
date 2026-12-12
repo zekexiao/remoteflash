@@ -19,7 +19,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 from relay_test_identity import HostIdentity
-from relay_test_support import EXE, http_json, loopback, relay_fixture, relay_ports, start_forwarder, start_process, wait_port
+from relay_test_support import EXE, http_json, loopback, master_environment, relay_fixture, relay_ports, start_forwarder, start_process, wait_port
 
 
 def wait_for(check, label, seconds=8):
@@ -213,9 +213,8 @@ def browser_callback(redirect, params, code):
 
 
 def main():
-    postgres = os.environ.get("REMOTEFLASH_TEST_POSTGRES_OIDC")
-    if not postgres or shutil.which("openssl") is None:
-        print("Requires REMOTEFLASH_TEST_POSTGRES_OIDC and openssl")
+    if shutil.which("openssl") is None:
+        print("Requires openssl")
         return 77
     with relay_fixture("enterprise-oidc") as (bin_dir, temp, stack):
         issuer, codes = serve_issuer(stack, temp)
@@ -226,11 +225,11 @@ def main():
         log = Path(temp) / "master.log"
         master = start_process(stack, [str(exe), "--deployment-id", "enterprise-oidc-test",
             "--port", str(relay), "--public-addr", loopback(public_port), "--admin-addr", loopback(admin_port),
-            "--public-origin", customer,
+            "--public-origin", customer, "--trusted-proxy", "127.0.0.1/32",
             "--account-dir", str(Path(temp) / "account"), "--forwarder-secret", "test-worker",
             "--admin-key", "test-admin", "--oidc-issuer", issuer, "--oidc-client", "rf-client",
             "--oidc-redirect", redirect, "--oidc-admin-origin", private],
-            log=log, env={**os.environ, "REMOTEFLASH_POSTGRES": postgres})
+            log=log, env=master_environment(temp, "REMOTEFLASH_TEST_POSTGRES_OIDC"))
         def api(path, method="GET", body=None, token=None, key=False, admin=True, extra=None):
             headers = extra or {}
             if token:
@@ -365,9 +364,16 @@ def main():
                                       accept_error=True)
                 assert status == 401
             assert api("/admin/v1/session/start", "POST", {}, extra={"Origin": customer})[0] == 403
-            for _ in range(256):
-                assert api("/v1/signin/start", "POST", {}, admin=False)[0] == 200
-            assert api("/v1/signin/start", "POST", {}, admin=False)[0] == 429
+            # Exercise the address window and global pending-flow limit independently.
+            def public_start(client):
+                return api("/v1/signin/start", "POST", {}, admin=False,
+                           extra={"X-Forwarded-For": f"192.0.2.{client}"})[0]
+
+            for client, count in ((1, 120), (2, 120), (3, 16)):
+                for _ in range(count):
+                    assert public_start(client) == 200
+                assert public_start(client) == 429
+            assert public_start(4) == 429
             start, params, code = begin(alice, browser=True)
             approve(start, params, code)
             assert api("/v1/signin/poll", "POST", {"poll": start["poll"]}, admin=False)[0] == 401

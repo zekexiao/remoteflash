@@ -48,7 +48,19 @@ curl --fail --retry 10 --retry-connrefused http://127.0.0.1:8080/healthz
 - 使用 `X-Admin-Key` 向私网 `POST /admin/v1/orgs` 提交 `name`、OIDC `subject`，及已有导入账号的 `member` ID 或新账号的 `email` 来初始化组织。使用 IdP 提供的 subject，不使用邮箱匹配 IdP 身份。组织管理员通过私网 API 添加成员、管理组与设备策略并查看审计；每个账号属于一个组织。未配置 OIDC 时，部署管理员在控制台“账号”页添加账号，或用 `X-Admin-Key` 向 `POST /v1/admin/users` 提交 `email`、`password` 和可选 `role`；第一个账号会创建组织并成为该组织的管理员，之后的账号默认以 member 身份加入唯一的已有组织。密码在同一控制台重置。
 - Enterprise 发现和受管主机仅接受 v6 会话授权。已登录的客户端使用本次连接的 Ed25519 公钥调用 `POST /v2/devices/{deviceId}/session-grants`，在加密握手中提交授权及私钥持有证明。主机配置 `--server-mode enterprise --deployment-id <id> --issuer-key <key>`，并使用该组织的设备证书；不接受密码连接和旧的会话票据。旧票据即使已签发，也不能用于 Enterprise 发现。
 - 受管会话最长租约为 30 秒。客户端用相同公钥和 `session_id` 续租；主机只在原加密路径上接受续租。管理员可调用 `POST /admin/v1/orgs/{orgId}/sessions/{sessionId}/revoke`，拒绝后续续租及发现。在线主机最迟于最后收到的租约到期时关闭会话；不依赖客户端主动断开。
-- 单元测试默认在 SQLite 上运行，不需要数据库服务。设置 `REMOTEFLASH_TEST_POSTGRES` 后同一批用例再在 PostgreSQL 的临时 schema 上跑一遍；只依赖 PostgreSQL 的用例（连接被终止后的恢复）在未配置该变量时跳过。要在专用测试数据库上跑 CTest 的 `enterprise_admission_e2e` 与 `relay_master_unit`，另用不同数据库或 schema 设置 `REMOTEFLASH_TEST_POSTGRES_OIDC` 运行 `enterprise_oidc_e2e`（需要 OpenSSL 及本地端口 47826）和 Linux 的 `enterprise_session_grant_e2e`（另需 Xvfb 和 xauth）。
+- 单元测试和中继端到端测试默认使用临时 SQLite 数据库。设置 `REMOTEFLASH_TEST_POSTGRES` 后，单元测试还会在 PostgreSQL 临时 schema 中运行，非 OIDC 的中继端到端测试则改用指定的 PostgreSQL 数据库。未配置时跳过 PostgreSQL 断线恢复用例。端到端测试使用不同部署 ID，运行时请为每个部署提供独立的空测试库或 schema。
+- `enterprise_oidc_e2e` 需要 OpenSSL 和本地端口 47826，Linux 的 `enterprise_session_grant_e2e` 另需 Xvfb 和 xauth。两者默认也使用临时 SQLite 数据库，可通过 `REMOTEFLASH_TEST_POSTGRES_OIDC` 指定专用 PostgreSQL 数据库。
+
+## 对比 forwarder 转发吞吐
+
+在仓库根目录运行以下命令，将旧版和新版可执行文件路径替换成同一构建配置的两个版本。脚本逐个启动本地 forwarder，通过测试密钥配对，预热后按接收端校验通过的有效载荷计算 MiB/s，输出每轮结果及中位数。请在独立测试机上运行，转发器会短暂监听随机端口。
+
+```powershell
+python tests/forwarder_throughput.py old.exe new.exe --sizes 1200 128 --mib 64 --rounds 5
+python tests/forwarder_throughput.py old.exe new.exe --udp --sizes 1200 --mib 16 --rounds 5
+```
+
+TCP 使用单对连接连续发送约 64 KiB 的数据块，UDP 每次发送 128 包再接收校验。两种负载均走回环，结果包含测试程序和本机网络栈的开销。实际远程桌面还受编码速度、网络延迟和丢包影响。
 
 ## Enterprise 注册链接与设备控制策略
 

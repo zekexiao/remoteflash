@@ -18,8 +18,6 @@ internal sealed class IpWindow
     public long StartMs;
 }
 
-internal readonly record struct RegisterAuth(bool Account, byte[]? TenantId, ushort MaxBitrate, byte[]? HostHash = null);
-
 public sealed class HostStatus
 {
     public string Id { get; set; } = "";
@@ -85,10 +83,10 @@ public sealed class Master
         public EndPoint? RemoteEndPoint => Tcp?.RemoteEndPoint ?? Udp;
         public string Transport => Tcp is null ? "udp" : "tcp";
         public bool Matches(ControlPeer other) =>
-            Tcp is not null ? Tcp == other.Tcp : Udp!.ToString() == other.Udp!.ToString();
+            Tcp is not null ? Tcp == other.Tcp : Udp!.Equals(other.Udp);
     }
 
-    private sealed record Registration(ControlPeer Peer, long LastSeenMs, byte[] HostKey, RegisterAuth Auth);
+    private sealed record Registration(ControlPeer Peer, long LastSeenMs, byte[] HostKey, ushort MaxBitrate);
     private sealed class Forwarder(IPEndPoint endpoint)
     {
         private readonly Queue<long> _recent = new();
@@ -136,7 +134,7 @@ public sealed class Master
     private readonly Dictionary<string, Forwarder> _fwdUdp = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Forwarder> _fwdTcp = new(StringComparer.Ordinal);
     private readonly Dictionary<string, byte[]> _bindings = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, IpWindow> _controlByIp = new(StringComparer.Ordinal);
+    private readonly Dictionary<IPAddress, IpWindow> _controlByIp = [];
     private readonly Dictionary<string, ulong> _requestProofs = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<TcpPeer, byte> _tcpPeers = new();
     private readonly HashSet<string> _drainingForwarders = new(StringComparer.Ordinal);
@@ -276,7 +274,7 @@ public sealed class Master
                 probeSocket.Bind(new IPEndPoint(IPAddress.Any, probePort));
                 _probeSocket = probeSocket;
                 Log.Info($"nat probe socket listening on UDP {probePort}");
-                _ = Task.Run(() => RunProbeAsync(probeSocket, _shutdown.Token), CancellationToken.None);
+                _ = Task.Run(() => RunUdpAsync(probeSocket, _shutdown.Token, probeOnly: true), CancellationToken.None);
             }
             catch (SocketException error)
             {
@@ -352,31 +350,7 @@ public sealed class Master
         }
     }
 
-    private (ReplyStatus Status, bool Ok) UpdateBinding(string id, byte[] hostKey, bool account)
-    {
-        lock (_mu)
-        {
-            if (!_bindings.TryGetValue(id, out byte[]? bound))
-            {
-                _bindings[id] = hostKey;
-                PersistBindingLocked(id, hostKey);
-                return (ReplyStatus.Ok, true);
-            }
-            if (bound.AsSpan().SequenceEqual(hostKey))
-            {
-                return (ReplyStatus.Ok, true);
-            }
-            if (!account)
-            {
-                return (ReplyStatus.IdMismatch, false);
-            }
-            _bindings[id] = hostKey;
-            PersistBindingLocked(id, hostKey);
-            return (ReplyStatus.Ok, true);
-        }
-    }
-
-    private bool AllowControl(string ip)
+    private bool AllowControl(IPAddress ip)
     {
         long now = Environment.TickCount64;
         lock (_mu)
@@ -404,13 +378,11 @@ public sealed class Master
         string hostRegion, string clientRegion)
     {
         long nowMs = Environment.TickCount64;
-        List<Forwarder> nodes = [];
         List<ForwarderCandidate> candidates = [];
         foreach (var (key, node) in forwarders)
         {
             if (nowMs - node.LastSeenMs <= ForwarderHealthyMs && !_drainingForwarders.Contains(key))
             {
-                nodes.Add(node);
                 candidates.Add(new ForwarderCandidate(key, node.Region, node.Load(nowMs)));
             }
         }
@@ -419,21 +391,19 @@ public sealed class Master
         {
             return null;
         }
-        nodes[index].NoteAssigned(nowMs);
-        return nodes[index];
+        Forwarder chosen = forwarders[candidates[index].Key];
+        chosen.NoteAssigned(nowMs);
+        return chosen;
     }
 
     private bool RememberRequest(ReadOnlySpan<byte> message, ulong expires)
     {
-        string digest = Convert.ToHexString(SHA256.HashData(message));
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(message, hash);
+        string digest = Convert.ToHexString(hash);
         lock (_mu)
         {
-            if (_requestProofs.ContainsKey(digest) || _requestProofs.Count >= MaxRequestProofs)
-            {
-                return false;
-            }
-            _requestProofs[digest] = expires;
-            return true;
+            return _requestProofs.Count < MaxRequestProofs && _requestProofs.TryAdd(digest, expires);
         }
     }
 
@@ -452,15 +422,15 @@ public sealed class Master
                Protocol.TryVerifyAuth(message[..accountRegisterSize], Wire.RegisterSize, accountPublicKey, out info);
     }
 
-    private (RegisterAuth Auth, ReplyStatus Status, bool Ok) AuthorizeRegister(
-        byte[] message, string id, ReadOnlySpan<byte> hostKey)
+    private (DeviceCertificate? Cert, ReplyStatus Status) AuthorizeRegister(
+        ReadOnlySpan<byte> message, string id, ReadOnlySpan<byte> hostKey)
     {
         // Register carries a device certificate from the account control plane
         // plus a proof of possession signed by the host key. Nothing else is
         // accepted: this master has no open or access-key mode.
         if (!TryVerifyRegisterTail(message, _config.AccountPublicKey, out AuthInfo info))
         {
-            return (default, ReplyStatus.Unauthorized, false);
+            return (null, ReplyStatus.Unauthorized);
         }
         DeviceCertificate? cert = Protocol.DecodeDeviceCert(info.Payload);
         ulong now = Protocol.NowSeconds();
@@ -469,46 +439,40 @@ public sealed class Master
             cert.IssuedAt > now + Wire.AuthTimestampSkewSeconds ||
             cert.NotAfter <= cert.IssuedAt || cert.NotAfter < now)
         {
-            return (default, ReplyStatus.Unauthorized, false);
+            return (null, ReplyStatus.Unauthorized);
         }
         if ((Account is not null && Account.RevokedCert(cert.DeviceId, cert.TenantId, cert.IssuedAt)) ||
             Organizations?.RegisteredDevice(cert.DeviceId, cert.HostKey) != true)
         {
-            return (default, ReplyStatus.Unauthorized, false);
+            return (null, ReplyStatus.Unauthorized);
         }
         if (info.Timestamp < now - RegisterProofSkewSeconds ||
             info.Timestamp > now + RegisterProofSkewSeconds)
         {
-            return (default, ReplyStatus.Unauthorized, false);
+            return (null, ReplyStatus.Unauthorized);
         }
-        ReadOnlySpan<byte> unsigned = message.AsSpan(0, message.Length - Wire.SignatureSize);
-        ReadOnlySpan<byte> signature = message.AsSpan(message.Length - Wire.SignatureSize);
+        ReadOnlySpan<byte> unsigned = message[..^Wire.SignatureSize];
+        ReadOnlySpan<byte> signature = message[^Wire.SignatureSize..];
         if (!Ed25519Ops.Verify(hostKey, unsigned, signature))
         {
-            return (default, ReplyStatus.Unauthorized, false);
+            return (null, ReplyStatus.Unauthorized);
         }
         if (!RememberRequest(unsigned, info.Timestamp + RegisterProofSkewSeconds))
         {
-            return (default, ReplyStatus.Discard, false);
+            return (null, ReplyStatus.Discard);
         }
-        return (new RegisterAuth(true, cert.TenantId, cert.MaxBitrate), ReplyStatus.Ok, true);
+        return (cert, ReplyStatus.Ok);
     }
 
-    private (RegisterAuth Auth, ReplyStatus Status, bool Ok) AuthorizeLookup(byte[] message, string id)
+    private SessionGrant.Claims? AuthorizeLookup(ReadOnlySpan<byte> message, string id)
     {
-        // A lookup is answered only for a controller that holds a session grant
-        // the organization still accepts.
         if (!Protocol.TryVerifyAuth(message, Wire.LookupIdSize, _config.AccountPublicKey, out AuthInfo info))
         {
-            return (default, ReplyStatus.Unauthorized, false);
+            return null;
         }
-        ulong now = Protocol.NowSeconds();
-        var grant = SessionGrant.DecodeVerified(info.Payload, _config.AccountPublicKey, _config.DeploymentId, id, now);
-        if (grant is null || Organizations?.MayUseGrant(grant, id) != true)
-        {
-            return (default, ReplyStatus.Unauthorized, false);
-        }
-        return (new RegisterAuth(true, Convert.FromHexString(grant.Organization), 0, grant.HostHash), ReplyStatus.Ok, true);
+        var grant = SessionGrant.DecodeVerified(info.Payload, _config.AccountPublicKey, _config.DeploymentId, id,
+            Protocol.NowSeconds());
+        return grant is not null && Organizations?.MayUseGrant(grant, id) == true ? grant : null;
     }
 
     // --------------------------------------------------------------------- UDP
@@ -532,7 +496,7 @@ public sealed class Master
         }
     }
 
-    private async Task RunUdpAsync(Socket socket, CancellationToken cancellationToken)
+    private async Task RunUdpAsync(Socket socket, CancellationToken cancellationToken, bool probeOnly = false)
     {
         var buffer = new byte[2048];
         EndPoint remote = new IPEndPoint(IPAddress.Any, 0);
@@ -542,12 +506,24 @@ public sealed class Master
             {
                 SocketReceiveFromResult result = await socket.ReceiveFromAsync(
                     buffer, SocketFlags.None, remote, cancellationToken).ConfigureAwait(false);
-                if (result.ReceivedBytes == 0)
+                var data = buffer.AsMemory(0, result.ReceivedBytes);
+                if (data.Length < Wire.HeaderSize || !Protocol.IsControl(data.Span))
                 {
                     continue;
                 }
-                byte[] message = buffer.AsSpan(0, result.ReceivedBytes).ToArray();
-                await HandleUdpAsync(message, (IPEndPoint)result.RemoteEndPoint).ConfigureAwait(false);
+                var from = (IPEndPoint)result.RemoteEndPoint;
+                if (probeOnly)
+                {
+                    if ((MessageType)data.Span[4] == MessageType.NatProbe)
+                    {
+                        HandleNatProbe(data.Span, from, secondary: true);
+                    }
+                }
+                else if (AllowControl(from.Address))
+                {
+                    // Finish processing before reusing this socket's receive buffer.
+                    await HandleControlAsync(data, new ControlPeer(from, null)).ConfigureAwait(false);
+                }
             }
             catch (OperationCanceledException)
             {
@@ -563,70 +539,24 @@ public sealed class Master
                 {
                     return;
                 }
-                Log.Warn("udp read failed", ("error", error.Message));
+                Log.Warn(probeOnly ? "probe udp read failed" : "udp read failed", ("error", error.Message));
             }
         }
     }
 
-    private async Task RunProbeAsync(Socket socket, CancellationToken cancellationToken)
+    private Task HandleControlAsync(ReadOnlyMemory<byte> data, ControlPeer from, TcpConnectionState? state = null)
     {
-        var buffer = new byte[2048];
-        EndPoint remote = new IPEndPoint(IPAddress.Any, 0);
-        while (!cancellationToken.IsCancellationRequested)
-        {
-            try
-            {
-                SocketReceiveFromResult result = await socket.ReceiveFromAsync(
-                    buffer, SocketFlags.None, remote, cancellationToken).ConfigureAwait(false);
-                if (result.ReceivedBytes < Wire.NatProbeSize || !Protocol.IsControl(buffer.AsSpan(0, result.ReceivedBytes)) ||
-                    (MessageType)buffer[4] != MessageType.NatProbe)
-                {
-                    continue;
-                }
-                HandleNatProbe(buffer.AsSpan(0, result.ReceivedBytes).ToArray(),
-                    (IPEndPoint)result.RemoteEndPoint, secondary: true);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-            catch (ObjectDisposedException)
-            {
-                return;
-            }
-            catch (SocketException error)
-            {
-                if (cancellationToken.IsCancellationRequested)
-                {
-                    return;
-                }
-                Log.Warn("probe udp read failed", ("error", error.Message));
-            }
-        }
-    }
-
-    private Task HandleUdpAsync(byte[] data, IPEndPoint from)
-    {
-        if (data.Length < Wire.HeaderSize || !Protocol.IsControl(data) || !AllowControl(from.Address.ToString()))
-        {
-            return Task.CompletedTask;
-        }
-        return HandleControlAsync(data, new ControlPeer(from, null));
-    }
-
-    private Task HandleControlAsync(byte[] data, ControlPeer from, TcpConnectionState? state = null)
-    {
-        switch ((MessageType)data[4])
+        switch ((MessageType)data.Span[4])
         {
             case MessageType.Register:
                 return HandleRegisterAsync(data, from, state);
             case MessageType.LookupId:
                 return HandleLookupAsync(data, from);
             case MessageType.ForwarderHello:
-                HandleForwarderHello(data, from);
+                HandleForwarderHello(data.Span, from);
                 break;
             case MessageType.NatProbe when from.Udp is not null:
-                HandleNatProbe(data, from.Udp, secondary: false);
+                HandleNatProbe(data.Span, from.Udp, secondary: false);
                 break;
         }
         return Task.CompletedTask;
@@ -642,13 +572,13 @@ public sealed class Master
         return Task.CompletedTask;
     }
 
-    private async Task HandleRegisterAsync(byte[] data, ControlPeer from, TcpConnectionState? state)
+    private async Task HandleRegisterAsync(ReadOnlyMemory<byte> data, ControlPeer from, TcpConnectionState? state)
     {
         if (data.Length < Wire.RegisterSize)
         {
             return;
         }
-        string id = Encoding.ASCII.GetString(data, 5, Wire.IdSize);
+        string id = Encoding.ASCII.GetString(data.Span.Slice(Wire.HeaderSize, Wire.IdSize));
         if (!Protocol.ValidId(id))
         {
             return;
@@ -660,9 +590,9 @@ public sealed class Master
             return;
         }
         bool tcp = from.Tcp is not null;
-        ReadOnlySpan<byte> hostKey = data.AsSpan(5 + Wire.IdSize, Wire.IdentityKeySize);
-        (RegisterAuth auth, ReplyStatus status, bool ok) = AuthorizeRegister(data, id, hostKey);
-        if (!ok)
+        var (cert, status) = AuthorizeRegister(data.Span, id,
+            data.Span.Slice(Wire.HeaderSize + Wire.IdSize, Wire.IdentityKeySize));
+        if (cert is null)
         {
             if (status != ReplyStatus.Discard)
             {
@@ -674,31 +604,25 @@ public sealed class Master
             }
             return;
         }
-        byte[] key = hostKey.ToArray();
-        (status, ok) = UpdateBinding(id, key, auth.Account);
-        if (!ok)
-        {
-            await SendControlAsync(from, Protocol.WriteRegisterAck(status)).ConfigureAwait(false);
-            if (!tcp)
-            {
-                Log.Info("udp registration identity key mismatch", ("id", id));
-            }
-            return;
-        }
-
         var hosts = tcp ? _hostsTcp : _hostsUdp;
         bool exists;
         bool collision;
         bool full;
         lock (_mu)
         {
+            // Only a verified account certificate can establish or rotate a binding.
+            if (!_bindings.TryGetValue(id, out var bound) || !bound.AsSpan().SequenceEqual(cert.HostKey))
+            {
+                _bindings[id] = cert.HostKey;
+                PersistBindingLocked(id, cert.HostKey);
+            }
             exists = hosts.TryGetValue(id, out Registration? existing);
             collision = existing is not null && !existing.Peer.Matches(from) &&
                 Environment.TickCount64 - existing.LastSeenMs < 10_000;
             full = !exists && hosts.Count >= MaxRegistrations;
             if (!collision && !full)
             {
-                hosts[id] = new Registration(from, Environment.TickCount64, key, auth);
+                hosts[id] = new Registration(from, Environment.TickCount64, cert.HostKey, cert.MaxBitrate);
             }
         }
         if (collision)
@@ -729,28 +653,26 @@ public sealed class Master
         await SendControlAsync(from, Protocol.WriteRegisterAck(ReplyStatus.Ok)).ConfigureAwait(false);
     }
 
-    private async Task HandleLookupAsync(byte[] data, ControlPeer from)
+    private async Task HandleLookupAsync(ReadOnlyMemory<byte> data, ControlPeer from)
     {
         if (data.Length < Wire.LookupIdSize)
         {
             return;
         }
-        string id = Encoding.ASCII.GetString(data, 5, Wire.IdSize);
+        string id = Encoding.ASCII.GetString(data.Span.Slice(Wire.HeaderSize, Wire.IdSize));
         bool tcp = from.Tcp is not null;
-        (RegisterAuth auth, ReplyStatus status, bool ok) = AuthorizeLookup(data, id);
-        if (!ok)
+        var grant = AuthorizeLookup(data.Span, id);
+        if (grant is null)
         {
-            if (status != ReplyStatus.Discard)
+            await SendControlAsync(from, Protocol.WriteLookupReply(ReplyStatus.Unauthorized)).ConfigureAwait(false);
+            if (!tcp)
             {
-                await SendControlAsync(from, Protocol.WriteLookupReply(status)).ConfigureAwait(false);
-                if (!tcp)
-                {
-                    Log.Info("udp lookup rejected", ("id", id), ("remote", from.Udp));
-                }
+                Log.Info("udp lookup rejected", ("id", id), ("remote", from.Udp));
             }
             return;
         }
 
+        ReplyStatus status;
         Registration? host;
         Forwarder? forwarder = null;
         lock (_mu)
@@ -760,7 +682,7 @@ public sealed class Master
             {
                 status = ReplyStatus.NotFound;
             }
-            else if (auth.HostHash is not null && !SHA256.HashData(host.HostKey).AsSpan().SequenceEqual(auth.HostHash))
+            else if (!SHA256.HashData(host.HostKey).AsSpan().SequenceEqual(grant.HostHash))
             {
                 status = ReplyStatus.Unauthorized;
             }
@@ -820,17 +742,16 @@ public sealed class Master
 
     private void SendPeerInfo(IPEndPoint destination, IPEndPoint peer)
     {
-        byte[] address = peer.Address.GetAddressBytes();
-        if (address.Length != 4)
+        Span<byte> address = stackalloc byte[4];
+        if (peer.Address.TryWriteBytes(address, out _))
         {
-            return;
+            Span<byte> port = stackalloc byte[2];
+            BinaryPrimitives.WriteUInt16BigEndian(port, (ushort)peer.Port);
+            SendUdp(_udpSocket, Protocol.WritePeerInfo(address, port), destination);
         }
-        byte[] port = new byte[2];
-        BinaryPrimitives.WriteUInt16BigEndian(port, (ushort)peer.Port);
-        SendUdp(_udpSocket, Protocol.WritePeerInfo(address, port), destination);
     }
 
-    private void HandleForwarderHello(byte[] data, ControlPeer from)
+    private void HandleForwarderHello(ReadOnlySpan<byte> data, ControlPeer from)
     {
         if (data.Length < Wire.ForwarderHelloSize ||
             !Protocol.VerifyForwarderHello(data, _config.ForwarderSecret))
@@ -864,28 +785,23 @@ public sealed class Master
             forwarder.LastSeenMs = Environment.TickCount64;
             forwarder.Region = extended ? region : "";
             forwarder.Report(extended ? pairs : null);
-            if (!existed && from.Tcp is not null)
-            {
-                Log.Info("tcp forwarder joined", ("endpoint", key));
-            }
         }
-        if (!existed && from.Tcp is null)
+        if (!existed)
         {
-            Log.Info("udp forwarder joined", ("endpoint", key));
+            Log.Info($"{from.Transport} forwarder joined", ("endpoint", key));
         }
     }
 
-    private static bool TryForwarderEndpoint(byte[] data, IPAddress source, out IPEndPoint? endpoint)
+    private static bool TryForwarderEndpoint(ReadOnlySpan<byte> data, IPAddress source, out IPEndPoint? endpoint)
     {
         endpoint = null;
-        int port = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(5, 2));
-        IPAddress advertised = new(data.AsSpan(7, 4));
+        int port = BinaryPrimitives.ReadUInt16BigEndian(data.Slice(5, 2));
+        IPAddress advertised = new(data.Slice(7, 4));
         if (advertised.Equals(IPAddress.Any))
         {
             advertised = source;
         }
-        byte[] bytes = advertised.GetAddressBytes();
-        if (bytes.Length != 4)
+        if (advertised.AddressFamily != AddressFamily.InterNetwork)
         {
             return false;
         }
@@ -893,26 +809,20 @@ public sealed class Master
         return true;
     }
 
-    private void HandleNatProbe(byte[] data, IPEndPoint from, bool secondary)
+    private void HandleNatProbe(ReadOnlySpan<byte> data, IPEndPoint from, bool secondary)
     {
-        if (data.Length < Wire.NatProbeSize)
+        Span<byte> address = stackalloc byte[4];
+        if (data.Length < Wire.NatProbeSize || !from.Address.TryWriteBytes(address, out _))
         {
             return;
         }
-        byte[] address = from.Address.GetAddressBytes();
-        if (address.Length != 4)
-        {
-            return;
-        }
-        byte[] port = new byte[2];
+        Span<byte> port = stackalloc byte[2];
         BinaryPrimitives.WriteUInt16BigEndian(port, (ushort)from.Port);
-        byte[] reply = Protocol.WriteNatReply(data.AsSpan(5, 4), address, port);
-        if (secondary)
+        byte[] reply = Protocol.WriteNatReply(data.Slice(Wire.HeaderSize, 4), address, port);
+        if (!secondary)
         {
-            SendUdp(_probeSocket, reply, from);
-            return;
+            SendUdp(_udpSocket, reply, from);
         }
-        SendUdp(_udpSocket, reply, from);
         SendUdp(_probeSocket, reply, from);
     }
 
@@ -988,50 +898,41 @@ public sealed class Master
                     Log.Warn("tcp record flood on a control connection, closing");
                     return;
                 }
-                if (!Protocol.IsControl(record.AsSpan(0, size)))
+                if (size < Wire.HeaderSize || !Protocol.IsControl(record.AsSpan(0, size)))
                 {
                     return;
                 }
-                byte[] message = record.AsSpan(0, size).ToArray();
-                await HandleControlAsync(message, new ControlPeer(null, peer), state).ConfigureAwait(false);
+                await HandleControlAsync(record.AsMemory(0, size), new ControlPeer(null, peer), state)
+                    .ConfigureAwait(false);
             }
         }
-        catch (EndOfStreamException)
+        catch (Exception error) when (error is IOException or OperationCanceledException or
+                                      ObjectDisposedException or SocketException)
         {
-        }
-        catch (IOException)
-        {
-        }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (ObjectDisposedException)
-        {
-        }
-        catch (SocketException)
-        {
+            // EOF, local shutdown or a socket failure all retire this peer.
         }
         finally
         {
             peer.Close();
-            OnTcpClosed(peer);
+            OnTcpClosed(peer, state.RegisteredId);
             _tcpPeers.TryRemove(peer, out _);
         }
     }
 
-    private void OnTcpClosed(TcpPeer peer)
+    private void OnTcpClosed(TcpPeer peer, string id)
     {
         lock (_mu)
         {
-            foreach (string id in _hostsTcp
-                         .Where(entry => entry.Value.Peer.Tcp == peer).Select(entry => entry.Key).ToList())
+            if (id.Length != 0 && _hostsTcp.TryGetValue(id, out var host) && host.Peer.Tcp == peer)
             {
                 _hostsTcp.Remove(id);
             }
-            foreach (string key in _fwdTcp
-                         .Where(entry => entry.Value.Tcp == peer).Select(entry => entry.Key).ToList())
+            foreach (var (key, forwarder) in _fwdTcp)
             {
-                _fwdTcp.Remove(key);
+                if (forwarder.Tcp == peer)
+                {
+                    _fwdTcp.Remove(key);
+                }
             }
         }
     }
@@ -1125,75 +1026,42 @@ public sealed class Master
     {
         long nowMs = Environment.TickCount64;
         ulong nowSeconds = Protocol.NowSeconds();
-        List<string> expiredHosts;
-        List<string> expiredTcpHosts;
-        List<string> expiredUdpForwarders;
-        List<string> expiredTcpForwarders;
-        List<TcpPeer> closingPeers = [];
+        List<(string Message, string Field, string Key)> expired = [];
+        HashSet<TcpPeer> closing = [];
         lock (_mu)
         {
-            foreach (string digest in _requestProofs
-                         .Where(entry => entry.Value < nowSeconds).Select(entry => entry.Key).ToList())
-            {
-                _requestProofs.Remove(digest);
-            }
-            expiredHosts = RemoveExpired(_hostsUdp, entry => entry.LastSeenMs, entry => entry.Peer.Tcp,
-                nowMs - RegistrationTtlMs, closingPeers);
-            expiredTcpHosts = RemoveExpired(_hostsTcp, entry => entry.LastSeenMs, entry => entry.Peer.Tcp,
-                nowMs - RegistrationTtlMs, closingPeers);
-            expiredUdpForwarders = RemoveExpired(_fwdUdp, entry => entry.LastSeenMs, entry => entry.Tcp,
-                nowMs - ForwarderTtlMs, closingPeers);
-            expiredTcpForwarders = RemoveExpired(_fwdTcp, entry => entry.LastSeenMs, entry => entry.Tcp,
-                nowMs - ForwarderTtlMs, closingPeers);
-            foreach (string ip in _controlByIp
-                         .Where(entry => nowMs - entry.Value.StartMs > ControlWindowMs * 5)
-                         .Select(entry => entry.Key).ToList())
-            {
-                _controlByIp.Remove(ip);
-            }
-        }
-        foreach (TcpPeer peer in closingPeers.Distinct())
-        {
-            peer.Close();
-        }
-        foreach (string id in expiredHosts)
-        {
-            Log.Info("udp registration expired", ("id", id));
-        }
-        foreach (string id in expiredTcpHosts)
-        {
-            Log.Info("tcp registration expired", ("id", id));
-        }
-        foreach (string key in expiredUdpForwarders)
-        {
-            Log.Info("udp forwarder expired", ("endpoint", key));
-        }
-        foreach (string key in expiredTcpForwarders)
-        {
-            Log.Info("tcp forwarder expired", ("endpoint", key));
-        }
-    }
+            foreach (var (digest, expires) in _requestProofs)
+                if (expires < nowSeconds)
+                    _requestProofs.Remove(digest);
+            foreach (var (ip, window) in _controlByIp)
+                if (nowMs - window.StartMs > ControlWindowMs * 5)
+                    _controlByIp.Remove(ip);
 
-    private static List<string> RemoveExpired<T>(Dictionary<string, T> entries, Func<T, long> lastSeen,
-        Func<T, TcpPeer?> tcpPeer, long cutoff, List<TcpPeer> closingPeers)
-    {
-        List<string> expired = [];
-        foreach (var (key, entry) in entries)
+            Expire(_hostsUdp, RegistrationTtlMs, h => (h.LastSeenMs, h.Peer.Tcp), "udp registration expired", "id");
+            Expire(_hostsTcp, RegistrationTtlMs, h => (h.LastSeenMs, h.Peer.Tcp), "tcp registration expired", "id");
+            Expire(_fwdUdp, ForwarderTtlMs, f => (f.LastSeenMs, f.Tcp), "udp forwarder expired", "endpoint");
+            Expire(_fwdTcp, ForwarderTtlMs, f => (f.LastSeenMs, f.Tcp), "tcp forwarder expired", "endpoint");
+        }
+        // Socket teardown and logging must stay outside the registration lock.
+        foreach (var peer in closing)
+            peer.Close();
+        foreach (var (message, field, key) in expired)
+            Log.Info(message, (field, key));
+
+        void Expire<T>(Dictionary<string, T> entries, long ttl, Func<T, (long, TcpPeer?)> state,
+            string message, string field)
         {
-            if (lastSeen(entry) < cutoff)
+            foreach (var (key, entry) in entries)
             {
-                expired.Add(key);
-                if (tcpPeer(entry) is { } peer)
-                {
-                    closingPeers.Add(peer);
-                }
+                var (lastSeen, peer) = state(entry);
+                if (nowMs - lastSeen <= ttl)
+                    continue;
+                entries.Remove(key);
+                expired.Add((message, field, key));
+                if (peer is not null)
+                    closing.Add(peer);
             }
         }
-        foreach (string key in expired)
-        {
-            entries.Remove(key);
-        }
-        return expired;
     }
 
     // ------------------------------------------------------------------- status
@@ -1232,8 +1100,8 @@ public sealed class Master
                 Endpoint = entry.Value.Peer.RemoteEndPoint?.ToString() ?? "",
                 LastSeenSeconds = (nowMs - entry.Value.LastSeenMs) / 1000,
                 Key = Convert.ToHexString(entry.Value.HostKey.AsSpan(0, 4)).ToLowerInvariant(),
-                Account = entry.Value.Auth.Account,
-                MaxBitrateMbps = entry.Value.Auth.MaxBitrate,
+                Account = true,
+                MaxBitrateMbps = entry.Value.MaxBitrate,
             }).ToList();
 
     private List<ForwarderStatus> ForwarderStatuses(Dictionary<string, Forwarder> forwarders, long nowMs) =>
@@ -1288,7 +1156,6 @@ public sealed class TcpPeer : IDisposable
                 return;
             }
             await Stream.WriteAsync(frame).ConfigureAwait(false);
-            await Stream.FlushAsync().ConfigureAwait(false);
         }
         catch (IOException)
         {

@@ -16,8 +16,8 @@ from urllib.parse import urlencode
 
 from relay_test_identity import HostIdentity
 from relay_test_support import (
-    SKIP_RETURN_CODE, EnterpriseAccount, frame, http_json, loopback, read_record, relay_fixture,
-    relay_ports_n, require_postgres, start_master,
+    EnterpriseAccount, frame, http_json, loopback, read_record, relay_fixture,
+    relay_ports_n, start_master,
 )
 
 MAGIC = b"TFR3"
@@ -95,13 +95,10 @@ def check_http_contract(admin, auth, user_id):
 
 
 def main() -> int:
-    postgres = require_postgres()
-    if not postgres:
-        return SKIP_RETURN_CODE
     with relay_fixture("admin") as (bin_dir, temp, stack):
         relay_port, public_port, admin_port = relay_ports_n(3)
         launch_master = lambda: start_master(stack, bin_dir, temp, port=relay_port, admin_port=admin_port,
-                                              public_port=public_port, postgres=postgres,
+                                              public_port=public_port,
                                               deployment_id=DEPLOYMENT_ID, admin_key=ADMIN_KEY)
         master = launch_master()
 

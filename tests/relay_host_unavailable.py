@@ -14,8 +14,7 @@ from pathlib import Path
 
 from relay_test_identity import HostIdentity
 from relay_test_support import (
-    SKIP_RETURN_CODE, EnterpriseAccount, loopback, relay_fixture, relay_ports_n, require_postgres,
-    start_master,
+    EnterpriseAccount, loopback, relay_fixture, relay_ports_n, start_master,
 )
 
 HOST_UNAVAILABLE = 8
@@ -54,15 +53,12 @@ def wait_for_stage(ffi, handle, expected, seconds=10):
 
 
 def main():
-    postgres = require_postgres()
-    if not postgres:
-        return SKIP_RETURN_CODE
     ffi = bind_ffi()
     os.environ.pop("REMOTEFLASH_TCP_ONLY", None)
     with relay_fixture("relay-host-unavailable") as (bin_dir, temp, stack):
         relay_port, public_port, admin_port = relay_ports_n(3)
         start_master(stack, bin_dir, temp, port=relay_port, admin_port=admin_port, public_port=public_port,
-                     postgres=postgres, deployment_id=DEPLOYMENT_ID, admin_key=ADMIN_KEY)
+                     deployment_id=DEPLOYMENT_ID, admin_key=ADMIN_KEY)
         account = EnterpriseAccount("http://" + loopback(public_port), "http://" + loopback(admin_port),
                                     ADMIN_KEY, f"host-unavailable-{int(time.time())}@example.com")
         account.create_user()

@@ -5,8 +5,8 @@ import time
 
 from relay_test_identity import HostIdentity
 from relay_test_support import (
-    SKIP_RETURN_CODE, EnterpriseAccount, account_auth, connect, frame, http_json, loopback, read_record,
-    relay_fixture, relay_ports_n, require_postgres, start_forwarder, start_master,
+    EnterpriseAccount, account_auth, connect, frame, http_json, loopback, read_record,
+    relay_fixture, relay_ports_n, start_forwarder, start_master,
 )
 
 MAGIC = b"TFR3"
@@ -27,14 +27,11 @@ def wait(what, check, timeout=15):
 
 
 def main():
-    postgres = require_postgres()
-    if not postgres:
-        return SKIP_RETURN_CODE
     relay_port, public_port, admin_port, fwd_sh, fwd_bj = relay_ports_n(5)
     admin = "http://" + loopback(admin_port)
     with relay_fixture("forwarder-scheduling") as (bin_dir, temp, stack):
         start_master(stack, bin_dir, temp, "--regions", "sh=127.0.0.0/8", port=relay_port,
-                     admin_port=admin_port, public_port=public_port, postgres=postgres,
+                     admin_port=admin_port, public_port=public_port,
                      deployment_id=DEPLOYMENT_ID, admin_key=ADMIN_KEY, forwarder_secret=SECRET)
         start_forwarder(stack, bin_dir, port=fwd_sh, master_port=relay_port, secret=SECRET,
                         extra=["--region", "sh"], stderr=None)

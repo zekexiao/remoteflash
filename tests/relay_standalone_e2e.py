@@ -12,7 +12,7 @@ import tempfile
 import time
 from contextlib import ExitStack, contextmanager
 
-from relay_test_support import frame, read_record, relay_ports, start_process, wait_port
+from relay_test_support import frame, read_exact, read_record, relay_ports, start_process, wait_port
 
 MAGIC = b"TFR3"
 KEY = b"standalone-test-key"
@@ -146,15 +146,37 @@ def exercise(args, port, log, forget):
                 break
             first, second = tcp(stack, port), tcp(stack, port)
             first.sendall(frame(tcp_bind) + frame(b"buffered"))
-            second.sendall(frame(tcp_bind))
+            second.sendall(frame(tcp_bind) + frame(b"early-reply"))
             assert read_record(second) == b"buffered"
+            assert read_record(first) == b"early-reply"
+            # Split the header and body across writes, then coalesce mixed-size records.
+            burst = (frame(b"x") + frame(bytes(1200)) + frame(b"tail")) * 128
+            for part in (burst[:1], burst[1:99], burst[99:]):
+                first.sendall(part)
+            assert read_exact(second, len(burst)) == burst
             if number == 1:
                 original = first, second
         original[1].sendall(frame(b"first-still-open"))
         assert read_record(original[0]) == b"first-still-open"
+        second.sendall(struct.pack("<H", 1201))
+        assert first.recv(1) == b"", "invalid record length must close the pair"
         host.sendto(b"udp-still-open", target)
         assert client.recv(256) == b"udp-still-open"
+        last_host_packet = time.monotonic()
+        other.sendto(bind, target)
+        other.sendto(b"too-early", target)
+        silent(client)
         assert tcp(stack, port, timeout=8).recv(1) == b"", "empty TCP connections must time out"
+        # After NAT remapping only the silent side may be replaced.
+        time.sleep(max(0, 16 - (time.monotonic() - last_host_packet)))
+        client.sendto(bind, target)
+        other.sendto(bind, target)
+        other.sendto(b"remapped", target)
+        assert client.recv(256) == b"remapped"
+        host.sendto(b"stale", target)
+        silent(client)
+        client.sendto(b"reverse", target)
+        assert other.recv(256) == b"reverse"
         time.sleep(max(0, 31 - (time.monotonic() - issued)))
         expired = tcp(stack, port)
         expired.sendall(frame(tcp_bind))
