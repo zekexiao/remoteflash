@@ -10,6 +10,12 @@
 
 如需同步仓库源码里的默认版本号（`CMakeLists.txt`、`tools/installer/remoteflash.iss` 和 Android `ApplicationVersion`），可按需运行 `python3 tools/version.py bump <version>`，这不是发版前置步骤。
 
+## 首页下载链接
+
+中英文首页的下载链接默认指向 [GitHub 最新正式版](https://github.com/zekexiao/remoteflash/releases/latest)。页面请求 GitHub 的 `repos/zekexiao/remoteflash/releases/latest` API，显示 `tag_name`，并按平台在 `assets` 中精确匹配安装包。优先使用带版本号的文件名（如 `remoteflash-<version>-setup.exe`，版本号去掉标签前缀 `v`），其次使用固定文件名（如 `remoteflash-setup.exe`）。只有指向本仓库该标签和文件的 `browser_download_url` 才用于直链，`.sha256` 文件不会匹配。
+
+查询期间、请求失败或限流、超过 5 秒未返回时，下载链接保留最新正式版页面地址。只有部分平台缺少匹配附件时，其余平台仍可直接下载。调整发布文件名时请同步更新 `docs/download.js` 的平台映射。
+
 ## 客户端更新
 
 客户端启动时及打开期间每隔六小时检查此仓库的最新正式版；可在「设置 → 关于」关闭自动检查。Windows 用户确认下载后，客户端校验安装包 SHA-256，再打开交互式安装程序；已安装用户应沿用原安装范围及服务选项。Linux、macOS 和 Android 打开对应版本的发布页，用户自行更新。Android 原地更新需要新旧 APK 使用同一签名。

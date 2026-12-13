@@ -147,6 +147,26 @@ main:focus {
   color: var(--ink);
 }
 
+.languages {
+  display: flex;
+  align-items: center;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.languages a {
+  padding: 8px;
+}
+
+.languages a:hover,
+.languages [aria-current] {
+  color: var(--blue-dark);
+}
+
+.languages [aria-current] {
+  font-weight: 700;
+}
+
 /* Buttons */
 
 .btn {
@@ -284,179 +304,156 @@ main:focus {
   text-wrap: pretty;
 }
 
-/* Download page */
+/* Hero download control */
 
-.download-hero {
+.download-split {
   position: relative;
-  padding-top: clamp(44px, 8vw, 88px);
-  text-align: center;
+  display: inline-flex;
+  align-items: stretch;
+  min-width: 0;
+  max-width: 100%;
+  scroll-margin-top: 24px;
 }
 
-.download-hero::before {
-  content: "";
-  position: absolute;
-  inset: 0 0 auto;
-  height: 520px;
-  background: radial-gradient(620px 300px at 50% -12%, rgba(29, 91, 255, 0.12), transparent 70%);
-  pointer-events: none;
+.download-split .btn-primary {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-inline: clamp(14px, 3vw, 26px);
+  border-radius: 12px 0 0 12px;
 }
 
-.download-hero > .container {
-  position: relative;
-}
-
-.download-hero h1 {
-  max-width: 14em;
-  margin-inline: auto;
-  font-size: clamp(1.85rem, 5.4vw, 3.35rem);
-  letter-spacing: -0.035em;
-  line-height: 1.16;
-  text-wrap: balance;
+#download-primary-label {
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.download-lede {
-  max-width: 40em;
-  margin: 18px auto 0;
-  color: var(--muted);
-  font-size: clamp(1rem, 1.6vw, 1.08rem);
-  text-wrap: pretty;
-}
-
-.download-actions {
+.download-menu {
   display: flex;
-  flex-wrap: wrap;
+  flex: none;
+}
+
+.download-toggle {
+  display: flex;
+  align-items: center;
   justify-content: center;
-  gap: 12px;
-  margin-top: 30px;
-}
-
-.download-note {
-  max-width: 46em;
-  margin: 20px auto 0;
-  color: var(--muted);
-  font-size: 0.9rem;
-  text-wrap: pretty;
-}
-
-.download-packages {
-  padding-top: clamp(56px, 9vw, 96px);
-}
-
-.download-packages h2,
-.install-notes h2 {
-  font-size: clamp(1.3rem, 2.6vw, 1.65rem);
-  letter-spacing: -0.02em;
-}
-
-.package-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-  margin: 26px 0 0;
+  width: 52px;
+  min-height: 50px;
+  height: 100%;
   padding: 0;
+  border: 0;
+  border-left: 1px solid rgba(255, 255, 255, 0.34);
+  border-radius: 0 12px 12px 0;
+  background: var(--blue);
+  color: #fff;
+  cursor: pointer;
   list-style: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 0.15s ease;
 }
 
-.package {
-  min-width: 0;
-  padding: 22px 24px;
+.download-toggle::-webkit-details-marker {
+  display: none;
+}
+
+.download-toggle:hover {
+  background: var(--blue-dark);
+}
+
+.download-toggle:focus-visible {
+  position: relative;
+  z-index: 2;
+  outline-color: #0d1626;
+}
+
+.download-chevron {
+  flex: none;
+  transition: transform 0.15s ease;
+}
+
+.download-menu[open] .download-chevron {
+  transform: rotate(180deg);
+}
+
+.download-menu.is-drop-up .download-menu-panel {
+  top: auto;
+  bottom: calc(100% + 8px);
+}
+
+.download-menu-panel {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 8px);
+  inset-inline-end: 0;
+  inline-size: max-content;
+  max-inline-size: min(22rem, calc(100vw - 40px));
+  max-block-size: min(70vh, 30rem);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
   border: 1px solid var(--line);
-  border-radius: 16px;
+  border-radius: 14px;
   background: #fff;
-  box-shadow: 0 1px 2px rgba(15, 32, 64, 0.04);
+  box-shadow:
+    0 24px 48px -24px rgba(13, 30, 70, 0.4),
+    0 6px 18px -12px rgba(13, 30, 70, 0.28);
+  text-align: start;
 }
 
-.package h3 {
-  font-size: 1.02rem;
-  letter-spacing: -0.01em;
-}
-
-.package-role {
-  margin-top: 4px;
-  color: var(--muted);
-  font-size: 0.86rem;
-}
-
-.package-files {
+.download-menu-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  margin: 16px 0 0;
+  gap: 2px;
+  margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.file-label {
-  display: block;
-  color: var(--muted);
-  font-size: 0.78rem;
-  letter-spacing: 0.01em;
+.download-menu-list li {
+  min-width: 0;
 }
 
-.package-files code {
+.download-menu-list a {
   display: block;
-  margin-top: 3px;
-  padding: 7px 11px;
+  padding: 9px 12px;
   border-radius: 9px;
-  background: #f2f5fb;
-  font-family: ui-monospace, SFMono-Regular, "Cascadia Mono", Consolas, monospace;
-  font-size: 0.85rem;
+  color: var(--ink);
+  font-size: 0.92rem;
+  font-weight: 500;
+  line-height: 1.5;
   overflow-wrap: anywhere;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
 
-.install-notes {
-  padding-block: clamp(56px, 9vw, 96px) clamp(64px, 10vw, 120px);
+.download-menu-list a:hover {
+  background: #f2f5fb;
+  color: var(--blue-dark);
 }
 
-.note-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: clamp(24px, 4vw, 48px);
-  margin-top: 24px;
-}
-
-.note {
-  padding-top: 18px;
+.download-menu-more {
+  margin-top: 4px;
+  padding-top: 4px;
   border-top: 1px solid var(--line);
 }
 
-.note h3 {
-  font-size: 1rem;
-  letter-spacing: -0.01em;
-}
-
-.note p {
-  margin-top: 6px;
+.download-menu-more a {
   color: var(--muted);
-  font-size: 0.92rem;
-  text-wrap: pretty;
+  font-size: 0.86rem;
+  font-weight: 500;
 }
 
-.note code {
-  padding: 1px 5px;
-  border-radius: 5px;
-  background: rgba(16, 32, 64, 0.06);
-  font-family: ui-monospace, SFMono-Regular, "Cascadia Mono", Consolas, monospace;
-  font-size: 0.88em;
-  overflow-wrap: anywhere;
-}
-
-.note a {
-  color: var(--blue-dark);
-  text-decoration: underline;
-  text-underline-offset: 0.18em;
-}
-
-.note a:hover {
-  color: var(--ink);
-}
-
-.update-note {
-  margin-top: clamp(28px, 4vw, 40px);
+.download-status {
+  max-width: 46em;
+  margin: 14px auto 0;
   color: var(--muted);
   font-size: 0.88rem;
+  line-height: 1.5;
   text-wrap: pretty;
+}
+
+.download-status:empty {
+  display: none;
 }
 
 /* Footer */
@@ -502,14 +499,21 @@ main:focus {
   .feature {
     padding-block: 22px;
   }
-
-  .package-grid,
-  .note-grid {
-    grid-template-columns: 1fr;
-  }
 }
 
 @media (max-width: 560px) {
+  .header-inner {
+    column-gap: 4px;
+  }
+
+  .github-link {
+    padding: 8px;
+  }
+
+  .github-link span {
+    display: none;
+  }
+
   .site-header {
     padding-block: 16px;
   }
@@ -518,11 +522,14 @@ main:focus {
     padding-top: 56px;
   }
 
-  .hero-actions,
-  .download-actions {
+  .hero-actions {
     flex-direction: column;
     align-items: stretch;
     gap: 10px;
+  }
+
+  .download-split {
+    width: 100%;
   }
 
   .hero-shot img {
