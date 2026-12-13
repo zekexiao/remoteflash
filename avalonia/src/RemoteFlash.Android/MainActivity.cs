@@ -62,8 +62,25 @@ public class MainActivity : AvaloniaMainActivity
         RegisterNetworkMonitor();
     }
 
+    private void SetSleepInhibition(bool enabled, Action failed)
+    {
+        if (Window is not { } window)
+            failed();
+        else if (enabled)
+            window.AddFlags(WindowManagerFlags.KeepScreenOn);
+        else
+            window.ClearFlags(WindowManagerFlags.KeepScreenOn);
+    }
+
+    private void ReleaseSleepInhibition()
+    {
+        PlatformFeatures.SetSleepInhibition -= SetSleepInhibition;
+        Window?.ClearFlags(WindowManagerFlags.KeepScreenOn);
+    }
+
     protected override void OnPause()
     {
+        ReleaseSleepInhibition();
         MainViewModel.Current?.SetBackground(true);
         base.OnPause();
     }
@@ -71,11 +88,16 @@ public class MainActivity : AvaloniaMainActivity
     protected override void OnResume()
     {
         base.OnResume();
+        PlatformFeatures.SetSleepInhibition -= SetSleepInhibition;
+        PlatformFeatures.SetSleepInhibition += SetSleepInhibition;
+        if (MainViewModel.Current?.Preferences is { } preferences)
+            preferences.ApplySleepInhibition(preferences.PreventSleep);
         MainViewModel.Current?.SetBackground(false);
     }
 
     protected override void OnDestroy()
     {
+        ReleaseSleepInhibition();
         UnregisterNetworkMonitor();
         if (ReferenceEquals(Current, this))
             Current = null;

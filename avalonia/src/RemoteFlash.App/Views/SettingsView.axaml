@@ -466,6 +466,23 @@
                 <ToggleSwitch Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,-12,0" IsChecked="{Binding RememberPasswords}" />
               </Grid>
             </Border>
+            <Border Classes="listrow">
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="14">
+                <StackPanel Spacing="1" VerticalAlignment="Center">
+                  <TextBlock Text="{x:Static loc:Strings.PreventSleep}" Classes="subtitle" />
+                  <TextBlock Text="{Binding PreventSleepHelp}" Classes="secondary" TextWrapping="Wrap" />
+                  <TextBlock Text="{x:Static loc:Strings.LinuxSleepHint}" IsVisible="{Binding ShowLinuxSleepHint}"
+                             Classes="secondary" TextWrapping="Wrap" />
+                  <TextBlock Text="{x:Static loc:Strings.SleepRequestFailed}" IsVisible="{Binding SleepRequestFailed}"
+                             Classes="secondary" TextWrapping="Wrap" />
+                  <TextBlock Text="{x:Static loc:Strings.SleepSaveFailed}" IsVisible="{Binding SleepSaveFailed}"
+                             Classes="secondary" TextWrapping="Wrap" />
+                </StackPanel>
+                <ToggleSwitch Grid.Column="1" VerticalAlignment="Center" Margin="0,0,-12,0"
+                              AutomationProperties.Name="{x:Static loc:Strings.PreventSleep}"
+                              IsChecked="{Binding PreventSleep, Mode=TwoWay}" />
+              </Grid>
+            </Border>
           </StackPanel>
         </Border>
         <TextBlock Margin="0,10,0,0" Text="{x:Static loc:Strings.ClearLocalData}" Classes="grp" />

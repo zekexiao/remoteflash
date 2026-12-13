@@ -134,6 +134,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         Proxy = new ProxySettingsViewModel(Settings, Updates.RefreshProxyRoute, Preferences.RefreshProxyRoute);
         DeviceList.LoadSettings();
         Preferences.LoadSettingsIntoFields();
+        if (Settings.PreventSleep)
+            Preferences.ApplySleepInhibition(true);
         QuickId = Settings.ConnectDeviceId;
         QuickAddress = Settings.ConnectHost.Length == 0 ? "" : Settings.ConnectHost.Contains(':') && !Settings.ConnectHost.StartsWith('[')
             ? $"[{Settings.ConnectHost}]:{Settings.ConnectPort}" : $"{Settings.ConnectHost}:{Settings.ConnectPort}";
@@ -733,6 +735,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
+        if (Settings.PreventSleep || Preferences.SleepRequestFailed)
+            Preferences.ApplySleepInhibition(false);
         Updates.Dispose();
         Preferences.StopAccountRefresh();
         Preferences.StopPolicyRefresh();

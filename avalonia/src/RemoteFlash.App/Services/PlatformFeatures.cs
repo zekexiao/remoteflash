@@ -8,6 +8,7 @@ namespace RemoteFlash.App.Services;
 // immersive-mode handler; the desktop head lets Avalonia manage WindowState.
 public static class PlatformFeatures
 {
+    public static Action<bool, Action>? SetSleepInhibition { get; set; }
     public static Action<bool>? Fullscreen { get; set; }
     public static Action? ShowSoftKeyboard { get; set; }
     public static Action? HideSoftKeyboard { get; set; }

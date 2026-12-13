@@ -73,6 +73,7 @@ public sealed class ControlSettings : IJsonOnDeserialized
     public string ConnectDeviceId { get; set; } = "";
     public bool ConnectByDeviceId { get; set; }
     public bool ConnectForceRelay { get; set; }
+    public bool PreventSleep { get; set; }
     public bool DefaultWatch { get; set; }
     public int DefaultQuality { get; set; } = 1;
     public int CustomBitrateMbps { get; set; } = 12;
@@ -202,7 +203,9 @@ public sealed class ControlSettings : IJsonOnDeserialized
 
     public void Save() => Save(null);
 
-    internal void Save(string? path)
+    internal void Save(string? path) => TrySave(path);
+
+    internal bool TrySave(string? path = null)
     {
         try
         {
@@ -211,12 +214,15 @@ public sealed class ControlSettings : IJsonOnDeserialized
             var temp = path + ".tmp";
             File.WriteAllText(temp, JsonSerializer.Serialize(this, ControlSettingsJsonContext.Default.ControlSettings));
             File.Move(temp, path, overwrite: true);
+            return true;
         }
         catch (IOException)
         {
+            return false;
         }
         catch (UnauthorizedAccessException)
         {
+            return false;
         }
     }
 

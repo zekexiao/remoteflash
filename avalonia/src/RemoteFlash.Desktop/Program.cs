@@ -58,6 +58,7 @@ internal static class Program
             // The X11 presenter draws the remote pointer into the video frame.
             PlatformFeatures.CursorOverlayFactory = _ => new LinuxCursorOverlay();
 
+        PlatformFeatures.SetSleepInhibition = SleepInhibitor.Set;
         PlatformFeatures.HudOverlayFactory = window => new DesktopSessionHudOverlay(window);
 
         // The native session presents frames into the platform video surface

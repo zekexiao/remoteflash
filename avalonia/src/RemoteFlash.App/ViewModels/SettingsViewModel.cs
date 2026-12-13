@@ -50,6 +50,41 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     public void OpenNetwork() => SelectedSection = 3;
 
+    public bool PreventSleep
+    {
+        get => Main.Settings.PreventSleep;
+        set
+        {
+            if (!SetProperty(Main.Settings.PreventSleep, value, v => Main.Settings.PreventSleep = v))
+                return;
+            ApplySleepInhibition(value);
+            SleepSaveFailed = !Main.Settings.TrySave();
+        }
+    }
+
+    public string PreventSleepHelp => PlatformFeatures.IsAndroid ? Strings.PreventSleepAndroid : Strings.PreventSleepDesktop;
+
+    public bool ShowLinuxSleepHint => OperatingSystem.IsLinux() && !PlatformFeatures.IsAndroid;
+    [ObservableProperty] private bool _sleepSaveFailed;
+    [ObservableProperty] private bool _sleepRequestFailed;
+
+    public void ApplySleepInhibition(bool enabled)
+    {
+        SleepRequestFailed = false;
+        try
+        {
+            if (PlatformFeatures.SetSleepInhibition is { } apply)
+                apply(enabled, () => SleepRequestFailed = true);
+            else
+                SleepRequestFailed = enabled && !PlatformFeatures.IsAndroid; // Android applies on resume.
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine(ex);
+            SleepRequestFailed = true;
+        }
+    }
+
     public bool DefaultWatch
     {
         get => Main.Settings.DefaultWatch;

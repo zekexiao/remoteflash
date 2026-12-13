@@ -119,6 +119,12 @@
   <data name="PrefRemote" xml:space="preserve"><value>远程控制</value></data>
   <data name="PrefGeneral" xml:space="preserve"><value>通用</value></data>
   <data name="PrefNetwork" xml:space="preserve"><value>网络</value></data>
+  <data name="LinuxSleepHint" xml:space="preserve"><value>部分桌面（如 Xfce）仍可能自动挂起。手动休眠前可能需要先关闭此开关。</value></data>
+  <data name="SleepSaveFailed" xml:space="preserve"><value>未能保存此设置，重启后可能恢复原值。</value></data>
+  <data name="PreventSleep" xml:space="preserve"><value>防止系统自动休眠</value></data>
+  <data name="PreventSleepDesktop" xml:space="preserve"><value>运行 remoteflash 时，即使未连接也请求本机保持唤醒。屏幕仍可自动关闭。</value></data>
+  <data name="PreventSleepAndroid" xml:space="preserve"><value>仅在 remoteflash 位于前台时保持本机屏幕常亮。</value></data>
+  <data name="SleepRequestFailed" xml:space="preserve"><value>无法应用此设置，请检查系统支持情况和权限。</value></data>
   <data name="PrefWatch" xml:space="preserve"><value>连接后默认观看</value></data>
   <data name="PrefConnection" xml:space="preserve"><value>连接偏好</value></data>
   <data name="PrefClearConfirm" xml:space="preserve"><value>清除后无法恢复。</value></data>
