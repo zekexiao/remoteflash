@@ -15,18 +15,38 @@ public sealed partial class DevicesViewModel : ObservableObject
 
     internal void LoadSettings()
     {
+        // Do not persist while the device collections and preferences are loading.
+        _loadingSettings = true;
+        Cards = Main.Settings.DeviceCards;
         foreach (var device in Main.Settings.Devices)
             Devices.Add(device);
         foreach (var recent in Main.Settings.Recents)
             Recents.Add(recent);
+        _loadingSettings = false;
     }
 
     internal void ObserveCollections()
     {
-        Devices.CollectionChanged += (_, _) => RefreshDeviceEntries();
+        Devices.CollectionChanged += (_, _) => { if (!_moving) RefreshDeviceEntries(); };
+        Main.Sessions.CollectionChanged += (_, args) =>
+        {
+            if (args.OldItems != null)
+                foreach (SessionViewModel session in args.OldItems)
+                    session.PropertyChanged -= SessionChanged;
+            if (args.NewItems != null)
+                foreach (SessionViewModel session in args.NewItems)
+                    session.PropertyChanged += SessionChanged;
+            RefreshDeviceEntries();
+        };
         Recents.CollectionChanged += (_, _) => RefreshDeviceEntries();
         AccountDevices.CollectionChanged += (_, _) => RefreshDeviceEntries();
         RefreshDeviceEntries();
+    }
+
+    private void SessionChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName is nameof(SessionViewModel.SessionConnected) or nameof(SessionViewModel.InSession))
+            RefreshDeviceEntries();
     }
 
     internal void NotifyRelayChanged() => OnPropertyChanged(nameof(DeviceFilterPlaceholder));
@@ -48,10 +68,12 @@ public sealed partial class DevicesViewModel : ObservableObject
     internal string AccountDeviceScope { get; set; } = "";
 
     [ObservableProperty] private string _newDeviceId = "";
+    // Kept for settings and quick-connect compatibility. LAN editing uses the
+    // single address field and TryParseLanTarget, so this is not rendered.
     [ObservableProperty] private string _newDevicePort = "47800";
     [ObservableProperty] private string _newDeviceName = "";
     [ObservableProperty] private string _newDeviceGroup = "";
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(NewDeviceByAddress), nameof(NewDevicePortVisible),
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(NewDeviceByAddress),
         nameof(NewDeviceLabel), nameof(NewDevicePlaceholder))]
     private bool _newDeviceByDeviceId;
 
@@ -65,15 +87,8 @@ public sealed partial class DevicesViewModel : ObservableObject
         }
     }
 
-    public bool NewDevicePortVisible => !NewDeviceByDeviceId;
     public string NewDeviceLabel => NewDeviceByDeviceId ? Strings.DeviceID : Strings.HostAddress;
-    public string NewDevicePlaceholder => NewDeviceByDeviceId ? "123456789" : "192.168.1.20";
-
-    partial void OnNewDeviceByDeviceIdChanged(bool value)
-    {
-        if (value && NewDevicePort.Length == 0)
-            NewDevicePort = "47800";
-    }
+    public string NewDevicePlaceholder => NewDeviceByDeviceId ? "123456789" : Strings.DeviceLanHint;
 
     [ObservableProperty] private string _deviceFilter = "";
     [ObservableProperty] private string _deviceError = "";
@@ -86,6 +101,7 @@ public sealed partial class DevicesViewModel : ObservableObject
     public double DeviceDetailWidth => Main.IsAndroid ? 340 : 400;
 
     public ObservableCollection<DeviceEntry> DeviceEntries { get; } = [];
+    public ObservableCollection<DeviceEntry> RecentEntries { get; } = [];
 
     public bool HasDevices => DeviceEntries.Count > 0;
     public bool HasAnyDevices => _deviceCount > 0;
@@ -144,13 +160,13 @@ public sealed partial class DevicesViewModel : ObservableObject
         var scope = CurrentDeviceScope;
         bool IsVisible(string id, string storedScope) => id.Length == 0 ||
             MatchesScopedDevice(id, storedScope, id, scope);
-        var lastSeen = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        var lastSeen = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         foreach (var recent in Recents)
             if (IsVisible(recent.DeviceId, recent.DeploymentScope))
                 lastSeen[recent.Target] = recent.LastSeen;
 
         var ordered = new List<(DateTime Seen, DeviceEntry Entry)>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         // Account devices are device-ID rows. They need both a relay and an
         // account-enabled master; otherwise they cannot be reached.
@@ -160,9 +176,10 @@ public sealed partial class DevicesViewModel : ObservableObject
             {
                 if (account.DeviceId.Length == 0 || !seen.Add(account.DeviceId))
                     continue;
-                AddEntry(account.DeviceId, DisplayTitle(account.Name, account.DeviceId, ""),
+                var local = Devices.FirstOrDefault(d => MatchesScopedDevice(d.Id, d.DeploymentScope, account.DeviceId, scope));
+                AddEntry(account.DeviceId, DisplayTitle(local is { Name.Length: > 0 } ? local.Name : account.Name, account.DeviceId, ""),
                     account.DeviceId, account.Owner ? Strings.AccountDevice : Strings.SharedWithYou,
-                    account.DeviceId, account: account);
+                    account.DeviceId, saved: local, account: account);
             }
         }
 
@@ -200,6 +217,9 @@ public sealed partial class DevicesViewModel : ObservableObject
             ordered.Add((seenAt, new DeviceEntry
             {
                 Key = key, Title = title, Subtitle = subtitle, Source = source,
+                IsOnline = Main.Sessions.Any(s => s is { SessionConnected: true, InSession: true, ActiveProfile: { } p } &&
+                    (deviceId.Length == 0 ? p.DeviceId.Length == 0 && string.Equals(TargetKey(p), key, StringComparison.OrdinalIgnoreCase)
+                        : MatchesScopedDevice(p.DeviceId, DeviceScope(p), deviceId, scope))),
                 LastSeenText = DescribeLastSeen(seenAt),
                 HasSavedPassword = Main.Settings.PasswordBlobs.ContainsKey(PasswordKey(key)),
                 DeviceId = deviceId, Host = host, PortText = port.ToString(CultureInfo.InvariantCulture),
@@ -210,17 +230,34 @@ public sealed partial class DevicesViewModel : ObservableObject
 
         var filter = DeviceFilter.Trim();
         _deviceCount = ordered.Count;
-        DeviceEntries.Clear();
-        foreach (var (_, entry) in ordered
-                     .OrderByDescending(item => item.Seen == default ? DateTime.MinValue : item.Seen))
+        var marked = DeviceEntries.Where(e => e.Marked).Select(e => (e.Key, e.DeploymentScope)).ToHashSet();
+        _allEntries = ordered.OrderByDescending(item => item.Seen).Select(item => item.Entry).ToList();
+        RecentEntries.Clear();
+        foreach (var entry in _allEntries
+                     .Where(e => e.ShowLastSeen)
+                     .OrderByDescending(e => Recents.FirstOrDefault(r => r.Target == e.Key)?.LastSeen ?? DateTime.MinValue)
+                     .Take(3))
+            RecentEntries.Add(entry);
+        if (DeviceDetailOpen && SelectedDevice is { } selected)
         {
+            SelectedDevice = _allEntries.FirstOrDefault(e => e.Key == selected.Key && e.DeploymentScope == selected.DeploymentScope);
+            DeviceDetailOpen = SelectedDevice != null;
+        }
+        DeviceEntries.Clear();
+        foreach (var entry in _allEntries)
+        {
+            if (OnlyOnline && !entry.IsOnline) continue;
             if (filter.Length > 0 &&
+                !entry.Address.Contains(filter, StringComparison.OrdinalIgnoreCase) &&
+                !entry.Group.Contains(filter, StringComparison.OrdinalIgnoreCase) &&
                 !entry.Title.Contains(filter, StringComparison.OrdinalIgnoreCase) &&
                 !entry.Subtitle.Contains(filter, StringComparison.OrdinalIgnoreCase) &&
                 !entry.Source.Contains(filter, StringComparison.OrdinalIgnoreCase))
                 continue;
+            entry.Marked = marked.Contains((entry.Key, entry.DeploymentScope));
             DeviceEntries.Add(entry);
         }
+        BuildGroups();
 
         OnPropertyChanged(nameof(HasDevices));
         OnPropertyChanged(nameof(HasAnyDevices));
@@ -306,6 +343,11 @@ public sealed partial class DevicesViewModel : ObservableObject
         var targetText = NewDeviceId.Trim();
         var name = NewDeviceName.Trim();
         var group = NewDeviceGroup.Trim();
+        if (_editing is { } original && (!IsCurrent(original) || original.Saved is { } old && !Devices.Contains(old)))
+        {
+            DeviceError = Strings.ServerProfileMismatch;
+            return;
+        }
         if (targetText.Length == 0)
         {
             DeviceError = NewDeviceByDeviceId
@@ -333,66 +375,69 @@ public sealed partial class DevicesViewModel : ObservableObject
                 return;
             }
             var existing = Devices.FirstOrDefault(d => MatchesScopedDevice(d.Id, d.DeploymentScope, targetText, scope));
-            if (existing is null)
-                Devices.Add(new ManagedDevice { Id = targetText, DeploymentScope = scope, Name = name, Group = group });
-            else
-            {
-                existing.Name = name;
-                existing.Group = group;
-                RefreshDeviceEntries();
-            }
+            if (!SaveDevice(existing, new ManagedDevice { Id = targetText, DeploymentScope = scope, Name = name, Group = group })) return;
             Notice = Strings.Format(Strings.AddedDevice, targetText);
             FinishAddingDevice();
             return;
         }
 
-        if (!TryParseLanTarget(targetText, out var host, out var explicitPort))
+        if (!TryParseLanTarget(targetText, out var host, out var port))
         {
-            DeviceError = Strings.SpacesInHostAddress;
-            return;
-        }
-        var portText = explicitPort > 0 ? explicitPort.ToString(CultureInfo.InvariantCulture) : NewDevicePort;
-        if (!int.TryParse(portText, out var port) || port is < 1 or > 65535)
-        {
-            DeviceError = Strings.InvalidPort;
+            DeviceError = Strings.DeviceLanHint;
             return;
         }
         var device = Devices.FirstOrDefault(d => d.Id.Length == 0 &&
                                                  string.Equals(d.Host, host, StringComparison.OrdinalIgnoreCase) &&
                                                  d.Port == port);
-        if (device is null)
-            Devices.Add(new ManagedDevice { Host = host, Port = port, Name = name, Group = group });
-        else
-        {
-            device.Name = name;
-            device.Group = group;
-            RefreshDeviceEntries();
-        }
+        if (!SaveDevice(device, new ManagedDevice { Host = host, Port = port, Name = name, Group = group })) return;
         Notice = Strings.Format(Strings.AddedDeviceWithPort, host, port);
         FinishAddingDevice();
     }
 
-    // Accepts "192.168.1.20" or "192.168.1.20:47800"; a bare IPv6 literal keeps
-    // its colons and takes the port from the dedicated field.
-    private static bool TryParseLanTarget(string text, out string host, out int port)
+    private bool SaveDevice(ManagedDevice? existing, ManagedDevice updated)
     {
-        host = text;
-        port = 0;
-        if (text.Any(char.IsWhiteSpace))
-            return false;
-        var colon = text.LastIndexOf(':');
-        if (colon > 0 && text.IndexOf(':') == colon)
+        if (_editing != null && existing != null && existing != _editing.Saved)
         {
-            if (!int.TryParse(text[(colon + 1)..], out var parsed))
-                return false;
-            host = text[..colon];
-            port = parsed;
+            DeviceError = Strings.DeviceDuplicate;
+            return false;
         }
-        return host.Length > 0;
+        RememberGroup(updated.Group);
+        if ((_editing?.Saved ?? existing) is { } previous)
+            Devices[Devices.IndexOf(previous)] = updated;
+        else
+            Devices.Add(updated);
+        return true;
+    }
+
+    internal static bool TryParseLanTarget(string text, out string host, out int port)
+    {
+        host = text.Trim().Replace('：', ':');
+        port = 47800;
+        if (host.Length == 0 || host.Any(char.IsWhiteSpace)) return false;
+        string suffix;
+        if (host.StartsWith('['))
+        {
+            var end = host.IndexOf(']');
+            if (end < 2) return false;
+            suffix = host[(end + 1)..];
+            host = host[1..end];
+            if (!host.Contains(':') || !System.Net.IPAddress.TryParse(host, out _)) return false;
+        }
+        else
+        {
+            var colon = host.IndexOf(':');
+            if (colon != host.LastIndexOf(':')) return System.Net.IPAddress.TryParse(host, out _);
+            suffix = colon < 0 ? "" : host[colon..];
+            if (colon >= 0) host = host[..colon];
+            if (host.Length == 0 || host.IndexOfAny(['[', ']', '/', '\\']) >= 0) return false;
+        }
+        return suffix.Length == 0 || suffix.StartsWith(':') &&
+            int.TryParse(suffix.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out port) && port is >= 1 and <= 65535;
     }
 
     private void FinishAddingDevice()
     {
+        _editing = null;
         NewDeviceId = "";
         NewDeviceName = "";
         NewDeviceGroup = "";

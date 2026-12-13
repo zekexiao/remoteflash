@@ -21,7 +21,7 @@
             <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="7" Margin="10,0,4,0"
                         VerticalAlignment="Center" IsVisible="{Binding !IsAndroid}">
               <Image Source="avares://RemoteFlash.App/Assets/appicon.png" Width="16" Height="16" />
-              <TextBlock Text="remoteflash" Classes="windowTitle" VerticalAlignment="Center" />
+              <TextBlock Text="RemoteFlash" Classes="windowTitle" VerticalAlignment="Center" />
             </StackPanel>
 
             <ScrollViewer Grid.Column="1" IsVisible="{Binding ShowTabStrip}" Margin="4"
@@ -135,7 +135,8 @@
                 Margin="24">
           <StackPanel Spacing="12">
             <TextBlock Text="{Binding SheetTitle}" Classes="sheetTitle" />
-            <TextBlock Text="{Binding SheetMessage}" Classes="secondary" TextWrapping="Wrap" />
+            <TextBlock Text="{Binding SheetMessage}" Classes="secondary" TextWrapping="Wrap"
+                       IsVisible="{Binding SheetMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
 
             <StackPanel Spacing="12" IsVisible="{Binding SheetIsConnect}">
               <Border Classes="inset">
@@ -156,24 +157,18 @@
             <StackPanel Spacing="12" IsVisible="{Binding SheetIsQuick}">
               <StackPanel Orientation="Horizontal" Spacing="16">
                 <RadioButton GroupName="QuickTarget" Content="{Binding Preferences.ServiceConnectionLabel}"
-                             IsChecked="{Binding RemoteSession.ConnectByDeviceId}" IsVisible="{Binding Preferences.RelayEnabled}" />
+                             IsChecked="{Binding QuickById, Mode=TwoWay}" IsVisible="{Binding Preferences.RelayEnabled}" />
                 <RadioButton GroupName="QuickTarget" Content="{x:Static loc:Strings.LocalDirectIp}"
-                             IsChecked="{Binding RemoteSession.ConnectByAddress}" />
+                             IsChecked="{Binding QuickByAddress, Mode=TwoWay}" />
               </StackPanel>
-              <StackPanel Spacing="6" IsVisible="{Binding RemoteSession.ConnectByDeviceId}">
+              <StackPanel Spacing="6" IsVisible="{Binding QuickById}">
                 <TextBlock Text="{x:Static loc:Strings.DeviceID}" Classes="section" />
-                <TextBox Text="{Binding RemoteSession.DeviceId}" PlaceholderText="123456789" />
+                <TextBox Text="{Binding QuickId}" PlaceholderText="123 456 789" />
               </StackPanel>
-              <Grid ColumnDefinitions="*,12,120" IsVisible="{Binding RemoteSession.ConnectByAddress}">
-                <StackPanel Grid.Column="0" Spacing="6">
-                  <TextBlock Text="{x:Static loc:Strings.LocalHostAddress}" Classes="section" />
-                  <TextBox Text="{Binding RemoteSession.Host}" PlaceholderText="192.168.1.10" />
-                </StackPanel>
-                <StackPanel Grid.Column="2" Spacing="6">
-                  <TextBlock Text="{x:Static loc:Strings.Port}" Classes="section" />
-                  <TextBox Text="{Binding RemoteSession.PortText}" PlaceholderText="47800" />
-                </StackPanel>
-              </Grid>
+              <StackPanel Spacing="6" IsVisible="{Binding QuickByAddress}">
+                <TextBlock Text="{x:Static loc:Strings.LocalHostAddress}" Classes="section" />
+                <TextBox Text="{Binding QuickAddress}" PlaceholderText="192.168.1.10:47800" />
+              </StackPanel>
               <StackPanel Spacing="6" IsVisible="{Binding SheetNeedsPassword}">
                 <TextBlock Text="{x:Static loc:Strings.AccessPassword}" Classes="section" />
                 <TextBox Name="SheetQuickPassword" Text="{Binding RemoteSession.Password}" PasswordChar="●"

@@ -6,15 +6,14 @@
         Icon="avares://RemoteFlash.App/Assets/appicon.png"
         Width="1120" Height="680"
         MinWidth="900" MinHeight="560"
-        Background="Transparent"
-        TransparencyLevelHint="AcrylicBlur, Blur, None"
+        Background="{DynamicResource AppBackgroundBrush}"
+        TransparencyLevelHint="None"
         WindowDecorations="BorderOnly"
         ExtendClientAreaToDecorationsHint="True"
         ExtendClientAreaTitleBarHeightHint="38"
         WindowStartupLocation="CenterScreen">
   <!-- The platform title bar is hidden so MainView can merge it with the session
        tab strip. Elements inside the merged bar use WindowDecorationProperties
-       hit-test roles for dragging and caption buttons. MainView turns
-       transparency off while a session is running. -->
+       hit-test roles for dragging and caption buttons. -->
   <views:MainView />
 </Window>

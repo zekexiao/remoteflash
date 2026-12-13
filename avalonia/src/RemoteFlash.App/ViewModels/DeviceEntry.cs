@@ -16,8 +16,15 @@ public enum DeviceConnectMode
 // recent connections are three storage shapes for the same user intent
 // ("connect to a computer I know"), so the list shows them side by side and
 // keeps the underlying record for the row actions.
-public sealed class DeviceEntry
+public sealed partial class DeviceEntry : CommunityToolkit.Mvvm.ComponentModel.ObservableObject
 {
+    [CommunityToolkit.Mvvm.ComponentModel.ObservableProperty] private bool _marked;
+    public bool IsOnline { get; init; }
+    public string StatusText => IsOnline ? Strings.DeviceOnline : Strings.DeviceUnknownStatus;
+    public string Group => Saved?.Group ?? "";
+    public string GroupText => Group.Length == 0 ? Strings.DeviceUngrouped : Group;
+    public string Address => IsDeviceId ? DeviceId : Host.Contains(':') ? $"[{Host}]:{PortText}" : $"{Host}:{PortText}";
+    public bool CanEditTarget => Account is null;
     public string Key { get; init; } = "";
     public string Title { get; init; } = "";
     public string Subtitle { get; init; } = "";
@@ -44,4 +51,14 @@ public sealed class DeviceEntry
     public bool HasActions => CanDelete || HasSavedPassword;
 
     public bool Compact => OperatingSystem.IsAndroid();
+}
+
+public sealed record DeviceGroup(string Name, IReadOnlyList<DeviceEntry> Entries, bool Expanded, bool Cards, bool Phone)
+{
+    public bool Named => Name.Length > 0;
+    public string Caption => Named ? Name : Strings.DeviceUngrouped;
+    public string Header => $"{(Expanded ? "⌄" : "›")}   {Caption}   {Entries.Count}";
+    public bool RowsVisible => Expanded && !Cards;
+    public bool CardsVisible => Expanded && Cards;
+    public int Columns => Phone ? 1 : 3;
 }

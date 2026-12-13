@@ -1,159 +1,46 @@
-<UserControl xmlns="https://github.com/avaloniaui"
-             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:loc="using:RemoteFlash.App"
-             xmlns:vm="using:RemoteFlash.App.ViewModels"
-             x:Class="RemoteFlash.App.Views.ShareView"
-             x:DataType="vm:SharingViewModel">
-  <ScrollViewer>
-    <StackPanel MaxWidth="900" Margin="30,26,30,84" Spacing="18">
-
-      <StackPanel Spacing="4">
-        <TextBlock Text="{x:Static loc:Strings.ShareThisComputer}" Classes="title" />
-        <TextBlock Text="{x:Static loc:Strings.SharingHelp}" Classes="muted" />
-      </StackPanel>
-
-      <Border Classes="card">
-        <StackPanel Margin="0,-1,0,0">
-          <Border Classes="listrow">
-            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="14">
-              <Border Grid.Column="0" Classes="tile tileSuccess" VerticalAlignment="Center"
-                      IsVisible="{Binding ShareRunning}">
-                <Path Classes="icon" Width="19" Height="19" Stretch="Uniform" HorizontalAlignment="Center"
-                      VerticalAlignment="Center" StrokeJoin="Round"
-                      Data="M3 5h18v11H3z M12 16v4 M8 20h8 M12 12V8 M9.5 10.5 12 8l2.5 2.5" />
-              </Border>
-              <Border Grid.Column="0" Classes="tile" VerticalAlignment="Center"
-                      IsVisible="{Binding !ShareRunning}">
-                <Path Classes="icon" Width="19" Height="19" Stretch="Uniform" HorizontalAlignment="Center"
-                      VerticalAlignment="Center" StrokeJoin="Round"
-                      Data="M3 5h18v11H3z M12 16v4 M8 20h8 M12 12V8 M9.5 10.5 12 8l2.5 2.5" />
-              </Border>
-              <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
-                <TextBlock Text="{x:Static loc:Strings.SharingControls}" Classes="subtitle" />
-              </StackPanel>
-              <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
-                          IsVisible="{Binding ShareRunning}">
-                <Button Content="{x:Static loc:Strings.RotatePassword}" Classes="ghost sm" Command="{Binding RotatePasswordCommand}" />
-                <Button Content="{x:Static loc:Strings.StopSharing}" Classes="danger sm" Command="{Binding StopShareCommand}" />
-              </StackPanel>
-            </Grid>
-          </Border>
-
-          <Border Classes="listrow" IsVisible="{Binding ShareRunning}">
-            <Grid ColumnDefinitions="*,12,*">
-              <Border Grid.Column="0" Grid.ColumnSpan="{Binding Main.Preferences.ShareInfoColumnSpan}" Classes="inset">
-                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-                  <StackPanel Grid.Column="0" Spacing="4">
-                    <TextBlock Text="{x:Static loc:Strings.AccessPassword}" Classes="section" />
-                    <SelectableTextBlock Text="{Binding SharePassword}" FontFamily="Consolas, Menlo, monospace"
-                                         FontSize="26" FontWeight="SemiBold" />
-                    <TextBlock Text="{x:Static loc:Strings.TempPasswordFirstUseHelp}" Classes="muted"
-                               IsVisible="{Binding !TempPasswordDaily}" />
-                    <TextBlock Text="{x:Static loc:Strings.TempPasswordDailyHelp}" Classes="muted" IsVisible="{Binding TempPasswordDaily}" />
-                  </StackPanel>
-                  <Button Grid.Column="1" Content="{x:Static loc:Strings.Copy}" Classes="ghost sm" VerticalAlignment="Center"
-                          Click="CopyPassword_Click" />
-                </Grid>
-              </Border>
-              <Border Grid.Column="2" Classes="inset" IsVisible="{Binding Main.Preferences.RelayEnabled}">
-                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-                  <StackPanel Grid.Column="0" Spacing="4">
-                    <TextBlock Text="{x:Static loc:Strings.DeviceID}" Classes="section" />
-                    <SelectableTextBlock Text="{Binding HostDeviceId}" FontFamily="Consolas, Menlo, monospace"
-                                         FontSize="17" FontWeight="SemiBold" />
-                    <TextBlock Text="{x:Static loc:Strings.DeviceIdSharingHelp}" Classes="muted" TextWrapping="Wrap" />
-                  </StackPanel>
-                  <Button Grid.Column="1" Content="{x:Static loc:Strings.Copy}" Classes="ghost sm" VerticalAlignment="Center"
-                          Click="CopyDeviceId_Click" />
-                </Grid>
-              </Border>
-            </Grid>
-          </Border>
-
-          <Border Classes="listrow" IsVisible="{Binding !ShareRunning}">
-            <StackPanel Spacing="12">
-              <TextBlock Text="{x:Static loc:Strings.SharingAccessHelp}"
-                         Classes="secondary" TextWrapping="Wrap" />
-              <Button Content="{x:Static loc:Strings.StartSharing}" Classes="primary" HorizontalAlignment="Left"
-                      Command="{Binding StartShareCommand}" />
-            </StackPanel>
-          </Border>
-        </StackPanel>
-      </Border>
-
-      <StackPanel Spacing="8">
-        <TextBlock Text="{Binding Main.Preferences.SharingServerHeading}" Classes="grp" />
-        <Border Classes="card pad">
-          <StackPanel Spacing="12">
-            <TextBlock Text="{x:Static loc:Strings.RelaySharingHelp}"
-                       Classes="muted" TextWrapping="Wrap" />
-            <Border Classes="inset">
-              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-                <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
-                  <TextBlock Text="{Binding Main.Preferences.RelayDisplay}" FontSize="13" TextWrapping="Wrap" />
-                  <TextBlock Text="{Binding Main.Preferences.RelayProbeText}" Classes="muted" TextWrapping="Wrap" />
-                </StackPanel>
-                <Button Grid.Column="1" Content="{x:Static loc:Strings.TestRelay}" Classes="ghost sm" VerticalAlignment="Center"
-                        Command="{Binding Main.Preferences.ProbeMasterRelayCommand}" IsEnabled="{Binding !Main.Preferences.RelayProbeBusy}" />
-              </Grid>
-            </Border>
-            <Button Content="{x:Static loc:Strings.ConfigureRelayInSettings}" Classes="ghost sm" HorizontalAlignment="Left" Click="GoSettings_Click" />
+<UserControl xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:loc="using:RemoteFlash.App" xmlns:vm="using:RemoteFlash.App.ViewModels"
+             x:Class="RemoteFlash.App.Views.ShareView" x:DataType="vm:SharingViewModel">
+  <Border Classes="card" Padding="24" MinHeight="268">
+    <Grid RowDefinitions="Auto,*,Auto" RowSpacing="14">
+      <Grid ColumnDefinitions="*,Auto">
+        <TextBlock Text="{x:Static loc:Strings.ShareThisComputer}" Classes="sheetTitle" VerticalAlignment="Center" />
+        <Button Grid.Column="1" Classes="ghost sm" Width="32" Height="32" Padding="0" Click="GoSettings_Click" ToolTip.Tip="{x:Static loc:Strings.Settings}"
+                AutomationProperties.Name="{x:Static loc:Strings.Settings}">
+          <Path Classes="icon" Width="16" Height="16" Stretch="Uniform" Data="M4 7h8 M16 7h4 M4 17h4 M12 17h8 M14 5a2 2 0 1 0 0 4 2 2 0 0 0 0-4z M10 15a2 2 0 1 0 0 4 2 2 0 0 0 0-4z" />
+        </Button>
+      </Grid>
+      <StackPanel Grid.Row="1" VerticalAlignment="Center" Spacing="10" IsVisible="{Binding ShareRunning}">
+        <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding Main.Preferences.RelayEnabled}">
+          <StackPanel Spacing="3">
+            <TextBlock Text="{x:Static loc:Strings.DeviceID}" Classes="section" />
+            <SelectableTextBlock Text="{Binding HostDeviceId}" FontSize="26" FontFamily="Consolas, Menlo, monospace" />
           </StackPanel>
-        </Border>
-      </StackPanel>
-
-      <StackPanel Spacing="8" IsVisible="{Binding ShareRunning}">
-        <TextBlock Text="{x:Static loc:Strings.LocalDirectIpHeading}" Classes="grp" />
-        <Border Classes="card pad">
-          <StackPanel Spacing="8">
-            <TextBlock Text="{x:Static loc:Strings.LocalAddressSharingHelp}"
-                       Classes="muted" TextWrapping="Wrap" />
-            <SelectableTextBlock Text="{Binding LocalAddresses}" Classes="code" />
+          <Button Grid.Column="1" Classes="ghost sm" Content="{x:Static loc:Strings.Copy}" Click="CopyDeviceId_Click" VerticalAlignment="Center" />
+        </Grid>
+        <Grid ColumnDefinitions="*,Auto">
+          <StackPanel Spacing="3">
+            <TextBlock Text="{x:Static loc:Strings.AccessPassword}" Classes="section" />
+            <TextBox Text="{Binding SharePassword, Mode=OneWay}" IsReadOnly="True" PasswordChar="●" RevealPassword="{Binding #Reveal.IsChecked}"
+                     FontSize="22" FontFamily="Consolas, Menlo, monospace" Background="Transparent" BorderThickness="0" Padding="0" />
           </StackPanel>
-        </Border>
-      </StackPanel>
-
-      <!-- Everything else folds away: the two facts a connecting side needs are
-           above, the rest is on demand. -->
-      <Border Classes="card" IsVisible="{Binding ShareRunning}">
-        <StackPanel>
-          <ToggleButton Name="FoldLink" Classes="fold foldFirst">
-            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
-              <Path Grid.Column="0" Classes="icon" />
-              <TextBlock Grid.Column="1" Text="{x:Static loc:Strings.ShareLinkAndQRCode}" VerticalAlignment="Center" />
-              <TextBlock Grid.Column="2" Text="{x:Static loc:Strings.ShareLinkHelp}" FontSize="12"
-                         VerticalAlignment="Center" Foreground="{DynamicResource MutedTextBrush}" />
-            </Grid>
-          </ToggleButton>
-          <StackPanel IsVisible="{Binding #FoldLink.IsChecked}" Margin="18,0,18,16" Spacing="12">
-            <StackPanel Orientation="Horizontal" Spacing="8">
-              <Button Content="{x:Static loc:Strings.GenerateLink}" Classes="ghost sm" Command="{Binding BuildShareLinkCommand}" />
-              <Button Content="{x:Static loc:Strings.CopyLink}" Classes="ghost sm" Click="CopyShareLink_Click" />
-            </StackPanel>
-            <SelectableTextBlock Text="{Binding ShareLink}" Classes="code"
-                                 IsVisible="{Binding ShareLink, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
-            <Image Source="{Binding ShareQr}" Width="180" Height="180" HorizontalAlignment="Left"
-                   IsVisible="{Binding ShareQr, Converter={x:Static ObjectConverters.IsNotNull}}" />
-          </StackPanel>
-
-          <Border BorderBrush="{DynamicResource HairlineBrush}" BorderThickness="0,1,0,0">
-            <ToggleButton Name="FoldFingerprint" Classes="fold foldLast">
-              <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
-                <Path Grid.Column="0" Classes="icon" />
-                <TextBlock Grid.Column="1" Text="{x:Static loc:Strings.HostFingerprint}" VerticalAlignment="Center" />
-                <TextBlock Grid.Column="2" Text="{x:Static loc:Strings.FingerprintCheckHint}" FontSize="12"
-                           VerticalAlignment="Center" Foreground="{DynamicResource MutedTextBrush}" />
-              </Grid>
+          <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Spacing="2">
+            <ToggleButton Name="Reveal" Width="32" Height="32" Padding="0" ToolTip.Tip="{x:Static loc:Strings.HomeReveal}" AutomationProperties.Name="{x:Static loc:Strings.HomeReveal}">
+              <Path Width="16" Height="16" Stretch="Uniform" Stroke="{DynamicResource SecondaryTextBrush}" StrokeThickness="1.6" Data="M2 12Q12-1 22 12Q12 25 2 12 M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0" />
             </ToggleButton>
-          </Border>
-          <StackPanel IsVisible="{Binding #FoldFingerprint.IsChecked}" Margin="18,0,18,16" Spacing="10">
-            <TextBlock Text="{x:Static loc:Strings.FingerprintSharingHelp}"
-                       Classes="muted" TextWrapping="Wrap" />
-            <SelectableTextBlock Text="{Binding HostFingerprint}" Classes="code" />
-            <Button Content="{x:Static loc:Strings.CopyFingerprint}" Classes="ghost sm" HorizontalAlignment="Left" Click="CopyFingerprint_Click" />
+            <Button Classes="ghost sm" Content="{x:Static loc:Strings.Copy}" Click="CopyPassword_Click" />
           </StackPanel>
-        </StackPanel>
+        </Grid>
+        <SelectableTextBlock Text="{Binding LocalAddresses}" FontSize="11" Foreground="{DynamicResource MutedTextBrush}" TextWrapping="Wrap" />
+      </StackPanel>
+      <TextBlock Grid.Row="1" Text="{Binding HostStatus}" Classes="muted" TextWrapping="Wrap" VerticalAlignment="Center" IsVisible="{Binding !ShareRunning}" />
+      <Border Grid.Row="2" BorderBrush="{DynamicResource HairlineBrush}" BorderThickness="0,1,0,0" Padding="0,12,0,0">
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBlock Text="{Binding HostStatus}" Classes="muted" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,6,0" IsVisible="{Binding ShareRunning}" />
+          <Button Grid.Column="1" Classes="sm" MinHeight="32" Content="{x:Static loc:Strings.StartSharing}" Command="{Binding StartShareCommand}" IsVisible="{Binding !ShareRunning}" />
+          <Button Grid.Column="1" Classes="sm" MinHeight="32" Content="{x:Static loc:Strings.StopSharing}" Command="{Binding StopShareCommand}" IsVisible="{Binding ShareRunning}" />
+        </Grid>
       </Border>
-    </StackPanel>
-  </ScrollViewer>
+    </Grid>
+  </Border>
 </UserControl>

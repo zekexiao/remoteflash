@@ -73,6 +73,7 @@ public sealed class ControlSettings : IJsonOnDeserialized
     public string ConnectDeviceId { get; set; } = "";
     public bool ConnectByDeviceId { get; set; }
     public bool ConnectForceRelay { get; set; }
+    public bool DefaultWatch { get; set; }
     public int DefaultQuality { get; set; } = 1;
     public int CustomBitrateMbps { get; set; } = 12;
     public int CustomFps { get; set; } = 60;
@@ -120,6 +121,9 @@ public sealed class ControlSettings : IJsonOnDeserialized
     // The relay access key is a deployment secret; keep it encrypted too.
     // It is stored per server scope in ServerKeyBlobs.
     public List<ManagedDevice> Devices { get; set; } = [];
+    public List<string> DeviceGroups { get; set; } = [];
+    public List<string> CollapsedDeviceGroups { get; set; } = [];
+    public bool DeviceCards { get; set; } = true;
     public List<RecentConnection> Recents { get; set; } = [];
 
     [JsonIgnore]
@@ -151,6 +155,8 @@ public sealed class ControlSettings : IJsonOnDeserialized
         PasswordBlobs ??= [];
         HostSessionOptions ??= [];
         Devices ??= [];
+        DeviceGroups ??= [];
+        CollapsedDeviceGroups ??= [];
         Recents ??= [];
         // A profile saved before the legacy deployment was removed still names
         // a mode that does not exist any more. It becomes a direct connection

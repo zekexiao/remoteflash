@@ -62,20 +62,7 @@ public partial class MainView : UserControl
         _window = null;
     }
 
-    // Window transparency is only wanted while the control center shows its
-    // vibrancy sidebar. A translucent top-level window would composite the
-    // native video child window against a layered surface, so a selected
-    // session tab turns it off.
-    private void ApplyWindowChrome()
-    {
-        UpdateWindowChromeVisibility();
-        if (_window is null)
-            return;
-        var translucent = _vm?.ActiveSession is null;
-        _window.TransparencyLevelHint = translucent
-            ? [WindowTransparencyLevel.AcrylicBlur, WindowTransparencyLevel.Blur, WindowTransparencyLevel.None]
-            : [WindowTransparencyLevel.None];
-    }
+    private void ApplyWindowChrome() => UpdateWindowChromeVisibility();
 
     private void OnMainWindowPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
     {

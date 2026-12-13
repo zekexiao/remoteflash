@@ -64,16 +64,29 @@ public partial class FileTransferView : UserControl
         _bound = null;
     }
 
-    private void Entry_PointerPressed(object? sender, PointerPressedEventArgs e)
+    private void Entry_Click(object? sender, RoutedEventArgs e)
     {
-        if (sender is Control { DataContext: FileTransferEntry entry })
-            Vm?.SelectedEntry = entry;
+        if (sender is not Control { DataContext: FileTransferEntry entry } control)
+            return;
+        var pane = control.GetVisualAncestors().OfType<Control>()
+            .Select(ancestor => ancestor.DataContext as FilePane ??
+                (ancestor as ContentControl)?.Content as FilePane)
+            .FirstOrDefault(candidate => candidate is not null);
+        if (pane is null)
+            return;
+        if (entry.IsDirectory && sender is Button and not CheckBox)
+            pane.Navigate(entry.FullPath);
+        else
+        {
+            entry.IsSelected = !entry.IsSelected;
+            pane.Changed();
+        }
     }
 
-    private void Entry_DoubleTapped(object? sender, TappedEventArgs e)
+    private void Switch_Click(object? sender, RoutedEventArgs e)
     {
-        if (sender is Control { DataContext: FileTransferEntry entry })
-            Vm?.OpenEntryCommand.Execute(entry);
+        if (Vm is { } vm)
+            vm.ShowLocal = sender == LocalTab;
     }
 
     private void PauseTransfer_Click(object? sender, RoutedEventArgs e)
@@ -103,6 +116,7 @@ public partial class FileTransferView : UserControl
             return;
         try
         {
+            var destination = vm.CurrentPath;
             var files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions
             {
                 Title = Strings.FileTransferPickFilesToUpload,
@@ -110,11 +124,25 @@ public partial class FileTransferView : UserControl
             });
             foreach (var file in files)
             {
-                var path = file.TryGetLocalPath();
+                if (!FileTransferViewModel.SafeName(file.Name))
+                {
+                    vm.ReportError(Strings.FilePaneInvalid);
+                    continue;
+                }
+                var path = vm.Mobile ? null : file.TryGetLocalPath();
                 if (string.IsNullOrEmpty(path))
                     path = await UploadCache.CopyAsync(file);
-                if (!string.IsNullOrEmpty(path))
-                    vm.UploadFile(path);
+                if (string.IsNullOrEmpty(path))
+                    continue;
+                if (vm.Mobile)
+                {
+                    var info = new FileInfo(path);
+                    vm.Local.Items.Add(new FileTransferEntry(new(file.Name, FileTransferEntry.TypeFile, (ulong)info.Length, 0), path)
+                        { IsSelected = true });
+                    vm.Local.Changed();
+                }
+                else
+                    vm.UploadFile(path, destination);
             }
         }
         catch (Exception)
@@ -127,6 +155,11 @@ public partial class FileTransferView : UserControl
     {
         if (Vm is not { } vm)
             return;
+        if (!FileTransferViewModel.SafeName(entry.Name))
+        {
+            vm.ReportError(Strings.FilePaneInvalid);
+            return;
+        }
         // The phone has no storage permission: it stages the download in the
         // app's own folder and moves it to a visible place once the transfer
         // is done. The desktop asks the user where to save the file.

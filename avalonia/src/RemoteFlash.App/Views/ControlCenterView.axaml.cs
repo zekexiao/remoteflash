@@ -9,17 +9,13 @@ public partial class ControlCenterView : UserControl
     public ControlCenterView()
     {
         InitializeComponent();
-        // ExperimentalAcrylicBorder throws when its material resource goes null
-        // while Android recreates the activity; the sidebar is desktop-only.
-        if (OperatingSystem.IsAndroid() && SidebarAcrylic.Parent is Panel panel)
-            panel.Children.Remove(SidebarAcrylic);
     }
 
     private MainViewModel? ViewModel => DataContext as MainViewModel;
 
-    private void NavDevices_Click(object? sender, RoutedEventArgs e) => Select(0);
+    private void NavHome_Click(object? sender, RoutedEventArgs e) => Select(0);
 
-    private void NavShare_Click(object? sender, RoutedEventArgs e) => Select(1);
+    private void NavDevices_Click(object? sender, RoutedEventArgs e) => Select(1);
 
     private void NavSettings_Click(object? sender, RoutedEventArgs e) => Select(2);
 
@@ -40,7 +36,7 @@ public partial class ControlCenterView : UserControl
             viewModel.SelectedTabIndex = index;
             // The detail sheet belongs to the device page; leaving it would
             // otherwise leave the panel open when the user comes back.
-            if (index != 0)
+            if (index != 1)
                 viewModel.DeviceList.CloseDeviceDetail();
         }
     }

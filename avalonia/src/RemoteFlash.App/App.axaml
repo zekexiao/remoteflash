@@ -10,57 +10,61 @@
            styles and views use. -->
       <ResourceDictionary.ThemeDictionaries>
         <ResourceDictionary x:Key="Light">
+          <Color x:Key="MonoAccentColor">#171717</Color>
+          <Color x:Key="MonoAccentHoverColor">#353535</Color>
+          <Color x:Key="MonoAccentPressedColor">#000000</Color>
+          <Color x:Key="MonoAccentDisabledColor">#838383</Color>
+          <Color x:Key="MonoAccentForegroundColor">#FFFFFF</Color>
           <SolidColorBrush x:Key="AppBackgroundBrush" Color="#FFFFFF" />
-          <SolidColorBrush x:Key="SidebarBrush" Color="#F3F4F7" />
+          <SolidColorBrush x:Key="SidebarBrush" Color="#FAFAFA" />
           <SolidColorBrush x:Key="SurfaceBrush" Color="#FFFFFF" />
-          <SolidColorBrush x:Key="SurfaceRaisedBrush" Color="#F6F6F8" />
-          <SolidColorBrush x:Key="ConnectionStatusBrush" Color="#F5FFFFFF" />
+          <SolidColorBrush x:Key="SurfaceRaisedBrush" Color="#FAFAFA" />
+          <SolidColorBrush x:Key="ConnectionStatusBrush" Color="#FFFFFF" />
           <SolidColorBrush x:Key="ControlFillBrush" Color="#0D000000" />
           <SolidColorBrush x:Key="ControlHoverBrush" Color="#14000000" />
           <SolidColorBrush x:Key="ControlPressedBrush" Color="#1F000000" />
-          <SolidColorBrush x:Key="HairlineBrush" Color="#16000000" />
-          <SolidColorBrush x:Key="HairlineStrongBrush" Color="#29000000" />
-          <SolidColorBrush x:Key="TextBrush" Color="#1D1D1F" />
-          <SolidColorBrush x:Key="SecondaryTextBrush" Color="#58585D" />
-          <SolidColorBrush x:Key="MutedTextBrush" Color="#8E8E93" />
-          <SolidColorBrush x:Key="DisabledTextBrush" Color="#A3A3A8" />
-          <SolidColorBrush x:Key="NavTextBrush" Color="#1D1D1F" />
-          <SolidColorBrush x:Key="NavSelectedBrush" Color="#1C0A7AFF" />
-          <SolidColorBrush x:Key="NavSelectedTextBrush" Color="#0A7AFF" />
-          <SolidColorBrush x:Key="AccentBrush" Color="#0A7AFF" />
-          <SolidColorBrush x:Key="AccentHoverBrush" Color="#1E88FF" />
-          <SolidColorBrush x:Key="AccentPressedBrush" Color="#0066DB" />
-          <SolidColorBrush x:Key="AccentDisabledBrush" Color="#A9CDFF" />
-          <SolidColorBrush x:Key="AccentSoftBrush" Color="#1C0A7AFF" />
+          <SolidColorBrush x:Key="HairlineBrush" Color="#E6E6E7" />
+          <SolidColorBrush x:Key="HairlineStrongBrush" Color="#DCDCDF" />
+          <SolidColorBrush x:Key="TextBrush" Color="#171717" />
+          <SolidColorBrush x:Key="SecondaryTextBrush" Color="#555558" />
+          <SolidColorBrush x:Key="MutedTextBrush" Color="#707074" />
+          <SolidColorBrush x:Key="DisabledTextBrush" Color="#828286" />
+          <SolidColorBrush x:Key="NavTextBrush" Color="#626266" />
+          <SolidColorBrush x:Key="NavSelectedBrush" Color="#EDEDEE" />
+          <SolidColorBrush x:Key="NavSelectedTextBrush" Color="#171717" />
+          <SolidColorBrush x:Key="AccentBrush" Color="#171717" />
+          <SolidColorBrush x:Key="AccentHoverBrush" Color="#353535" />
+          <SolidColorBrush x:Key="AccentPressedBrush" Color="#000000" />
+          <SolidColorBrush x:Key="AccentDisabledBrush" Color="#838383" />
+          <SolidColorBrush x:Key="AccentSoftBrush" Color="#EDEDEE" />
           <SolidColorBrush x:Key="AccentForegroundBrush" Color="#FFFFFF" />
-          <SolidColorBrush x:Key="DangerBrush" Color="#DC342B" />
+          <SolidColorBrush x:Key="DangerBrush" Color="#B42318" />
           <SolidColorBrush x:Key="DangerHoverBrush" Color="#E5483F" />
           <SolidColorBrush x:Key="DangerPressedBrush" Color="#C22B23" />
           <SolidColorBrush x:Key="DangerSoftBrush" Color="#1ADC342B" />
           <SolidColorBrush x:Key="DangerForegroundBrush" Color="#FFFFFF" />
-          <SolidColorBrush x:Key="SuccessBrush" Color="#23A046" />
+          <SolidColorBrush x:Key="SuccessBrush" Color="#087647" />
           <SolidColorBrush x:Key="SuccessSoftBrush" Color="#1F23A046" />
-          <SolidColorBrush x:Key="WarningBrush" Color="#D97E00" />
+          <SolidColorBrush x:Key="WarningBrush" Color="#915000" />
           <SolidColorBrush x:Key="WarningSoftBrush" Color="#1FD97E00" />
           <SolidColorBrush x:Key="ScrimBrush" Color="#4D000000" />
-          <BoxShadows x:Key="CardShadow">0 1 2 0 #0D000000, 0 8 18 -12 #24000000</BoxShadows>
-          <BoxShadows x:Key="SheetShadow">0 30 70 -24 #73101E32, 0 8 20 -10 #40101E32</BoxShadows>
+          <BoxShadows x:Key="CardShadow">0 1 2 0 #08000000</BoxShadows>
+          <BoxShadows x:Key="SheetShadow">0 12 32 -8 #30000000, 0 2 6 0 #0D000000</BoxShadows>
 
-          <!-- Sidebar vibrancy: a light tint over whatever is behind the window,
-               kept brighter than the page so the two read as different surfaces. -->
+          <!-- Keep the legacy material key opaque for existing sidebar consumers. -->
           <ExperimentalAcrylicMaterial x:Key="SidebarAcrylicMaterial"
                                         BackgroundSource="Digger"
-                                        TintColor="#F4F5F8" TintOpacity="0.86"
-                                        FallbackColor="#F3F4F7" MaterialOpacity="1" />
+                                        TintColor="#FAFAFA" TintOpacity="1"
+                                        FallbackColor="#FAFAFA" MaterialOpacity="1" />
 
           <!-- Fluent internals follow the same palette. -->
-          <Color x:Key="SystemAccentColor">#0A7AFF</Color>
-          <Color x:Key="SystemAccentColorLight1">#1E88FF</Color>
-          <Color x:Key="SystemAccentColorLight2">#4DA3FF</Color>
-          <Color x:Key="SystemAccentColorLight3">#7DBBFF</Color>
-          <Color x:Key="SystemAccentColorDark1">#0066DB</Color>
-          <Color x:Key="SystemAccentColorDark2">#0052B0</Color>
-          <Color x:Key="SystemAccentColorDark3">#003E86</Color>
+          <Color x:Key="SystemAccentColor">#171717</Color>
+          <Color x:Key="SystemAccentColorLight1">#353535</Color>
+          <Color x:Key="SystemAccentColorLight2">#484848</Color>
+          <Color x:Key="SystemAccentColorLight3">#606060</Color>
+          <Color x:Key="SystemAccentColorDark1">#111111</Color>
+          <Color x:Key="SystemAccentColorDark2">#090909</Color>
+          <Color x:Key="SystemAccentColorDark3">#000000</Color>
           <SolidColorBrush x:Key="ButtonBackground" Color="#FFFFFF" />
           <SolidColorBrush x:Key="ButtonForeground" Color="#1D1D1F" />
           <SolidColorBrush x:Key="ButtonBorderBrush" Color="#29000000" />
@@ -72,7 +76,7 @@
           <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#1D1D1F" />
           <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="#F6F6F8" />
           <SolidColorBrush x:Key="ButtonBorderBrushDisabled" Color="#16000000" />
-          <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="#A3A3A8" />
+          <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="#828286" />
           <SolidColorBrush x:Key="RepeatButtonBackgroundPointerOver" Color="#14000000" />
           <SolidColorBrush x:Key="RepeatButtonBackgroundPressed" Color="#1F000000" />
           <SolidColorBrush x:Key="ComboBoxDropDownBackground" Color="#FFFFFF" />
@@ -89,10 +93,10 @@
           <SolidColorBrush x:Key="ToggleSwitchStrokeOffPressed" Color="Transparent" />
           <SolidColorBrush x:Key="ToggleSwitchStrokeOffDisabled" Color="Transparent" />
           <Thickness x:Key="ToggleSwitchOuterBorderStrokeThickness">0</Thickness>
-          <SolidColorBrush x:Key="ToggleSwitchFillOn" Color="#0A7AFF" />
-          <SolidColorBrush x:Key="ToggleSwitchFillOnPointerOver" Color="#1E88FF" />
-          <SolidColorBrush x:Key="ToggleSwitchFillOnPressed" Color="#0066DB" />
-          <SolidColorBrush x:Key="ToggleSwitchFillOnDisabled" Color="#A9CDFF" />
+          <SolidColorBrush x:Key="ToggleSwitchFillOn" Color="#171717" />
+          <SolidColorBrush x:Key="ToggleSwitchFillOnPointerOver" Color="#353535" />
+          <SolidColorBrush x:Key="ToggleSwitchFillOnPressed" Color="#000000" />
+          <SolidColorBrush x:Key="ToggleSwitchFillOnDisabled" Color="#838383" />
           <SolidColorBrush x:Key="ToggleSwitchStrokeOn" Color="Transparent" />
           <SolidColorBrush x:Key="ToggleSwitchStrokeOnPointerOver" Color="Transparent" />
           <SolidColorBrush x:Key="ToggleSwitchStrokeOnPressed" Color="Transparent" />
@@ -114,29 +118,34 @@
         </ResourceDictionary>
 
         <ResourceDictionary x:Key="Dark">
-          <SolidColorBrush x:Key="AppBackgroundBrush" Color="#1B1B1D" />
-          <SolidColorBrush x:Key="SidebarBrush" Color="#2C2C30" />
-          <SolidColorBrush x:Key="SurfaceBrush" Color="#252527" />
-          <SolidColorBrush x:Key="SurfaceRaisedBrush" Color="#2F2F32" />
-          <SolidColorBrush x:Key="ConnectionStatusBrush" Color="#F52F2F32" />
+          <Color x:Key="MonoAccentColor">#F4F4F5</Color>
+          <Color x:Key="MonoAccentHoverColor">#DDDDDF</Color>
+          <Color x:Key="MonoAccentPressedColor">#C8C8CB</Color>
+          <Color x:Key="MonoAccentDisabledColor">#85858C</Color>
+          <Color x:Key="MonoAccentForegroundColor">#171717</Color>
+          <SolidColorBrush x:Key="AppBackgroundBrush" Color="#101113" />
+          <SolidColorBrush x:Key="SidebarBrush" Color="#121315" />
+          <SolidColorBrush x:Key="SurfaceBrush" Color="#16171A" />
+          <SolidColorBrush x:Key="SurfaceRaisedBrush" Color="#202125" />
+          <SolidColorBrush x:Key="ConnectionStatusBrush" Color="#16171A" />
           <SolidColorBrush x:Key="ControlFillBrush" Color="#12FFFFFF" />
           <SolidColorBrush x:Key="ControlHoverBrush" Color="#1CFFFFFF" />
           <SolidColorBrush x:Key="ControlPressedBrush" Color="#26FFFFFF" />
-          <SolidColorBrush x:Key="HairlineBrush" Color="#17FFFFFF" />
-          <SolidColorBrush x:Key="HairlineStrongBrush" Color="#2EFFFFFF" />
-          <SolidColorBrush x:Key="TextBrush" Color="#F5F5F7" />
-          <SolidColorBrush x:Key="SecondaryTextBrush" Color="#A9A9AE" />
-          <SolidColorBrush x:Key="MutedTextBrush" Color="#7E7E84" />
-          <SolidColorBrush x:Key="DisabledTextBrush" Color="#6E6E73" />
-          <SolidColorBrush x:Key="NavTextBrush" Color="#F5F5F7" />
-          <SolidColorBrush x:Key="NavSelectedBrush" Color="#2E3D94FF" />
-          <SolidColorBrush x:Key="NavSelectedTextBrush" Color="#3D94FF" />
-          <SolidColorBrush x:Key="AccentBrush" Color="#3D94FF" />
-          <SolidColorBrush x:Key="AccentHoverBrush" Color="#5AA9FF" />
-          <SolidColorBrush x:Key="AccentPressedBrush" Color="#2A7FE8" />
-          <SolidColorBrush x:Key="AccentDisabledBrush" Color="#2F425C" />
-          <SolidColorBrush x:Key="AccentSoftBrush" Color="#2E3D94FF" />
-          <SolidColorBrush x:Key="AccentForegroundBrush" Color="#FFFFFF" />
+          <SolidColorBrush x:Key="HairlineBrush" Color="#292A2F" />
+          <SolidColorBrush x:Key="HairlineStrongBrush" Color="#36373D" />
+          <SolidColorBrush x:Key="TextBrush" Color="#F4F4F5" />
+          <SolidColorBrush x:Key="SecondaryTextBrush" Color="#BDBDC4" />
+          <SolidColorBrush x:Key="MutedTextBrush" Color="#A0A1AB" />
+          <SolidColorBrush x:Key="DisabledTextBrush" Color="#85858C" />
+          <SolidColorBrush x:Key="NavTextBrush" Color="#A0A1AB" />
+          <SolidColorBrush x:Key="NavSelectedBrush" Color="#26272D" />
+          <SolidColorBrush x:Key="NavSelectedTextBrush" Color="#F4F4F5" />
+          <SolidColorBrush x:Key="AccentBrush" Color="#F4F4F5" />
+          <SolidColorBrush x:Key="AccentHoverBrush" Color="#DDDDDF" />
+          <SolidColorBrush x:Key="AccentPressedBrush" Color="#C8C8CB" />
+          <SolidColorBrush x:Key="AccentDisabledBrush" Color="#85858C" />
+          <SolidColorBrush x:Key="AccentSoftBrush" Color="#26272D" />
+          <SolidColorBrush x:Key="AccentForegroundBrush" Color="#171717" />
           <SolidColorBrush x:Key="DangerBrush" Color="#FF5A50" />
           <SolidColorBrush x:Key="DangerHoverBrush" Color="#FF6E65" />
           <SolidColorBrush x:Key="DangerPressedBrush" Color="#E0483F" />
@@ -147,22 +156,22 @@
           <SolidColorBrush x:Key="WarningBrush" Color="#FFB020" />
           <SolidColorBrush x:Key="WarningSoftBrush" Color="#29FFB020" />
           <SolidColorBrush x:Key="ScrimBrush" Color="#66000000" />
-          <BoxShadows x:Key="CardShadow">0 1 2 0 #4D000000, 0 8 18 -12 #80000000</BoxShadows>
+          <BoxShadows x:Key="CardShadow">0 1 2 0 #33000000</BoxShadows>
           <BoxShadows x:Key="SheetShadow">0 30 70 -24 #B3000000, 0 8 20 -10 #66000000</BoxShadows>
 
           <ExperimentalAcrylicMaterial x:Key="SidebarAcrylicMaterial"
                                         BackgroundSource="Digger"
-                                        TintColor="#2C2C30" TintOpacity="0.86"
-                                        FallbackColor="#2C2C30" MaterialOpacity="1" />
+                                        TintColor="#121315" TintOpacity="1"
+                                        FallbackColor="#121315" MaterialOpacity="1" />
 
-          <Color x:Key="SystemAccentColor">#3D94FF</Color>
-          <Color x:Key="SystemAccentColorLight1">#5AA9FF</Color>
-          <Color x:Key="SystemAccentColorLight2">#7DBBFF</Color>
-          <Color x:Key="SystemAccentColorLight3">#A3CEFF</Color>
-          <Color x:Key="SystemAccentColorDark1">#2A7FE8</Color>
-          <Color x:Key="SystemAccentColorDark2">#1F66C2</Color>
-          <Color x:Key="SystemAccentColorDark3">#184E96</Color>
-          <SolidColorBrush x:Key="ButtonBackground" Color="#252527" />
+          <Color x:Key="SystemAccentColor">#F4F4F5</Color>
+          <Color x:Key="SystemAccentColorLight1">#F8F8F8</Color>
+          <Color x:Key="SystemAccentColorLight2">#FCFCFC</Color>
+          <Color x:Key="SystemAccentColorLight3">#FFFFFF</Color>
+          <Color x:Key="SystemAccentColorDark1">#DDDDDF</Color>
+          <Color x:Key="SystemAccentColorDark2">#C8C8CB</Color>
+          <Color x:Key="SystemAccentColorDark3">#BDBDC4</Color>
+          <SolidColorBrush x:Key="ButtonBackground" Color="#16171A" />
           <SolidColorBrush x:Key="ButtonForeground" Color="#F5F5F7" />
           <SolidColorBrush x:Key="ButtonBorderBrush" Color="#2EFFFFFF" />
           <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#2F2F32" />
@@ -173,10 +182,10 @@
           <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#F5F5F7" />
           <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="#1F1F21" />
           <SolidColorBrush x:Key="ButtonBorderBrushDisabled" Color="#17FFFFFF" />
-          <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="#6E6E73" />
+          <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="#85858C" />
           <SolidColorBrush x:Key="RepeatButtonBackgroundPointerOver" Color="#1CFFFFFF" />
           <SolidColorBrush x:Key="RepeatButtonBackgroundPressed" Color="#26FFFFFF" />
-          <SolidColorBrush x:Key="ComboBoxDropDownBackground" Color="#252527" />
+          <SolidColorBrush x:Key="ComboBoxDropDownBackground" Color="#16171A" />
           <SolidColorBrush x:Key="ComboBoxDropDownBorderBrush" Color="#2EFFFFFF" />
 
           <SolidColorBrush x:Key="ToggleSwitchFillOff" Color="#26FFFFFF" />
@@ -188,19 +197,19 @@
           <SolidColorBrush x:Key="ToggleSwitchStrokeOffPressed" Color="Transparent" />
           <SolidColorBrush x:Key="ToggleSwitchStrokeOffDisabled" Color="Transparent" />
           <Thickness x:Key="ToggleSwitchOuterBorderStrokeThickness">0</Thickness>
-          <SolidColorBrush x:Key="ToggleSwitchFillOn" Color="#3D94FF" />
-          <SolidColorBrush x:Key="ToggleSwitchFillOnPointerOver" Color="#5AA9FF" />
-          <SolidColorBrush x:Key="ToggleSwitchFillOnPressed" Color="#2A7FE8" />
-          <SolidColorBrush x:Key="ToggleSwitchFillOnDisabled" Color="#2F425C" />
+          <SolidColorBrush x:Key="ToggleSwitchFillOn" Color="#F4F4F5" />
+          <SolidColorBrush x:Key="ToggleSwitchFillOnPointerOver" Color="#DDDDDF" />
+          <SolidColorBrush x:Key="ToggleSwitchFillOnPressed" Color="#C8C8CB" />
+          <SolidColorBrush x:Key="ToggleSwitchFillOnDisabled" Color="#85858C" />
           <SolidColorBrush x:Key="ToggleSwitchStrokeOn" Color="Transparent" />
           <SolidColorBrush x:Key="ToggleSwitchStrokeOnPointerOver" Color="Transparent" />
           <SolidColorBrush x:Key="ToggleSwitchStrokeOnPressed" Color="Transparent" />
           <SolidColorBrush x:Key="ToggleSwitchStrokeOnDisabled" Color="Transparent" />
           <Thickness x:Key="ToggleSwitchOnStrokeThickness">0</Thickness>
-          <SolidColorBrush x:Key="ToggleSwitchKnobFillOn" Color="#FFFFFF" />
-          <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPointerOver" Color="#FFFFFF" />
-          <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPressed" Color="#FFFFFF" />
-          <SolidColorBrush x:Key="ToggleSwitchKnobFillOnDisabled" Color="#FFFFFF" />
+          <SolidColorBrush x:Key="ToggleSwitchKnobFillOn" Color="#171717" />
+          <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPointerOver" Color="#171717" />
+          <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPressed" Color="#171717" />
+          <SolidColorBrush x:Key="ToggleSwitchKnobFillOnDisabled" Color="#171717" />
           <SolidColorBrush x:Key="ToggleSwitchKnobFillOff" Color="#FFFFFF" />
           <SolidColorBrush x:Key="ToggleSwitchKnobFillOffPointerOver" Color="#FFFFFF" />
           <SolidColorBrush x:Key="ToggleSwitchKnobFillOffPressed" Color="#FFFFFF" />
@@ -224,13 +233,17 @@
 
       <!-- One scale for shape and size. Nothing else in the app picks its own
            corner radius or control height. -->
-      <CornerRadius x:Key="ControlCornerRadius">7</CornerRadius>
-      <CornerRadius x:Key="OverlayCornerRadius">8</CornerRadius>
+      <CornerRadius x:Key="ItemRadius">4</CornerRadius>
+      <CornerRadius x:Key="ControlRadius">8</CornerRadius>
+      <CornerRadius x:Key="MenuRadius">10</CornerRadius>
+      <CornerRadius x:Key="PanelRadius">12</CornerRadius>
+      <CornerRadius x:Key="ControlCornerRadius">8</CornerRadius>
+      <CornerRadius x:Key="OverlayCornerRadius">10</CornerRadius>
       <CornerRadius x:Key="TextControlCornerRadius">8</CornerRadius>
       <Thickness x:Key="ButtonPadding">14,0</Thickness>
-      <x:Double x:Key="TextControlThemeMinHeight">32</x:Double>
+      <x:Double x:Key="TextControlThemeMinHeight">36</x:Double>
       <Thickness x:Key="TextControlThemePadding">12,6</Thickness>
-      <x:Double x:Key="ComboBoxMinHeight">32</x:Double>
+      <x:Double x:Key="ComboBoxMinHeight">36</x:Double>
       <Thickness x:Key="ComboBoxPadding">12,6,0,6</Thickness>
       <Thickness x:Key="ComboBoxDropdownBorderPadding">4</Thickness>
       <Thickness x:Key="ComboBoxDropdownBorderThickness">1</Thickness>

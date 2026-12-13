@@ -1,11 +1,31 @@
 <?xml version="1.0" encoding="utf-8"?>
 <root>
+  <data name="HomeDeviceList" xml:space="preserve"><value>List</value></data>
+  <data name="HomeDeviceGroups" xml:space="preserve"><value>Manage groups</value></data>
   <resheader name="resmimetype">
     <value>text/microsoft-resx</value>
   </resheader>
   <resheader name="version">
     <value>2.0</value>
   </resheader>
+  <data name="DeviceOnline" xml:space="preserve"><value>Online</value></data>
+  <data name="DeviceUnknownStatus" xml:space="preserve"><value>Status unknown</value></data>
+  <data name="DeviceUngrouped" xml:space="preserve"><value>Ungrouped</value></data>
+  <data name="DeviceLanHint" xml:space="preserve"><value>IP or IP:port (default 47800)</value></data>
+  <data name="DeviceDuplicate" xml:space="preserve"><value>That target is already saved.</value></data>
+  <data name="DeviceRemoveGroup" xml:space="preserve"><value>Delete group</value></data>
+  <data name="DeviceRenameGroup" xml:space="preserve"><value>Rename group</value></data>
+  <data name="DeviceNewGroup" xml:space="preserve"><value>New group</value></data>
+  <data name="DeviceGroupInvalid" xml:space="preserve"><value>Enter a unique group name.</value></data>
+  <data name="DeviceSelectFirst" xml:space="preserve"><value>Select visible devices and a destination group.</value></data>
+  <data name="DeviceEdit" xml:space="preserve"><value>Edit device</value></data>
+  <data name="DeviceApply" xml:space="preserve"><value>Save</value></data>
+  <data name="DeviceOnlyOnline" xml:space="preserve"><value>Online only</value></data>
+  <data name="DeviceCardView" xml:space="preserve"><value>Cards</value></data>
+  <data name="DeviceSelectVisible" xml:space="preserve"><value>Select all visible</value></data>
+  <data name="DeviceMove" xml:space="preserve"><value>Move to</value></data>
+  <data name="DeviceGroupDeleteHint" xml:space="preserve"><value>Devices will be ungrouped and kept.</value></data>
+  <data name="DeviceFilesAction" xml:space="preserve"><value>File assistant</value></data>
   <data name="About" xml:space="preserve">
     <value>About</value>
   </data>
@@ -96,6 +116,12 @@
   <data name="AppearanceAndDisplay" xml:space="preserve">
     <value>Appearance and display</value>
   </data>
+  <data name="PrefRemote" xml:space="preserve"><value>Remote control</value></data>
+  <data name="PrefGeneral" xml:space="preserve"><value>General</value></data>
+  <data name="PrefNetwork" xml:space="preserve"><value>Network</value></data>
+  <data name="PrefWatch" xml:space="preserve"><value>Start connections in view-only mode</value></data>
+  <data name="PrefConnection" xml:space="preserve"><value>Connection preferences</value></data>
+  <data name="PrefClearConfirm" xml:space="preserve"><value>This cannot be undone.</value></data>
   <data name="AppearanceHelp" xml:space="preserve">
     <value>Follow the system theme or select light or dark</value>
   </data>
@@ -507,6 +533,14 @@
   <data name="FileRejected" xml:space="preserve">
     <value>The host refused the file transfer</value>
   </data>
+  <data name="FilePaneLocal" xml:space="preserve"><value>Local</value></data>
+  <data name="FilePaneRemote" xml:space="preserve"><value>Remote</value></data>
+  <data name="FilePanePicked" xml:space="preserve"><value>Files selected through the system picker</value></data>
+  <data name="FilePaneCount" xml:space="preserve"><value>{0} items · {1} selected</value></data>
+  <data name="FilePaneAll" xml:space="preserve"><value>Select all</value></data>
+  <data name="FilePaneInvalid" xml:space="preserve"><value>Invalid file or folder name.</value></data>
+  <data name="FilePaneFailed" xml:space="preserve"><value>Could not queue {0} file(s). Check permissions and duplicate names.</value></data>
+  <data name="FilePaneDelete" xml:space="preserve"><value>Permanently delete “{0}” on this computer?</value></data>
   <data name="FileTransfer" xml:space="preserve">
     <value>File transfer</value>
   </data>
@@ -1631,4 +1665,12 @@ RTT {3} ms · {4} · quality {5}/1000 · loss {6:F1}%
   <data name="ControlPolicyControlledOnly" xml:space="preserve"><value>The server allows this computer to be controlled only. It cannot control other computers.</value></data>
   <data name="ControlPolicySignInRequired" xml:space="preserve"><value>Sign in to control other computers.</value></data>
   <data name="ControlPolicyMayControl" xml:space="preserve"><value>This computer may control other computers.</value></data>
+  <data name="HomeRemote" xml:space="preserve"><value>Remote connection</value></data>
+  <data name="HomeManage" xml:space="preserve"><value>Devices</value></data>
+  <data name="HomeAllDevices" xml:space="preserve"><value>All devices</value></data>
+  <data name="HomeTheme" xml:space="preserve"><value>Switch light and dark appearance</value></data>
+  <data name="HomeReveal" xml:space="preserve"><value>Show or hide password</value></data>
+  <data name="HomeLan" xml:space="preserve"><value>Local network</value></data>
+  <data name="HomeDetails" xml:space="preserve"><value>Device status</value></data>
+  <data name="HomeEmpty" xml:space="preserve"><value>Your recent devices will appear here.</value></data>
 </root>

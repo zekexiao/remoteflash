@@ -30,6 +30,32 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     public MainViewModel Main { get; }
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(GeneralSelected), nameof(RemoteSelected), nameof(SharingSelected),
+        nameof(NetworkSelected), nameof(AboutSelected))]
+    private int _selectedSection;
+
+    public bool GeneralSelected => SelectedSection == 0;
+    public bool RemoteSelected => SelectedSection == 1;
+    public bool SharingSelected => SelectedSection == 2;
+    public bool NetworkSelected => SelectedSection == 3;
+    public bool AboutSelected => SelectedSection == 4;
+
+    [RelayCommand]
+    private void SelectSection(string? index)
+    {
+        if (int.TryParse(index, out var section) && section is >= 0 and <= 4)
+            SelectedSection = section;
+    }
+
+    public void OpenNetwork() => SelectedSection = 3;
+
+    public bool DefaultWatch
+    {
+        get => Main.Settings.DefaultWatch;
+        set => SetSessionDefault(Main.Settings.DefaultWatch, value, v => Main.Settings.DefaultWatch = v);
+    }
+
     public int DefaultQuality
     {
         get => Math.Clamp(Main.Settings.DefaultQuality, 0, SessionQuality.CustomIndex);
@@ -247,7 +273,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     // carries a one-time token, and the server hands out the relay endpoint,
     // the account origin, the deployment identity and the control policy.
     public bool ShowJoinSection => IsEnterprise;
-    public bool ShowRelayLinkInput => !IsEnterprise;
+    public bool ShowRelayLinkInput => UseServer && !IsEnterprise;
     public bool ShowRelayAddressInput => UseServer && !IsEnterprise;
 
     /// <summary>

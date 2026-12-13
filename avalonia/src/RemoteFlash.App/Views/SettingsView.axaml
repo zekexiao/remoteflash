@@ -4,34 +4,166 @@
              xmlns:loc="using:RemoteFlash.App"
              x:Class="RemoteFlash.App.Views.SettingsView"
              x:DataType="vm:SettingsViewModel">
-  <ScrollViewer>
-    <StackPanel MaxWidth="900" Margin="30,26,30,30" Spacing="18">
-
-      <StackPanel Spacing="4">
-        <TextBlock Text="{x:Static loc:Strings.Settings}" Classes="title" />
-        <TextBlock Text="{Binding SettingsSubtitle}" Classes="muted" />
-      </StackPanel>
-
-      <StackPanel Spacing="8">
-        <TextBlock Text="{x:Static loc:Strings.AppearanceAndDisplay}" Classes="grp" />
+  <UserControl.Styles>
+    <Style Selector="Border.card, Border.card.pad">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="CornerRadius" Value="0" />
+      <Setter Property="BoxShadow" Value="none" />
+      <Setter Property="Padding" Value="0" />
+    </Style>
+    <Style Selector="TextBlock.grp">
+      <Setter Property="FontSize" Value="15" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Margin" Value="0,12,0,4" />
+    </Style>
+    <Style Selector="TextBlock.subtitle, TextBlock.section">
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="FontWeight" Value="Normal" />
+    </Style>
+    <Style Selector="Button, Button.sm, ComboBox, TextBox">
+      <Setter Property="Height" Value="36" />
+      <Setter Property="MinHeight" Value="36" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="ComboBox, TextBox">
+      <Setter Property="Width" Value="200" />
+      <Setter Property="HorizontalAlignment" Value="Right" />
+    </Style>
+    <Style Selector="Button, Button.sm">
+      <Setter Property="MinWidth" Value="96" />
+      <Setter Property="HorizontalAlignment" Value="Left" />
+      <Setter Property="Padding" Value="14,0" />
+    </Style>
+    <Style Selector="ToggleSwitch">
+      <Setter Property="MinHeight" Value="36" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="HorizontalAlignment" Value="Right" />
+    </Style>
+    <Style Selector="Button.pref">
+      <Setter Property="Padding" Value="10,0" />
+      <Setter Property="MinHeight" Value="44" />
+      <Setter Property="Height" Value="44" />
+      <Setter Property="MinWidth" Value="0" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0,0,0,2" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="CornerRadius" Value="0" />
+    </Style>
+    <Style Selector="Button.pref.active">
+      <Setter Property="BorderBrush" Value="{DynamicResource TextBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="Border.listrow">
+      <Setter Property="Padding" Value="0,10" />
+      <Setter Property="MinHeight" Value="56" />
+      <Setter Property="BorderThickness" Value="0,0,0,1" />
+    </Style>
+    <Style Selector="TextBlock.subtitle, TextBlock.secondary, TextBlock.section">
+      <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+    <Style Selector="Button.preview">
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="Padding" Value="5" />
+      <Setter Property="Height" Value="146" />
+      <Setter Property="MinWidth" Value="0" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="{DynamicResource HairlineBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="{DynamicResource ControlRadius}" />
+    </Style>
+    <Style Selector="Button.preview.active">
+      <Setter Property="BorderBrush" Value="{DynamicResource TextBrush}" />
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+    <Style Selector="Grid.phone Button, Grid.phone ComboBox, Grid.phone TextBox, Grid.phone ToggleSwitch">
+      <Setter Property="MinHeight" Value="40" />
+      <Setter Property="Height" Value="40" />
+    </Style>
+    <Style Selector="WrapPanel > Button">
+      <Setter Property="Margin" Value="0,0,8,8" />
+    </Style>
+    <Style Selector="Grid > TextBlock.section">
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Grid.phone ComboBox, Grid.phone TextBox">
+      <Setter Property="Width" Value="150" />
+      <Setter Property="MinWidth" Value="0" />
+    </Style>
+    <Style Selector="Grid.phone Button.preview">
+      <Setter Property="Height" Value="126" />
+    </Style>
+    <Style Selector="Border.previewWindow">
+      <Setter Property="Height" Value="102" />
+    </Style>
+    <Style Selector="Grid.phone Border.previewWindow">
+      <Setter Property="Height" Value="82" />
+    </Style>
+    <Style Selector="Grid.phone Button.pref">
+      <Setter Property="MinHeight" Value="44" />
+      <Setter Property="Height" Value="44" />
+      <Setter Property="Padding" Value="8,0" />
+    </Style>
+  </UserControl.Styles>
+  <Grid x:Name="SettingsLayout" RowDefinitions="Auto,Auto,*" MaxWidth="800" HorizontalAlignment="Left" Margin="24,20,24,0" Classes.phone="{Binding Main.IsAndroid}">
+    <TextBlock Text="{x:Static loc:Strings.Settings}" FontSize="24" FontWeight="SemiBold" Margin="0,0,0,14" />
+    <Border Grid.Row="1" BorderBrush="{DynamicResource HairlineBrush}" BorderThickness="0,0,0,1">
+      <WrapPanel>
+        <Button Classes="pref" Classes.active="{Binding GeneralSelected}" Content="{x:Static loc:Strings.PrefGeneral}" Command="{Binding SelectSectionCommand}" CommandParameter="0" />
+        <Button Classes="pref" Classes.active="{Binding RemoteSelected}" Content="{x:Static loc:Strings.PrefRemote}" Command="{Binding SelectSectionCommand}" CommandParameter="1" />
+        <Button Classes="pref" Classes.active="{Binding SharingSelected}" Content="{x:Static loc:Strings.LocalSharing}" Command="{Binding SelectSectionCommand}" CommandParameter="2" IsVisible="{Binding Main.Sharing.CanShareHost}" />
+        <Button Classes="pref" Classes.active="{Binding NetworkSelected}" Content="{x:Static loc:Strings.PrefNetwork}" Command="{Binding SelectSectionCommand}" CommandParameter="3" />
+        <Button Classes="pref" Classes.active="{Binding AboutSelected}" Content="{x:Static loc:Strings.About}" Command="{Binding SelectSectionCommand}" CommandParameter="4" />
+      </WrapPanel>
+    </Border>
+  <ScrollViewer Grid.Row="2" x:Name="SectionScroll" HorizontalScrollBarVisibility="Disabled" Padding="0,0,16,0">
+    <StackPanel Margin="0,18,0,28" Spacing="18">
+      <StackPanel Spacing="8" IsVisible="{Binding GeneralSelected}">
+        <TextBlock Text="{x:Static loc:Strings.Appearance}" Classes="grp" />
         <Border Classes="card">
           <StackPanel Margin="0,-1,0,0">
             <Border Classes="listrow">
-              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="14">
-                <StackPanel Grid.Column="0" Spacing="1" VerticalAlignment="Center">
-                  <TextBlock Text="{x:Static loc:Strings.Appearance}" Classes="subtitle" />
-                  <TextBlock Text="{x:Static loc:Strings.AppearanceHelp}" Classes="secondary" TextWrapping="Wrap" />
-                </StackPanel>
-                <Border Grid.Column="1" Classes="segmentGroup" VerticalAlignment="Center">
-                  <StackPanel Orientation="Horizontal" Spacing="2">
-                    <Button Classes="segment" Classes.active="{Binding IsAppearanceSystem}" Content="{x:Static loc:Strings.FollowSystem}"
-                            Command="{Binding SetAppearanceCommand}" CommandParameter="0" />
-                    <Button Classes="segment" Classes.active="{Binding IsAppearanceLight}" Content="{x:Static loc:Strings.Light}"
-                            Command="{Binding SetAppearanceCommand}" CommandParameter="1" />
-                    <Button Classes="segment" Classes.active="{Binding IsAppearanceDark}" Content="{x:Static loc:Strings.Dark}"
-                            Command="{Binding SetAppearanceCommand}" CommandParameter="2" />
+              <Grid ColumnDefinitions="*,*,*" ColumnSpacing="12">
+                <Button Classes="preview" Classes.active="{Binding IsAppearanceLight}" Command="{Binding SetAppearanceCommand}" CommandParameter="1">
+                  <StackPanel Spacing="5">
+                    <Border Classes="previewWindow" CornerRadius="{DynamicResource ItemRadius}" Background="#F5F5F5" ClipToBounds="True">
+                      <Grid RowDefinitions="16,*" ColumnDefinitions="28,*">
+                        <Border Grid.ColumnSpan="2" Background="#E8E8E8"><StackPanel Orientation="Horizontal" Spacing="3" Margin="6,6"><Ellipse Width="4" Height="4" Fill="#B8B8B8" /><Ellipse Width="4" Height="4" Fill="#B8B8B8" /><Ellipse Width="4" Height="4" Fill="#B8B8B8" /></StackPanel></Border>
+                        <Border Grid.Row="1" Background="#ECECEC"><StackPanel Margin="6,10" Spacing="8"><Rectangle Height="3" Fill="#BDBDBD" /><Rectangle Height="3" Fill="#CDCDCD" /><Rectangle Height="3" Fill="#CDCDCD" /></StackPanel></Border>
+                        <StackPanel Grid.Row="1" Grid.Column="1" Margin="10" Spacing="7"><Rectangle Width="40" Height="5" Fill="#555555" HorizontalAlignment="Left" /><Rectangle Height="3" Fill="#DDDDDD" /><Border Height="23" Background="White" BorderBrush="#DDDDDD" BorderThickness="1" CornerRadius="3" /><Rectangle Height="3" Fill="#DDDDDD" Margin="0,0,14,0" /></StackPanel>
+                      </Grid>
+                    </Border>
+                    <TextBlock HorizontalAlignment="Center" Text="{x:Static loc:Strings.Light}" />
                   </StackPanel>
-                </Border>
+                </Button>
+                <Button Grid.Column="1" Classes="preview" Classes.active="{Binding IsAppearanceDark}" Command="{Binding SetAppearanceCommand}" CommandParameter="2">
+                  <StackPanel Spacing="5">
+                    <Border Classes="previewWindow" CornerRadius="{DynamicResource ItemRadius}" Background="#202020" ClipToBounds="True">
+                      <Grid RowDefinitions="16,*" ColumnDefinitions="28,*">
+                        <Border Grid.ColumnSpan="2" Background="#353535"><StackPanel Orientation="Horizontal" Spacing="3" Margin="6,6"><Ellipse Width="4" Height="4" Fill="#777777" /><Ellipse Width="4" Height="4" Fill="#777777" /><Ellipse Width="4" Height="4" Fill="#777777" /></StackPanel></Border>
+                        <Border Grid.Row="1" Background="#292929"><StackPanel Margin="6,10" Spacing="8"><Rectangle Height="3" Fill="#999999" /><Rectangle Height="3" Fill="#555555" /><Rectangle Height="3" Fill="#555555" /></StackPanel></Border>
+                        <StackPanel Grid.Row="1" Grid.Column="1" Margin="10" Spacing="7"><Rectangle Width="40" Height="5" Fill="#EEEEEE" HorizontalAlignment="Left" /><Rectangle Height="3" Fill="#484848" /><Border Height="23" Background="#303030" BorderBrush="#484848" BorderThickness="1" CornerRadius="3" /><Rectangle Height="3" Fill="#484848" Margin="0,0,14,0" /></StackPanel>
+                      </Grid>
+                    </Border>
+                    <TextBlock HorizontalAlignment="Center" Text="{x:Static loc:Strings.Dark}" />
+                  </StackPanel>
+                </Button>
+                <Button Grid.Column="2" Classes="preview" Classes.active="{Binding IsAppearanceSystem}" Command="{Binding SetAppearanceCommand}" CommandParameter="0">
+                  <StackPanel Spacing="5">
+                    <Border Classes="previewWindow" CornerRadius="{DynamicResource ItemRadius}" ClipToBounds="True">
+                      <Border.Background><LinearGradientBrush StartPoint="0%,0%" EndPoint="100%,0%"><GradientStop Color="#F5F5F5" Offset="0.5" /><GradientStop Color="#202020" Offset="0.5" /></LinearGradientBrush></Border.Background>
+                      <Grid RowDefinitions="16,*" ColumnDefinitions="28,*">
+                        <Border Grid.ColumnSpan="2" Background="#777777"><StackPanel Orientation="Horizontal" Spacing="3" Margin="6,6"><Ellipse Width="4" Height="4" Fill="#BBBBBB" /><Ellipse Width="4" Height="4" Fill="#BBBBBB" /><Ellipse Width="4" Height="4" Fill="#BBBBBB" /></StackPanel></Border>
+                        <Border Grid.Row="1" Background="#ECECEC"><StackPanel Margin="6,10" Spacing="8"><Rectangle Height="3" Fill="#BDBDBD" /><Rectangle Height="3" Fill="#CDCDCD" /><Rectangle Height="3" Fill="#CDCDCD" /></StackPanel></Border>
+                        <StackPanel Grid.Row="1" Grid.Column="1" Margin="10" Spacing="7"><Rectangle Width="40" Height="5" Fill="#999999" HorizontalAlignment="Left" /><Rectangle Height="3" Fill="#777777" /><Border Height="23" BorderBrush="#999999" BorderThickness="1" CornerRadius="3" /><Rectangle Height="3" Fill="#777777" Margin="0,0,14,0" /></StackPanel>
+                      </Grid>
+                    </Border>
+                    <TextBlock HorizontalAlignment="Center" Text="{x:Static loc:Strings.FollowSystem}" />
+                  </StackPanel>
+                </Button>
               </Grid>
             </Border>
             <Border Classes="listrow">
@@ -49,9 +181,8 @@
         </Border>
       </StackPanel>
 
-      <StackPanel Spacing="8">
+      <StackPanel Spacing="8" IsVisible="{Binding RemoteSelected}">
         <TextBlock Text="{x:Static loc:Strings.DefaultSessionOptions}" Classes="grp" />
-        <TextBlock Text="{x:Static loc:Strings.DefaultSessionOptionsHelp}" Classes="secondary" TextWrapping="Wrap" />
         <Border Classes="card">
           <StackPanel Margin="0,-1,0,0">
             <Border Classes="listrow">
@@ -62,36 +193,36 @@
                             ItemsSource="{Binding Main.RemoteSession.QualityOptions}" SelectedIndex="{Binding DefaultQuality, Mode=TwoWay}" />
                 </Grid>
 
-                <Border Background="{DynamicResource SurfaceRaisedBrush}" CornerRadius="8" Padding="14,12"
+                <Border Background="Transparent" Padding="0,8"
                         IsVisible="{Binding IsDefaultCustomQuality}">
                   <StackPanel Spacing="10">
-                    <Grid ColumnDefinitions="110,*,72" ColumnSpacing="10">
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
                       <TextBlock Grid.Column="0" Text="{x:Static loc:Strings.Bitrate}" Classes="secondary" VerticalAlignment="Center" />
                       <Slider Grid.Column="1" Minimum="0" Maximum="100" TickFrequency="1" IsSnapToTickEnabled="True"
                               VerticalAlignment="Center" Value="{Binding DefaultCustomBitrateMbps, Mode=TwoWay}" />
                       <TextBlock Grid.Column="2" Text="{Binding DefaultCustomBitrateText}" Classes="mono"
                                  FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center" />
                     </Grid>
-                    <Grid ColumnDefinitions="*,12,*,12,*">
-                      <StackPanel Grid.Column="0" Spacing="4">
+                    <StackPanel Spacing="0">
+                      <Grid ColumnDefinitions="*,Auto" MinHeight="56">
                         <TextBlock Text="{x:Static loc:Strings.FrameRate}" Classes="section" />
-                        <ComboBox HorizontalAlignment="Stretch"
+                        <ComboBox Grid.Column="1"
                                   ItemsSource="{Binding Main.RemoteSession.FpsOptions}"
                                   SelectedIndex="{Binding DefaultCustomFpsIndex, Mode=TwoWay}" />
-                      </StackPanel>
-                      <StackPanel Grid.Column="2" Spacing="4">
+                      </Grid>
+                      <Grid ColumnDefinitions="*,Auto" MinHeight="56">
                         <TextBlock Text="{x:Static loc:Strings.ColorFormat}" Classes="section" />
-                        <ComboBox HorizontalAlignment="Stretch"
+                        <ComboBox Grid.Column="1"
                                   ItemsSource="{Binding Main.RemoteSession.ChromaOptions}"
                                   SelectedIndex="{Binding DefaultCustomChromaIndex, Mode=TwoWay}" />
-                      </StackPanel>
-                      <StackPanel Grid.Column="4" Spacing="4">
+                      </Grid>
+                      <Grid ColumnDefinitions="*,Auto" MinHeight="56">
                         <TextBlock Text="{x:Static loc:Strings.Codec}" Classes="section" />
-                        <ComboBox HorizontalAlignment="Stretch"
+                        <ComboBox Grid.Column="1"
                                   ItemsSource="{Binding Main.RemoteSession.CodecOptions}"
                                   SelectedIndex="{Binding DefaultCustomCodecIndex, Mode=TwoWay}" />
-                      </StackPanel>
-                    </Grid>
+                      </Grid>
+                    </StackPanel>
                   </StackPanel>
                 </Border>
               </StackPanel>
@@ -100,7 +231,6 @@
               <Grid ColumnDefinitions="*,Auto" ColumnSpacing="14">
                 <StackPanel Grid.Column="0" Spacing="1" VerticalAlignment="Center">
                   <TextBlock Text="{x:Static loc:Strings.FloatingHud}" Classes="subtitle" />
-                  <TextBlock Text="{x:Static loc:Strings.FloatingHudHelp}" Classes="secondary" TextWrapping="Wrap" />
                 </StackPanel>
                 <ToggleSwitch Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,-12,0"
                               IsChecked="{Binding DefaultShowHud, Mode=TwoWay}" />
@@ -110,18 +240,16 @@
               <Grid ColumnDefinitions="*,Auto" ColumnSpacing="14">
                 <StackPanel Grid.Column="0" Spacing="1" VerticalAlignment="Center">
                   <TextBlock Text="{x:Static loc:Strings.ShowRemoteCursor}" Classes="subtitle" />
-                  <TextBlock Text="{x:Static loc:Strings.ShowRemoteCursorHelp}" Classes="secondary" TextWrapping="Wrap" />
                 </StackPanel>
                 <ToggleSwitch Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,-12,0"
                               AutomationProperties.Name="{x:Static loc:Strings.ShowRemoteCursor}"
                               IsChecked="{Binding DefaultShowRemoteCursor, Mode=TwoWay}" />
               </Grid>
             </Border>
-            <Border Classes="listrow">
+            <Border Classes="listrow" IsVisible="{Binding !Main.IsAndroid}">
               <Grid ColumnDefinitions="*,Auto" ColumnSpacing="14">
                 <StackPanel Grid.Column="0" Spacing="1" VerticalAlignment="Center">
                   <TextBlock Text="{x:Static loc:Strings.SyncClipboard}" Classes="subtitle" />
-                  <TextBlock Text="{x:Static loc:Strings.SyncClipboardHelp}" Classes="secondary" TextWrapping="Wrap" />
                 </StackPanel>
                 <ToggleSwitch Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,-12,0"
                               AutomationProperties.Name="{x:Static loc:Strings.SyncClipboard}"
@@ -132,6 +260,7 @@
         </Border>
       </StackPanel>
 
+      <StackPanel IsVisible="{Binding NetworkSelected}" Spacing="18">
       <StackPanel Spacing="8" IsVisible="{Binding ShowAccountSection}">
         <TextBlock Text="{x:Static loc:Strings.Account}" Classes="grp" />
         <Border Classes="card">
@@ -149,7 +278,7 @@
                   <TextBlock Text="{Binding AccountPlanLabel}" Classes="secondary" />
                   <TextBlock Text="{Binding AccountServer}" Classes="secondary" TextTrimming="CharacterEllipsis" />
                 </StackPanel>
-                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                <StackPanel Grid.Column="2" Spacing="6" VerticalAlignment="Center">
                   <Button Content="{x:Static loc:Strings.RefreshDevices}" Classes="ghost sm" Command="{Binding RefreshAccountDevicesCommand}"
                           IsEnabled="{Binding !AccountBusy}" />
                   <Button Content="{x:Static loc:Strings.SignOut}" Classes="danger sm" Command="{Binding LogoutAccountCommand}"
@@ -193,11 +322,10 @@
       </StackPanel>
 
       <!-- How computers find each other across networks. -->
-      <StackPanel Spacing="8">
+      <StackPanel Spacing="8" IsVisible="{Binding NetworkSelected}">
         <TextBlock Text="{x:Static loc:Strings.JoinAServer}" Classes="grp" />
         <Border Classes="card pad">
           <StackPanel Spacing="14">
-            <TextBlock Text="{x:Static loc:Strings.OptionalServerHelp}" Classes="secondary" TextWrapping="Wrap" />
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="14">
               <TextBlock Text="{x:Static loc:Strings.UseServerForDeviceId}" Classes="subtitle"
                          VerticalAlignment="Center" TextWrapping="Wrap" />
@@ -214,12 +342,12 @@
 
             <StackPanel Spacing="6" IsVisible="{Binding ShowRelayLinkInput}">
               <TextBlock Text="{x:Static loc:Strings.RelayConnectionStringHelp}" Classes="section" />
-              <Grid ColumnDefinitions="*,8,Auto,8,Auto">
-                <TextBox Grid.Column="0" Text="{Binding RelayLinkInput}" PasswordChar="●"
+              <WrapPanel>
+                <TextBox Margin="0,0,8,8" Text="{Binding RelayLinkInput}" PasswordChar="●"
                          PlaceholderText="{x:Static loc:Strings.RelayConnectionStringExample}" />
-                <Button Grid.Column="2" Content="{x:Static loc:Strings.Paste}" Click="PasteRelayLink_Click" />
-                <Button Grid.Column="4" Content="{x:Static loc:Strings.FillIn}" Command="{Binding ApplyRelayLinkFromInputCommand}" />
-              </Grid>
+                <Button Content="{x:Static loc:Strings.Paste}" Click="PasteRelayLink_Click" />
+                <Button Content="{x:Static loc:Strings.FillIn}" Command="{Binding ApplyRelayLinkFromInputCommand}" />
+              </WrapPanel>
               <TextBlock Text="{Binding RelayLinkStatus}" Classes="muted" TextWrapping="Wrap" />
             </StackPanel>
 
@@ -229,12 +357,12 @@
             <StackPanel Spacing="6" IsVisible="{Binding ShowJoinSection}">
               <TextBlock Text="{x:Static loc:Strings.RegistrationLink}" Classes="section" />
               <TextBlock Text="{x:Static loc:Strings.RegistrationLinkHelp}" Classes="muted" TextWrapping="Wrap" />
-              <Grid ColumnDefinitions="*,8,Auto">
-                <TextBox Grid.Column="0" Text="{Binding JoinLinkInput}" PasswordChar="●"
+              <WrapPanel>
+                <TextBox Margin="0,0,8,8" Text="{Binding JoinLinkInput}" PasswordChar="●"
                          PlaceholderText="{x:Static loc:Strings.RegistrationLinkExample}" />
-                <Button Grid.Column="2" Content="{x:Static loc:Strings.JoinServer}" Classes="primary"
-                        Command="{Binding JoinServerCommand}" IsEnabled="{Binding !JoinBusy}" />
-              </Grid>
+                <Button Content="{x:Static loc:Strings.JoinServer}" Classes="primary"
+                         Command="{Binding JoinServerCommand}" IsEnabled="{Binding !JoinBusy}" />
+              </WrapPanel>
               <TextBlock Text="{Binding JoinStatus}" Classes="muted" TextWrapping="Wrap" />
               <StackPanel Spacing="6">
                 <TextBlock Text="{x:Static loc:Strings.Name}" Classes="section" />
@@ -243,27 +371,26 @@
               <TextBlock Text="{Binding ControlPolicyText}" Classes="muted" TextWrapping="Wrap" />
             </StackPanel>
 
-            <StackPanel Spacing="6" IsVisible="{Binding ShowRelayAddressInput}">
+            <Grid ColumnDefinitions="*,Auto" MinHeight="56" IsVisible="{Binding ShowRelayAddressInput}">
               <TextBlock Text="{x:Static loc:Strings.RelayAddress}" Classes="section" />
-              <TextBox Text="{Binding RelayAddress}" PlaceholderText="relay.example.com" />
-            </StackPanel>
-            <StackPanel Spacing="6" IsVisible="{Binding ShowRelayKey}">
+              <TextBox Grid.Column="1" Text="{Binding RelayAddress}" PlaceholderText="relay.example.com" />
+            </Grid>
+            <Grid ColumnDefinitions="*,Auto" MinHeight="56" IsVisible="{Binding ShowRelayKey}">
               <TextBlock Text="{x:Static loc:Strings.RelayAccessKeyHelp}" Classes="section" />
-              <TextBox Text="{Binding RelayKey}" PasswordChar="●" />
-            </StackPanel>
+              <TextBox Grid.Column="1" Text="{Binding RelayKey}" PasswordChar="●" />
+            </Grid>
 
-            <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding ShowRelayAddressInput}">
+            <WrapPanel IsVisible="{Binding ShowRelayAddressInput}">
               <Button Content="{x:Static loc:Strings.TestRelay}" Command="{Binding ProbeMasterRelayCommand}"
                       IsEnabled="{Binding !RelayProbeBusy}" />
               <Button Content="{x:Static loc:Strings.CopyRelayConnectionString}" Classes="ghost" Click="CopyRelayLink_Click" />
               <TextBlock Text="{Binding RelayProbeText}" Classes="muted" VerticalAlignment="Center"
                          TextWrapping="Wrap" />
-            </StackPanel>
+            </WrapPanel>
 
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="14" IsVisible="{Binding ShowForceRelay}">
               <StackPanel Grid.Column="0" Spacing="1" VerticalAlignment="Center">
                 <TextBlock Text="{x:Static loc:Strings.ForceRelayWhenSharing}" Classes="subtitle" />
-                <TextBlock Text="{x:Static loc:Strings.SkipDirectConnection}" Classes="secondary" />
               </StackPanel>
               <ToggleSwitch Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,-12,0" IsChecked="{Binding Main.Sharing.HostForceRelay}" />
             </Grid>
@@ -271,29 +398,27 @@
         </Border>
       </StackPanel>
 
+      </StackPanel>
       <!-- Port and monitor belong to the sharing machine. Bitrate, fps, codec
            and chroma are chosen by each connected client. -->
-      <StackPanel Spacing="8" IsVisible="{Binding Main.Sharing.CanShareHost}">
+      <StackPanel Spacing="8" IsVisible="{Binding SharingSelected}">
         <TextBlock Text="{x:Static loc:Strings.LocalSharing}" Classes="grp" />
         <Border Classes="card pad">
           <StackPanel Spacing="14">
-            <TextBlock Text="{x:Static loc:Strings.HostSharingSetupHelp}"
-                       Classes="muted" TextWrapping="Wrap" />
-            <Grid ColumnDefinitions="*,12,*">
-              <StackPanel Grid.Column="0" Spacing="6">
+            <Button Content="{x:Static loc:Strings.StopSharing}" Classes="danger" IsVisible="{Binding Main.Sharing.ShareRunning}" Command="{Binding Main.Sharing.StopShareCommand}" />
+            <Button Content="{x:Static loc:Strings.StartSharing}" Classes="primary" IsVisible="{Binding !Main.Sharing.ShareRunning}" Command="{Binding Main.Sharing.StartShareCommand}" />
+            <Grid ColumnDefinitions="*,Auto" MinHeight="56">
                 <TextBlock Text="{x:Static loc:Strings.Port}" Classes="section" />
-                <TextBox Text="{Binding Main.Sharing.HostPortText}" PlaceholderText="47800" />
-              </StackPanel>
-              <StackPanel Grid.Column="2" Spacing="6">
+                <TextBox Grid.Column="1" Text="{Binding Main.Sharing.HostPortText}" PlaceholderText="47800" />
+            </Grid>
+            <Grid ColumnDefinitions="*,Auto" MinHeight="56">
                 <TextBlock Text="{x:Static loc:Strings.DisplayIndex}" Classes="section" />
-                <TextBox Text="{Binding Main.Sharing.HostMonitorText}" PlaceholderText="0" />
-              </StackPanel>
+                <TextBox Grid.Column="1" Text="{Binding Main.Sharing.HostMonitorText}" PlaceholderText="0" />
             </Grid>
 
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="14">
               <StackPanel Grid.Column="0" Spacing="1" VerticalAlignment="Center">
                 <TextBlock Text="{x:Static loc:Strings.AdaptiveBitrate}" Classes="subtitle" />
-                <TextBlock Text="{x:Static loc:Strings.AdaptiveBitrateHelp}" Classes="secondary" />
               </StackPanel>
               <ToggleSwitch Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,-12,0" IsChecked="{Binding Main.Sharing.HostAdaptive}" />
             </Grid>
@@ -305,16 +430,15 @@
               <ToggleSwitch Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,-12,0" IsChecked="{Binding Main.Sharing.TempPasswordDaily}" />
             </Grid>
 
-            <StackPanel Spacing="6">
+            <Grid ColumnDefinitions="*,Auto" MinHeight="56">
               <TextBlock Text="{x:Static loc:Strings.PermanentPasswordHelp}" Classes="section" />
-              <TextBox Text="{Binding Main.Sharing.PermanentPassword}" PasswordChar="●" PlaceholderText="{x:Static loc:Strings.Characters}"
-                       MaxWidth="320" HorizontalAlignment="Left" />
-            </StackPanel>
+              <TextBox Grid.Column="1" Text="{Binding Main.Sharing.PermanentPassword}" PasswordChar="●" PlaceholderText="{x:Static loc:Strings.Characters}" />
+            </Grid>
 
-            <StackPanel Orientation="Horizontal" Spacing="8">
+            <WrapPanel>
               <Button Content="{x:Static loc:Strings.SaveAndApply}" Classes="primary" Command="{Binding Main.Sharing.ApplyHostSettingsCommand}" />
               <Button Content="{x:Static loc:Strings.ApplyPermanentPassword}" Command="{Binding Main.Sharing.ApplyPermanentPasswordCommand}" />
-            </StackPanel>
+            </WrapPanel>
 
             <TextBlock Text="{Binding Main.Sharing.ShareError}" Classes="error"
                        IsVisible="{Binding Main.Sharing.ShareError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
@@ -323,10 +447,16 @@
         </Border>
       </StackPanel>
 
-      <StackPanel Spacing="8">
-        <TextBlock Text="{x:Static loc:Strings.Client}" Classes="grp" />
+      <StackPanel Spacing="8" IsVisible="{Binding GeneralSelected}">
+        <TextBlock Text="{x:Static loc:Strings.PrefConnection}" Classes="grp" />
         <Border Classes="card">
           <StackPanel Margin="0,-1,0,0">
+            <Border Classes="listrow">
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="14">
+                <TextBlock Text="{x:Static loc:Strings.PrefWatch}" Classes="subtitle" VerticalAlignment="Center" />
+                <ToggleSwitch Grid.Column="1" Margin="0,0,-12,0" AutomationProperties.Name="{x:Static loc:Strings.PrefWatch}" IsChecked="{Binding DefaultWatch, Mode=TwoWay}" />
+              </Grid>
+            </Border>
             <Border Classes="listrow">
               <Grid ColumnDefinitions="*,Auto" ColumnSpacing="14">
                 <StackPanel Grid.Column="0" Spacing="1" VerticalAlignment="Center">
@@ -336,29 +466,38 @@
                 <ToggleSwitch Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,-12,0" IsChecked="{Binding RememberPasswords}" />
               </Grid>
             </Border>
+          </StackPanel>
+        </Border>
+        <TextBlock Margin="0,10,0,0" Text="{x:Static loc:Strings.ClearLocalData}" Classes="grp" />
+        <Border Classes="card">
+          <StackPanel Margin="0,-1,0,0">
             <Border Classes="listrow">
-              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="14">
-                <StackPanel Grid.Column="0" Spacing="1" VerticalAlignment="Center">
-                  <TextBlock Text="{x:Static loc:Strings.ClearLocalData}" Classes="subtitle" />
-                  <TextBlock Text="{x:Static loc:Strings.ClearLocalDataHelp}" Classes="secondary" />
-                </StackPanel>
-                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                  <Button Content="{x:Static loc:Strings.ClearFingerprints}" Classes="ghost sm" Command="{Binding ClearKnownHostsCommand}" />
-                  <Button Content="{x:Static loc:Strings.ClearPassword}" Classes="ghost sm" Command="{Binding ClearSavedPasswordsCommand}" />
-                  <Button Content="{x:Static loc:Strings.ClearRecentConnections}" Classes="ghost sm" Command="{Binding Main.DeviceList.ClearRecentsCommand}" />
-                </StackPanel>
-              </Grid>
+              <WrapPanel>
+                <Button Content="{x:Static loc:Strings.ClearRecentConnections}" Classes="ghost sm" Tag="{Binding Main.DeviceList.ClearRecentsCommand}" Click="RequestClear_Click" />
+                <Button Content="{x:Static loc:Strings.ClearPassword}" Classes="ghost sm" Tag="{Binding ClearSavedPasswordsCommand}" Click="RequestClear_Click" />
+                <Button Content="{x:Static loc:Strings.ClearFingerprints}" Classes="ghost sm" Tag="{Binding ClearKnownHostsCommand}" Click="RequestClear_Click" />
+              </WrapPanel>
             </Border>
+            <StackPanel x:Name="ClearPrompt" IsVisible="False" Margin="14,0,14,12" Spacing="6">
+              <TextBlock x:Name="ClearTarget" Classes="subtitle" />
+              <TextBlock Text="{x:Static loc:Strings.PrefClearConfirm}" Classes="secondary" />
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button Content="{x:Static loc:Strings.Cancel}" Click="CancelClear_Click" />
+                <Button Content="{x:Static loc:Strings.Confirm}" Classes="danger" Click="ConfirmClear_Click" />
+              </StackPanel>
+            </StackPanel>
+            <TextBlock x:Name="ClearResult" Classes="secondary" Margin="14,0,14,12" IsVisible="False" />
           </StackPanel>
         </Border>
       </StackPanel>
 
-      <StackPanel Spacing="8">
+      <StackPanel Spacing="8" IsVisible="{Binding NetworkSelected}">
         <TextBlock Text="{x:Static loc:Strings.Proxy}" Classes="grp" />
         <Border Classes="card pad">
           <StackPanel Spacing="2">
             <CheckBox Content="{x:Static loc:Strings.UseProxyForApp}" IsChecked="{Binding Main.Proxy.UseAppProxy}" />
             <CheckBox Content="{x:Static loc:Strings.UseProxyForUpdates}" IsChecked="{Binding Main.Proxy.UseUpdateProxy}" />
+            <StackPanel Spacing="6" IsVisible="{Binding Main.Proxy.ProxyEnabled}">
             <TextBox PlaceholderText="{x:Static loc:Strings.ProxyAddressPlaceholder}"
                      Text="{Binding Main.Proxy.ProxyAddress, UpdateSourceTrigger=LostFocus}"
                      IsEnabled="{Binding Main.Proxy.ProxyEnabled}" />
@@ -368,15 +507,21 @@
                        IsVisible="{Binding Main.Proxy.InvalidProxyAddress}" />
             <TextBlock Text="{x:Static loc:Strings.AppProxyHelp}"
                        Classes="muted" TextWrapping="Wrap" />
+            </StackPanel>
           </StackPanel>
         </Border>
       </StackPanel>
 
-      <StackPanel Spacing="8">
-        <TextBlock Text="{x:Static loc:Strings.About}" Classes="grp" />
+      <StackPanel Spacing="14" IsVisible="{Binding AboutSelected}">
+        <StackPanel Orientation="Horizontal" Spacing="12">
+          <Image Source="avares://RemoteFlash.App/Assets/appicon.png" Width="52" Height="52" />
+          <StackPanel VerticalAlignment="Center">
+            <TextBlock Text="RemoteFlash" FontSize="19" FontWeight="SemiBold" />
+            <TextBlock Text="{Binding Main.AppVersion}" Classes="secondary" />
+          </StackPanel>
+        </StackPanel>
         <Border Classes="card pad">
           <StackPanel Spacing="2">
-            <TextBlock Text="{Binding Main.AppVersion, StringFormat='remoteflash {0}'}" FontSize="13" FontWeight="SemiBold" />
             <WrapPanel>
               <CheckBox Content="{x:Static loc:Strings.CheckForUpdatesAutomatically}"
                         IsChecked="{Binding Main.Updates.AutomaticChecks}" Margin="0,0,12,0" />
@@ -397,4 +542,5 @@
       </StackPanel>
     </StackPanel>
   </ScrollViewer>
+  </Grid>
 </UserControl>

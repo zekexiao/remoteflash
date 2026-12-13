@@ -1,11 +1,31 @@
 <?xml version="1.0" encoding="utf-8"?>
 <root>
+  <data name="HomeDeviceList" xml:space="preserve"><value>列表</value></data>
+  <data name="HomeDeviceGroups" xml:space="preserve"><value>管理分组</value></data>
   <resheader name="resmimetype">
     <value>text/microsoft-resx</value>
   </resheader>
   <resheader name="version">
     <value>2.0</value>
   </resheader>
+  <data name="DeviceOnline" xml:space="preserve"><value>在线</value></data>
+  <data name="DeviceUnknownStatus" xml:space="preserve"><value>状态未知</value></data>
+  <data name="DeviceUngrouped" xml:space="preserve"><value>未分组</value></data>
+  <data name="DeviceLanHint" xml:space="preserve"><value>IP 或 IP:端口（默认 47800）</value></data>
+  <data name="DeviceDuplicate" xml:space="preserve"><value>该目标已保存。</value></data>
+  <data name="DeviceRemoveGroup" xml:space="preserve"><value>删除分组</value></data>
+  <data name="DeviceRenameGroup" xml:space="preserve"><value>分组改名</value></data>
+  <data name="DeviceNewGroup" xml:space="preserve"><value>新建分组</value></data>
+  <data name="DeviceGroupInvalid" xml:space="preserve"><value>请输入不重复的分组名称。</value></data>
+  <data name="DeviceSelectFirst" xml:space="preserve"><value>请勾选可见设备并选择目标分组。</value></data>
+  <data name="DeviceEdit" xml:space="preserve"><value>编辑设备</value></data>
+  <data name="DeviceApply" xml:space="preserve"><value>保存</value></data>
+  <data name="DeviceOnlyOnline" xml:space="preserve"><value>仅在线</value></data>
+  <data name="DeviceCardView" xml:space="preserve"><value>平铺</value></data>
+  <data name="DeviceSelectVisible" xml:space="preserve"><value>全选可见</value></data>
+  <data name="DeviceMove" xml:space="preserve"><value>移动到</value></data>
+  <data name="DeviceGroupDeleteHint" xml:space="preserve"><value>组内设备将移至未分组，设备会保留。</value></data>
+  <data name="DeviceFilesAction" xml:space="preserve"><value>文件助手</value></data>
   <data name="About" xml:space="preserve">
     <value>关于</value>
   </data>
@@ -96,6 +116,12 @@
   <data name="AppearanceAndDisplay" xml:space="preserve">
     <value>外观与显示</value>
   </data>
+  <data name="PrefRemote" xml:space="preserve"><value>远程控制</value></data>
+  <data name="PrefGeneral" xml:space="preserve"><value>通用</value></data>
+  <data name="PrefNetwork" xml:space="preserve"><value>网络</value></data>
+  <data name="PrefWatch" xml:space="preserve"><value>连接后默认观看</value></data>
+  <data name="PrefConnection" xml:space="preserve"><value>连接偏好</value></data>
+  <data name="PrefClearConfirm" xml:space="preserve"><value>清除后无法恢复。</value></data>
   <data name="AppearanceHelp" xml:space="preserve">
     <value>跟随系统，或固定浅色 / 深色</value>
   </data>
@@ -507,6 +533,14 @@
   <data name="FileRejected" xml:space="preserve">
     <value>文件传输被主机拒绝</value>
   </data>
+  <data name="FilePaneLocal" xml:space="preserve"><value>本机</value></data>
+  <data name="FilePaneRemote" xml:space="preserve"><value>远端</value></data>
+  <data name="FilePanePicked" xml:space="preserve"><value>通过系统选择器授权的文件</value></data>
+  <data name="FilePaneCount" xml:space="preserve"><value>{0} 个项目 · 已选 {1} 项</value></data>
+  <data name="FilePaneAll" xml:space="preserve"><value>全选</value></data>
+  <data name="FilePaneInvalid" xml:space="preserve"><value>文件或文件夹名称无效。</value></data>
+  <data name="FilePaneFailed" xml:space="preserve"><value>有 {0} 个文件未加入队列，请检查权限和重名文件。</value></data>
+  <data name="FilePaneDelete" xml:space="preserve"><value>永久删除本机上的“{0}”？</value></data>
   <data name="FileTransfer" xml:space="preserve">
     <value>文件传输</value>
   </data>
@@ -1631,4 +1665,12 @@
   <data name="ControlPolicyControlledOnly" xml:space="preserve"><value>服务器只允许这台电脑被控，不能远程其他电脑。</value></data>
   <data name="ControlPolicySignInRequired" xml:space="preserve"><value>登录后才能远程其他电脑。</value></data>
   <data name="ControlPolicyMayControl" xml:space="preserve"><value>这台电脑可以远程其他电脑。</value></data>
+  <data name="HomeRemote" xml:space="preserve"><value>远程连接</value></data>
+  <data name="HomeManage" xml:space="preserve"><value>设备管理</value></data>
+  <data name="HomeAllDevices" xml:space="preserve"><value>全部设备</value></data>
+  <data name="HomeTheme" xml:space="preserve"><value>切换浅色与深色主题</value></data>
+  <data name="HomeReveal" xml:space="preserve"><value>显示或隐藏密码</value></data>
+  <data name="HomeLan" xml:space="preserve"><value>局域网</value></data>
+  <data name="HomeDetails" xml:space="preserve"><value>设备状态</value></data>
+  <data name="HomeEmpty" xml:space="preserve"><value>最近连接的设备会显示在这里</value></data>
 </root>

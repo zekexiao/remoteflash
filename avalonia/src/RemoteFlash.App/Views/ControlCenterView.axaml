@@ -3,140 +3,100 @@
              xmlns:loc="using:RemoteFlash.App"
              xmlns:vm="using:RemoteFlash.App.ViewModels"
              xmlns:views="using:RemoteFlash.App.Views"
-             x:Class="RemoteFlash.App.Views.ControlCenterView"
-             x:DataType="vm:MainViewModel"
-             Foreground="{DynamicResource TextBrush}">
-  <!-- No background on the root: the sidebar is acrylic and needs the window to
-       stay see-through there, so only the page column paints a surface. -->
+             x:Class="RemoteFlash.App.Views.ControlCenterView" x:DataType="vm:MainViewModel"
+             Background="{DynamicResource AppBackgroundBrush}" Foreground="{DynamicResource TextBrush}">
+  <UserControl.Styles>
+    <Style Selector="Path.icon">
+      <Setter Property="Width" Value="18" />
+      <Setter Property="Height" Value="18" />
+      <Setter Property="Stretch" Value="Uniform" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="StrokeJoin" Value="Round" />
+    </Style>
+  </UserControl.Styles>
   <Grid ColumnDefinitions="Auto,*" RowDefinitions="*,Auto">
-
-    <!-- Desktop: one column of destinations on a vibrancy sidebar that stays a
-         shade brighter than the page. -->
-    <Grid Grid.Row="0" Grid.RowSpan="2" Grid.Column="0" Width="236"
-          IsVisible="{Binding !IsAndroid}"
-          TextOptions.TextRenderingMode="Antialias">
-      <ExperimentalAcrylicBorder x:Name="SidebarAcrylic" Material="{DynamicResource SidebarAcrylicMaterial}" />
-      <Border BorderBrush="{DynamicResource HairlineBrush}" BorderThickness="0,0,1,0" />
-      <Grid RowDefinitions="Auto,*,Auto" Margin="10,14,10,12">
-        <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="10" Margin="8,6,8,14">
-          <Border Width="30" Height="30" CornerRadius="9" ClipToBounds="True">
-            <Image Source="avares://RemoteFlash.App/Assets/appicon.png" Stretch="UniformToFill" />
-          </Border>
-          <StackPanel VerticalAlignment="Center">
-            <TextBlock Text="remoteflash" FontSize="13" FontWeight="SemiBold" />
-            <TextBlock Text="{x:Static loc:Strings.RemoteDesktop}" Classes="muted" FontSize="11" />
-          </StackPanel>
+    <Border Grid.RowSpan="2" Width="210" Padding="12,20,12,14" IsVisible="{Binding !IsAndroid}"
+            Background="{DynamicResource SidebarBrush}" BorderBrush="{DynamicResource HairlineBrush}" BorderThickness="0,0,1,0">
+      <Grid RowDefinitions="Auto,*,Auto">
+        <StackPanel Orientation="Horizontal" Spacing="10" Margin="10,0,0,26">
+          <Image Source="avares://RemoteFlash.App/Assets/appicon.png" Width="30" Height="30" />
+          <TextBlock Text="RemoteFlash" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center" />
         </StackPanel>
-
-        <StackPanel Grid.Row="1">
-          <Button Classes="nav" Classes.active="{Binding IsDevicesTab}" Click="NavDevices_Click">
-            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
-              <Path Grid.Column="0" Classes="icon" Width="18" Height="18" Stretch="Uniform" VerticalAlignment="Center"
-                    StrokeJoin="Round" Data="M3 4h12v9H3z M9 13v3 M6 16h6 M17 8h4v10h-4z" />
-              <TextBlock Grid.Column="1" Text="{x:Static loc:Strings.Devices}" VerticalAlignment="Center" />
-              <TextBlock Grid.Column="2" Text="{Binding DeviceList.DeviceCountText}" FontSize="11" VerticalAlignment="Center"
-                         Foreground="{DynamicResource MutedTextBrush}" IsVisible="{Binding DeviceList.HasAnyDevices}" />
-            </Grid>
-          </Button>
-          <Button Classes="nav" Classes.active="{Binding IsShareTab}" Click="NavShare_Click"
-                  IsVisible="{Binding Sharing.CanShareHost}">
-            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
-              <Path Grid.Column="0" Classes="icon" Width="18" Height="18" Stretch="Uniform" VerticalAlignment="Center"
-                    StrokeJoin="Round" Data="M3 5h18v11H3z M12 16v4 M8 20h8 M12 12V8 M9.5 10.5 12 8l2.5 2.5" />
-              <TextBlock Grid.Column="1" Text="{x:Static loc:Strings.ShareThisComputer}" VerticalAlignment="Center" />
-              <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center"
-                          IsVisible="{Binding Sharing.ShareRunning}">
-                <Border Width="6" Height="6" CornerRadius="3" Background="{DynamicResource SuccessBrush}" />
-                <TextBlock Text="{x:Static loc:Strings.Sharing}" FontSize="11" Foreground="{DynamicResource SuccessBrush}" />
-              </StackPanel>
-            </Grid>
-          </Button>
-          <Button Classes="nav" Classes.active="{Binding IsSettingsTab}" Click="NavSettings_Click">
-            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
-              <Path Grid.Column="0" Classes="icon" Width="18" Height="18" Stretch="Uniform" VerticalAlignment="Center"
-                    StrokeJoin="Round" Data="M4 7h8 M16 7h4 M4 17h4 M12 17h8 M14 5a2 2 0 1 0 0 4 2 2 0 0 0 0-4z M10 15a2 2 0 1 0 0 4 2 2 0 0 0 0-4z" />
-              <TextBlock Grid.Column="1" Text="{x:Static loc:Strings.Settings}" VerticalAlignment="Center" />
-            </Grid>
-          </Button>
-        </StackPanel>
-
-        <StackPanel Grid.Row="2" Margin="0,10,0,0" IsVisible="{Binding Preferences.RelayEnabled}">
-          <Button Classes="nav" Click="NavSettings_Click">
-            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
-              <Border Grid.Column="0" Width="26" Height="26" CornerRadius="13" VerticalAlignment="Center"
-                      Background="{DynamicResource ControlFillBrush}">
-                <TextBlock Text="{x:Static loc:Strings.SignedOutInitial}" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center"
-                           VerticalAlignment="Center" Foreground="{DynamicResource SecondaryTextBrush}" />
-              </Border>
-              <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                <TextBlock Text="{Binding Preferences.AccountEmail}" FontSize="12" FontWeight="SemiBold"
-                           TextTrimming="CharacterEllipsis" IsVisible="{Binding Preferences.AccountSignedIn}" />
-                <TextBlock Text="{x:Static loc:Strings.NotSignedIn}" FontSize="12" FontWeight="SemiBold"
-                           IsVisible="{Binding !Preferences.AccountSignedIn}" />
-              </StackPanel>
-            </Grid>
-          </Button>
-        </StackPanel>
-      </Grid>
-    </Grid>
-
-    <!-- One page at a time. -->
-    <Border Grid.Row="0" Grid.Column="1" Background="{DynamicResource AppBackgroundBrush}">
-      <Grid RowDefinitions="Auto,*">
-        <Border Grid.Row="0" IsVisible="{Binding Updates.HasUpdate}" Classes="inset" Margin="12,8,12,0">
-          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-            <StackPanel VerticalAlignment="Center">
-              <TextBlock Text="{Binding Updates.Notice}" TextWrapping="Wrap" />
-              <TextBlock Text="{Binding Updates.Status}" Classes="muted" TextWrapping="Wrap"
-                         IsVisible="{Binding Updates.Status, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+        <StackPanel Grid.Row="1" Spacing="4">
+          <Button Classes="nav" Classes.active="{Binding IsHomeTab}" Click="NavHome_Click">
+            <StackPanel Orientation="Horizontal" Spacing="11">
+              <Path Classes="icon" Data="M3 4h18v13H3z M8 21h8 M12 17v4 M8 10h8 M13 7l3 3-3 3" />
+              <TextBlock Text="{x:Static loc:Strings.HomeRemote}" VerticalAlignment="Center" />
             </StackPanel>
-            <Button Grid.Column="1" Content="{Binding Updates.ActionText}" Click="Update_Click"
-                    VerticalAlignment="Center" IsEnabled="{Binding !Updates.Busy}" />
-          </Grid>
-        </Border>
-        <Panel Grid.Row="1" IsVisible="{Binding IsDevicesTab}">
-          <views:DevicesView DataContext="{Binding DeviceList}" />
-        </Panel>
-        <Panel Grid.Row="1" IsVisible="{Binding IsShareTab}">
-          <views:ShareView DataContext="{Binding Sharing}" />
-        </Panel>
-        <Panel Grid.Row="1" IsVisible="{Binding IsSettingsTab}">
-          <views:SettingsView DataContext="{Binding Preferences}" />
-        </Panel>
-        <Panel Grid.Row="1" IsVisible="{Binding IsShareTab}" IsHitTestVisible="False"
-               HorizontalAlignment="Right" VerticalAlignment="Bottom" MaxWidth="280" Margin="16">
-          <views:ConnectionStatusView DataContext="{Binding Sharing.LocalConnectionStatus}" />
-        </Panel>
-        <StackPanel Grid.Row="1" IsVisible="{Binding RemoteSession.ShowConnectionStatus}"
-               HorizontalAlignment="Left" VerticalAlignment="Bottom" MaxWidth="280" Margin="16">
-          <views:ConnectionStatusView DataContext="{Binding RemoteSession.RemoteConnectionStatus}" IsHitTestVisible="False" />
-          <StackPanel IsVisible="{Binding IsDevicesTab}" Orientation="Horizontal" Spacing="6">
-            <Button IsVisible="{Binding ShowEnterpriseSettings}" Command="{Binding OpenEnterpriseSettingsCommand}"
-                    Content="{x:Static loc:Strings.OpenEnterpriseSettings}" Classes="sm" />
-            <Button IsVisible="{Binding ShowEnterpriseRetry}" Command="{Binding RetryEnterpriseConnectionCommand}"
-                    Content="{x:Static loc:Strings.RetryConnection}" Classes="sm" />
-          </StackPanel>
+          </Button>
+          <Button Classes="nav" Classes.active="{Binding IsDevicesTab}" Click="NavDevices_Click">
+            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="11">
+              <Path Classes="icon" Data="M3 4h12v9H3z M9 13v3 M6 16h6 M17 8h4v10h-4z" />
+              <TextBlock Grid.Column="1" Text="{x:Static loc:Strings.HomeManage}" VerticalAlignment="Center" />
+              <TextBlock Grid.Column="2" Text="{Binding DeviceList.DeviceCountText}" Classes="section" VerticalAlignment="Center"
+                         IsVisible="{Binding DeviceList.HasAnyDevices}" />
+            </Grid>
+          </Button>
+        </StackPanel>
+        <StackPanel Grid.Row="2" Spacing="5">
+          <TextBlock Text="{Binding Preferences.AccountEmail}" Classes="muted" TextTrimming="CharacterEllipsis"
+                     Margin="12,0" IsVisible="{Binding Preferences.AccountSignedIn}" />
+          <Button Classes="nav" Classes.active="{Binding IsSettingsTab}" Click="NavSettings_Click">
+            <StackPanel Orientation="Horizontal" Spacing="11">
+              <Path Classes="icon" Data="M4 7h8 M16 7h4 M4 17h4 M12 17h8 M14 5a2 2 0 1 0 0 4 2 2 0 0 0 0-4z M10 15a2 2 0 1 0 0 4 2 2 0 0 0 0-4z" />
+              <TextBlock Text="{x:Static loc:Strings.Settings}" VerticalAlignment="Center" />
+            </StackPanel>
+          </Button>
         </StackPanel>
       </Grid>
     </Border>
-
-    <!-- Phone: destinations move to the bottom, where thumbs reach them. Only
-         controlling is possible on Android, so there is no share entry. -->
-    <Border Grid.Row="1" Grid.Column="1" IsVisible="{Binding IsAndroid}"
-            Background="{DynamicResource SidebarBrush}"
-            BorderBrush="{DynamicResource HairlineBrush}" BorderThickness="0,1,0,0" Padding="8,6">
-      <Grid ColumnDefinitions="*,*">
-        <Button Grid.Column="0" Classes="tab" Classes.active="{Binding IsDevicesTab}" Click="NavDevices_Click">
+    <Grid Grid.Column="1" RowDefinitions="Auto,*">
+      <Border IsVisible="{Binding Updates.HasUpdate}" Classes="inset" Margin="12,8,12,0">
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+          <StackPanel VerticalAlignment="Center">
+            <TextBlock Text="{Binding Updates.Notice}" TextWrapping="Wrap" />
+            <TextBlock Text="{Binding Updates.Status}" Classes="muted" TextWrapping="Wrap"
+                       IsVisible="{Binding Updates.Status, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+          </StackPanel>
+          <Button Grid.Column="1" Content="{Binding Updates.ActionText}" Click="Update_Click" VerticalAlignment="Center" IsEnabled="{Binding !Updates.Busy}" />
+        </Grid>
+      </Border>
+      <views:HomeView Grid.Row="1" IsVisible="{Binding IsHomeTab}" />
+      <Panel Grid.Row="1" IsVisible="{Binding IsDevicesTab}">
+        <views:DevicesView DataContext="{Binding DeviceList}" />
+      </Panel>
+      <Panel Grid.Row="1" IsVisible="{Binding IsSettingsTab}">
+        <views:SettingsView DataContext="{Binding Preferences}" />
+      </Panel>
+      <StackPanel Grid.Row="1" IsVisible="{Binding RemoteSession.ShowConnectionStatus}"
+                  HorizontalAlignment="Left" VerticalAlignment="Bottom" MaxWidth="300" Margin="16">
+        <views:ConnectionStatusView DataContext="{Binding RemoteSession.RemoteConnectionStatus}" IsHitTestVisible="False" />
+        <WrapPanel>
+          <Button IsVisible="{Binding ShowEnterpriseSettings}" Command="{Binding OpenEnterpriseSettingsCommand}"
+                  Content="{x:Static loc:Strings.OpenEnterpriseSettings}" Classes="sm" />
+          <Button IsVisible="{Binding ShowEnterpriseRetry}" Command="{Binding RetryEnterpriseConnectionCommand}"
+                  Content="{x:Static loc:Strings.RetryConnection}" Classes="sm" />
+        </WrapPanel>
+      </StackPanel>
+    </Grid>
+    <Border Grid.Row="1" Grid.Column="1" IsVisible="{Binding IsAndroid}" Background="{DynamicResource SurfaceBrush}"
+            BorderBrush="{DynamicResource HairlineBrush}" BorderThickness="0,1,0,0" Padding="6,5">
+      <Grid ColumnDefinitions="*,*,*">
+        <Button Classes="tab" Classes.active="{Binding IsHomeTab}" Click="NavHome_Click">
           <StackPanel Spacing="4" HorizontalAlignment="Center">
-            <Path Classes="icon" Width="22" Height="22" Stretch="Uniform" HorizontalAlignment="Center"
-                  StrokeJoin="Round" Data="M3 4h12v9H3z M9 13v3 M6 16h6 M17 8h4v10h-4z" />
-            <TextBlock Text="{x:Static loc:Strings.Devices}" HorizontalAlignment="Center" />
+            <Path Classes="icon" Data="M3 4h18v13H3z M8 21h8 M12 17v4 M8 10h8 M13 7l3 3-3 3" />
+            <TextBlock Text="{x:Static loc:Strings.HomeRemote}" TextTrimming="CharacterEllipsis" HorizontalAlignment="Center" />
           </StackPanel>
         </Button>
-        <Button Grid.Column="1" Classes="tab" Classes.active="{Binding IsSettingsTab}" Click="NavSettings_Click">
+        <Button Grid.Column="1" Classes="tab" Classes.active="{Binding IsDevicesTab}" Click="NavDevices_Click">
           <StackPanel Spacing="4" HorizontalAlignment="Center">
-            <Path Classes="icon" Width="22" Height="22" Stretch="Uniform" HorizontalAlignment="Center"
-                  StrokeJoin="Round" Data="M4 7h8 M16 7h4 M4 17h4 M12 17h8 M14 5a2 2 0 1 0 0 4 2 2 0 0 0 0-4z M10 15a2 2 0 1 0 0 4 2 2 0 0 0 0-4z" />
+            <Path Classes="icon" Data="M3 4h12v9H3z M9 13v3 M6 16h6 M17 8h4v10h-4z" />
+            <TextBlock Text="{x:Static loc:Strings.HomeManage}" HorizontalAlignment="Center" />
+          </StackPanel>
+        </Button>
+        <Button Grid.Column="2" Classes="tab" Classes.active="{Binding IsSettingsTab}" Click="NavSettings_Click">
+          <StackPanel Spacing="4" HorizontalAlignment="Center">
+            <Path Classes="icon" Data="M4 7h8 M16 7h4 M4 17h4 M12 17h8 M14 5a2 2 0 1 0 0 4 2 2 0 0 0 0-4z M10 15a2 2 0 1 0 0 4 2 2 0 0 0 0-4z" />
             <TextBlock Text="{x:Static loc:Strings.Settings}" HorizontalAlignment="Center" />
           </StackPanel>
         </Button>

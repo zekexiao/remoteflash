@@ -1,11 +1,73 @@
 <Styles xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:ic="using:FluentIcons.Avalonia">
+  <Styles.Resources>
+    <!-- Override the brushes consumed directly by Fluent. SystemAccentColor
+         alone can still leave platform accent brushes in the control themes. -->
+    <SolidColorBrush x:Key="SystemControlHighlightAccentBrush" Color="{DynamicResource MonoAccentColor}" />
+    <SolidColorBrush x:Key="SystemControlHighlightAltAccentBrush" Color="{DynamicResource MonoAccentColor}" />
+    <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillChecked" Color="{DynamicResource MonoAccentColor}" />
+    <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillCheckedPointerOver" Color="{DynamicResource MonoAccentHoverColor}" />
+    <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillCheckedPressed" Color="{DynamicResource MonoAccentPressedColor}" />
+    <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillCheckedDisabled" Color="{DynamicResource MonoAccentDisabledColor}" />
+    <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeCheckedPointerOver" Color="{DynamicResource MonoAccentHoverColor}" />
+    <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeCheckedPressed" Color="{DynamicResource MonoAccentPressedColor}" />
+    <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeCheckedDisabled" Color="{DynamicResource MonoAccentDisabledColor}" />
+    <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundChecked" Color="{DynamicResource MonoAccentForegroundColor}" />
+    <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundCheckedPointerOver" Color="{DynamicResource MonoAccentForegroundColor}" />
+    <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundCheckedPressed" Color="{DynamicResource MonoAccentForegroundColor}" />
+    <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundCheckedDisabled" Color="{DynamicResource MonoAccentForegroundColor}" />
+    <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillIndeterminate" Color="{DynamicResource MonoAccentColor}" />
+    <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillIndeterminatePointerOver" Color="{DynamicResource MonoAccentHoverColor}" />
+    <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillIndeterminatePressed" Color="{DynamicResource MonoAccentPressedColor}" />
+    <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillIndeterminateDisabled" Color="{DynamicResource MonoAccentDisabledColor}" />
+    <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeIndeterminate" Color="{DynamicResource MonoAccentColor}" />
+    <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeIndeterminatePointerOver" Color="{DynamicResource MonoAccentHoverColor}" />
+    <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeIndeterminatePressed" Color="{DynamicResource MonoAccentPressedColor}" />
+    <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeIndeterminateDisabled" Color="{DynamicResource MonoAccentDisabledColor}" />
+    <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundIndeterminate" Color="{DynamicResource MonoAccentForegroundColor}" />
+    <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundIndeterminatePointerOver" Color="{DynamicResource MonoAccentForegroundColor}" />
+    <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundIndeterminatePressed" Color="{DynamicResource MonoAccentForegroundColor}" />
+    <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundIndeterminateDisabled" Color="{DynamicResource MonoAccentForegroundColor}" />
+    <SolidColorBrush x:Key="RadioButtonOuterEllipseCheckedFill" Color="{DynamicResource MonoAccentColor}" />
+    <SolidColorBrush x:Key="RadioButtonOuterEllipseCheckedFillPointerOver" Color="{DynamicResource MonoAccentHoverColor}" />
+    <SolidColorBrush x:Key="RadioButtonOuterEllipseCheckedFillPressed" Color="{DynamicResource MonoAccentPressedColor}" />
+    <SolidColorBrush x:Key="RadioButtonOuterEllipseCheckedFillDisabled" Color="{DynamicResource MonoAccentDisabledColor}" />
+    <SolidColorBrush x:Key="RadioButtonOuterEllipseCheckedStroke" Color="{DynamicResource MonoAccentColor}" />
+    <SolidColorBrush x:Key="RadioButtonOuterEllipseCheckedStrokePointerOver" Color="{DynamicResource MonoAccentHoverColor}" />
+    <SolidColorBrush x:Key="RadioButtonOuterEllipseCheckedStrokePressed" Color="{DynamicResource MonoAccentPressedColor}" />
+    <SolidColorBrush x:Key="RadioButtonOuterEllipseCheckedStrokeDisabled" Color="{DynamicResource MonoAccentDisabledColor}" />
+    <SolidColorBrush x:Key="RadioButtonCheckGlyphFill" Color="{DynamicResource MonoAccentForegroundColor}" />
+    <SolidColorBrush x:Key="RadioButtonCheckGlyphFillPointerOver" Color="{DynamicResource MonoAccentForegroundColor}" />
+    <SolidColorBrush x:Key="RadioButtonCheckGlyphFillPressed" Color="{DynamicResource MonoAccentForegroundColor}" />
+    <SolidColorBrush x:Key="RadioButtonCheckGlyphFillDisabled" Color="{DynamicResource MonoAccentForegroundColor}" />
+    <SolidColorBrush x:Key="RadioButtonCheckGlyphStroke" Color="{DynamicResource MonoAccentForegroundColor}" />
+    <SolidColorBrush x:Key="RadioButtonCheckGlyphStrokePointerOver" Color="{DynamicResource MonoAccentForegroundColor}" />
+    <SolidColorBrush x:Key="RadioButtonCheckGlyphStrokePressed" Color="{DynamicResource MonoAccentForegroundColor}" />
+    <SolidColorBrush x:Key="RadioButtonCheckGlyphStrokeDisabled" Color="{DynamicResource MonoAccentForegroundColor}" />
+  </Styles.Resources>
+  <Style Selector="CheckBox">
+    <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+  </Style>
+  <Style Selector="RadioButton">
+    <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+  </Style>
+  <Style Selector="CheckBox /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+  </Style>
+  <Style Selector="RadioButton /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+  </Style>
+  <Style Selector="CheckBox:disabled /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
+  </Style>
+  <Style Selector="RadioButton:disabled /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
+  </Style>
   <!-- Component styles only. Colours come from the semantic brushes in App.axaml
        (DynamicResource, so they follow the theme variant) and the built-in
-       controls keep Fluent's own templates: text boxes, combo boxes, check boxes
-       and switches are shaped by the setters and Fluent resource overrides, not
-       by hand-written templates. The desktop window uses a custom merged title
+       controls keep Fluent's templates except for the option check mark.
+       The desktop window uses a custom merged title
        bar; only its caption buttons and window title are styled here. -->
 
   <Style Selector="Ellipse.connectionDot">
@@ -93,41 +155,103 @@
 
   <!-- Base controls. -->
   <Style Selector="Button">
-    <Setter Property="MinHeight" Value="30" />
+    <Setter Property="MinHeight" Value="36" />
     <Setter Property="Padding" Value="14,0" />
     <Setter Property="FontSize" Value="13" />
-    <Setter Property="CornerRadius" Value="7" />
+    <Setter Property="FontWeight" Value="Normal" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+    <Setter Property="CornerRadius" Value="{DynamicResource ControlRadius}" />
     <Setter Property="HorizontalContentAlignment" Value="Center" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
   </Style>
 
   <Style Selector="TextBox">
-    <Setter Property="MinHeight" Value="32" />
+    <Setter Property="MinHeight" Value="36" />
     <Setter Property="Padding" Value="12,6" />
     <Setter Property="FontSize" Value="13" />
-    <Setter Property="CornerRadius" Value="8" />
-    <Setter Property="Background" Value="{DynamicResource ControlFillBrush}" />
-    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="FontWeight" Value="Normal" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+    <Setter Property="CornerRadius" Value="{DynamicResource ControlRadius}" />
+    <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+    <Setter Property="SelectionBrush" Value="{DynamicResource AccentBrush}" />
+    <Setter Property="SelectionForegroundBrush" Value="{DynamicResource AccentForegroundBrush}" />
+    <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource HairlineStrongBrush}" />
     <Setter Property="BorderThickness" Value="1" />
   </Style>
 
-  <Style Selector="TextBox:pointerover">
-    <Setter Property="Background" Value="{DynamicResource ControlHoverBrush}" />
+  <Style Selector="TextBox:pointerover:not(:error) /template/ Border#PART_BorderElement, ComboBox:pointerover:not(:error) /template/ Border#Background">
+    <Setter Property="BorderBrush" Value="{DynamicResource MutedTextBrush}" />
   </Style>
 
-  <Style Selector="TextBox:focus">
+  <Style Selector="TextBox:focus:not(:error) /template/ Border#PART_BorderElement, ComboBox:focus:not(:error) /template/ Border#Background">
     <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
     <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
   </Style>
 
   <Style Selector="ComboBox">
-    <Setter Property="MinHeight" Value="32" />
+    <Setter Property="MinHeight" Value="36" />
     <Setter Property="Padding" Value="12,6,0,6" />
     <Setter Property="FontSize" Value="13" />
-    <Setter Property="CornerRadius" Value="8" />
+    <Setter Property="CornerRadius" Value="{DynamicResource ControlRadius}" />
+    <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
     <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
     <Setter Property="BorderBrush" Value="{DynamicResource HairlineStrongBrush}" />
     <Setter Property="BorderThickness" Value="1" />
+  </Style>
+
+  <Style Selector="ComboBox /template/ Border#PopupBorder">
+    <Setter Property="CornerRadius" Value="{DynamicResource MenuRadius}" />
+    <Setter Property="Padding" Value="4" />
+    <Setter Property="BorderBrush" Value="{DynamicResource HairlineStrongBrush}" />
+  </Style>
+
+  <Style Selector="ComboBoxItem">
+    <Setter Property="MinHeight" Value="34" />
+    <Setter Property="FontSize" Value="13" />
+    <Setter Property="FontWeight" Value="Normal" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+    <Setter Property="Padding" Value="10,5,30,5" />
+    <Setter Property="CornerRadius" Value="{DynamicResource ItemRadius}" />
+    <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Grid>
+          <ContentPresenter Name="PART_ContentPresenter"
+                            Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                            Background="{TemplateBinding Background}" Foreground="{TemplateBinding Foreground}"
+                            BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                            Padding="{TemplateBinding Padding}" CornerRadius="{TemplateBinding CornerRadius}"
+                            HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                            VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}" />
+          <Path Name="CheckMark" IsVisible="{TemplateBinding IsSelected}" IsHitTestVisible="False"
+                HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0"
+                Stroke="{TemplateBinding Foreground}" StrokeThickness="1.7" StrokeLineCap="Round"
+                StrokeJoin="Round" Data="M1 5 L5 9 L12 1" />
+        </Grid>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="ComboBoxItem:selected /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource NavSelectedBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+  <Style Selector="ComboBoxItem:pointerover /template/ ContentPresenter, ComboBoxItem:focus-visible /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource ControlHoverBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+  </Style>
+  <Style Selector="ComboBoxItem:pressed /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource ControlPressedBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+  </Style>
+  <Style Selector="ComboBoxItem:disabled">
+    <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
+  </Style>
+  <Style Selector="ComboBoxItem:disabled /template/ ContentPresenter">
+    <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
   </Style>
 
   <!-- Switches carry no On/Off labels: the row already says what they toggle. -->
@@ -142,14 +266,14 @@
     <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
     <Setter Property="BorderBrush" Value="{DynamicResource HairlineBrush}" />
     <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="12" />
+    <Setter Property="CornerRadius" Value="{DynamicResource PanelRadius}" />
     <Setter Property="BoxShadow" Value="{DynamicResource CardShadow}" />
     <Setter Property="ClipToBounds" Value="True" />
   </Style>
 
   <Style Selector="Border.inset">
     <Setter Property="Background" Value="{DynamicResource SurfaceRaisedBrush}" />
-    <Setter Property="CornerRadius" Value="9" />
+    <Setter Property="CornerRadius" Value="{DynamicResource ControlRadius}" />
     <Setter Property="Padding" Value="12,14" />
   </Style>
 
@@ -170,7 +294,7 @@
     <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
     <Setter Property="BorderBrush" Value="{DynamicResource HairlineBrush}" />
     <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="14" />
+    <Setter Property="CornerRadius" Value="{DynamicResource PanelRadius}" />
     <Setter Property="Padding" Value="20" />
     <Setter Property="BoxShadow" Value="{DynamicResource SheetShadow}" />
   </Style>
@@ -192,7 +316,7 @@
 
   <Style Selector="Border.pill">
     <Setter Property="Background" Value="{DynamicResource ControlFillBrush}" />
-    <Setter Property="CornerRadius" Value="999" />
+    <Setter Property="CornerRadius" Value="{DynamicResource ItemRadius}" />
     <Setter Property="Padding" Value="8,2" />
     <Setter Property="MinHeight" Value="20" />
   </Style>
@@ -207,7 +331,7 @@
 
   <Style Selector="Border.tile">
     <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
-    <Setter Property="CornerRadius" Value="10" />
+    <Setter Property="CornerRadius" Value="{DynamicResource ControlRadius}" />
     <Setter Property="Width" Value="38" />
     <Setter Property="Height" Value="38" />
   </Style>
@@ -234,7 +358,7 @@
   <!-- Segmented control: one track, the selected segment is a raised pill. -->
   <Style Selector="Border.segmentGroup">
     <Setter Property="Background" Value="{DynamicResource ControlFillBrush}" />
-    <Setter Property="CornerRadius" Value="8" />
+    <Setter Property="CornerRadius" Value="{DynamicResource ControlRadius}" />
     <Setter Property="Padding" Value="2" />
     <Setter Property="HorizontalAlignment" Value="Left" />
   </Style>
@@ -243,16 +367,16 @@
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="BorderBrush" Value="Transparent" />
     <Setter Property="BorderThickness" Value="0" />
-    <Setter Property="CornerRadius" Value="6" />
-    <Setter Property="MinHeight" Value="26" />
+    <Setter Property="CornerRadius" Value="{DynamicResource ItemRadius}" />
+    <Setter Property="MinHeight" Value="32" />
     <Setter Property="Padding" Value="12,0" />
-    <Setter Property="FontSize" Value="12" />
+    <Setter Property="FontSize" Value="13" />
     <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}" />
   </Style>
 
   <Style Selector="Button.segment TextBlock">
     <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}" />
-    <Setter Property="FontSize" Value="12" />
+    <Setter Property="FontSize" Value="13" />
   </Style>
 
   <Style Selector="Button.segment:pointerover /template/ ContentPresenter">
@@ -275,7 +399,7 @@
     <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
     <Setter Property="BorderBrush" Value="Transparent" />
     <Setter Property="Foreground" Value="{DynamicResource AccentForegroundBrush}" />
-    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="FontWeight" Value="Medium" />
   </Style>
 
   <Style Selector="Button.primary TextBlock">
@@ -298,8 +422,9 @@
   </Style>
 
   <Style Selector="Button.ghost">
-    <Setter Property="Background" Value="Transparent" />
-    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource HairlineStrongBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
     <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
   </Style>
 
@@ -308,13 +433,13 @@
   </Style>
 
   <Style Selector="Button.ghost:pointerover /template/ ContentPresenter">
-    <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource AccentSoftBrush}" />
+    <Setter Property="Background" Value="{DynamicResource ControlHoverBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource HairlineStrongBrush}" />
   </Style>
 
   <Style Selector="Button.ghost:pressed /template/ ContentPresenter">
     <Setter Property="Background" Value="{DynamicResource ControlPressedBrush}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource ControlPressedBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource HairlineStrongBrush}" />
   </Style>
 
   <Style Selector="Button.ghost:disabled /template/ ContentPresenter">
@@ -328,7 +453,7 @@
     <Setter Property="Background" Value="{DynamicResource DangerSoftBrush}" />
     <Setter Property="BorderBrush" Value="Transparent" />
     <Setter Property="Foreground" Value="{DynamicResource DangerBrush}" />
-    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="FontWeight" Value="Medium" />
   </Style>
 
   <Style Selector="Button.danger TextBlock">
@@ -352,9 +477,52 @@
   </Style>
 
   <Style Selector="Button.sm">
-    <Setter Property="MinHeight" Value="26" />
+    <Setter Property="MinHeight" Value="32" />
     <Setter Property="Padding" Value="10,0" />
-    <Setter Property="FontSize" Value="12" />
+    <Setter Property="FontSize" Value="13" />
+  </Style>
+
+  <!-- Colour variants do not set dimensions. Primary actions stay full size
+       when an existing view also applies the compact modifier. -->
+  <Style Selector="Button.primary.sm">
+    <Setter Property="MinHeight" Value="36" />
+    <Setter Property="Padding" Value="14,0" />
+  </Style>
+
+  <Style Selector="Button.icon">
+    <Setter Property="MinWidth" Value="32" />
+    <Setter Property="MinHeight" Value="32" />
+    <Setter Property="Width" Value="32" />
+    <Setter Property="Height" Value="32" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="CornerRadius" Value="{DynamicResource ControlRadius}" />
+  </Style>
+
+  <Style Selector="Button.primary:disabled TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource AccentForegroundBrush}" />
+  </Style>
+  <Style Selector="Button.ghost:disabled TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
+  </Style>
+  <Style Selector="Button.danger:disabled TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
+  </Style>
+
+  <!-- Touch sizing is opt-in on the phone/mobile layout container. -->
+  <Style Selector=".phone Button:not(.chrome):not(.chromeDanger):not(.sessionTab):not(.tabClose):not(.captionButton), .mobile Button:not(.chrome):not(.chromeDanger):not(.sessionTab):not(.tabClose):not(.captionButton), .phone Button.primary.sm, .mobile Button.primary.sm">
+    <Setter Property="MinHeight" Value="44" />
+  </Style>
+  <Style Selector=".phone TextBox, .mobile TextBox">
+    <Setter Property="MinHeight" Value="44" />
+  </Style>
+  <Style Selector=".phone ComboBox:not(.chrome), .mobile ComboBox:not(.chrome)">
+    <Setter Property="MinHeight" Value="44" />
+  </Style>
+  <Style Selector=".phone Button.icon, .mobile Button.icon, .phone Button.primary.icon, .mobile Button.primary.icon">
+    <Setter Property="MinWidth" Value="44" />
+    <Setter Property="MinHeight" Value="44" />
+    <Setter Property="Width" Value="44" />
+    <Setter Property="Height" Value="44" />
   </Style>
 
   <!-- Rows in the device detail sheet: one icon, a title and a one-line
@@ -364,7 +532,7 @@
     <Setter Property="Background" Value="{DynamicResource SurfaceRaisedBrush}" />
     <Setter Property="BorderBrush" Value="{DynamicResource HairlineBrush}" />
     <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="10" />
+    <Setter Property="CornerRadius" Value="{DynamicResource ControlRadius}" />
     <Setter Property="Padding" Value="12" />
     <Setter Property="MinHeight" Value="58" />
     <Setter Property="HorizontalAlignment" Value="Stretch" />
@@ -391,8 +559,8 @@
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="BorderBrush" Value="Transparent" />
     <Setter Property="BorderThickness" Value="0" />
-    <Setter Property="CornerRadius" Value="8" />
-    <Setter Property="MinHeight" Value="34" />
+    <Setter Property="CornerRadius" Value="{DynamicResource ControlRadius}" />
+    <Setter Property="MinHeight" Value="36" />
     <Setter Property="Padding" Value="10,0" />
     <Setter Property="Margin" Value="0,1" />
     <Setter Property="HorizontalAlignment" Value="Stretch" />
@@ -436,7 +604,7 @@
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="BorderBrush" Value="Transparent" />
     <Setter Property="BorderThickness" Value="0" />
-    <Setter Property="CornerRadius" Value="8" />
+    <Setter Property="CornerRadius" Value="{DynamicResource ControlRadius}" />
     <Setter Property="MinHeight" Value="0" />
     <Setter Property="Padding" Value="8,6" />
     <Setter Property="HorizontalAlignment" Value="Stretch" />
@@ -472,7 +640,7 @@
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="BorderBrush" Value="Transparent" />
     <Setter Property="BorderThickness" Value="0" />
-    <Setter Property="CornerRadius" Value="7" />
+    <Setter Property="CornerRadius" Value="{DynamicResource ItemRadius}" />
     <Setter Property="MinHeight" Value="30" />
     <Setter Property="Padding" Value="10,0" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
@@ -480,7 +648,7 @@
 
   <Style Selector="Border.sessionTab">
     <Setter Property="Background" Value="Transparent" />
-    <Setter Property="CornerRadius" Value="7" />
+    <Setter Property="CornerRadius" Value="{DynamicResource ItemRadius}" />
     <Setter Property="MinHeight" Value="30" />
     <Setter Property="Padding" Value="10,0,4,0" />
     <Setter Property="Cursor" Value="Hand" />
@@ -523,7 +691,7 @@
   <Style Selector="Button.tabClose">
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="BorderThickness" Value="0" />
-    <Setter Property="CornerRadius" Value="5" />
+    <Setter Property="CornerRadius" Value="{DynamicResource ItemRadius}" />
     <Setter Property="MinHeight" Value="0" />
     <Setter Property="Width" Value="20" />
     <Setter Property="Height" Value="20" />
@@ -665,7 +833,7 @@
     <Setter Property="Background" Value="{DynamicResource SessionChipBrush}" />
     <Setter Property="BorderBrush" Value="Transparent" />
     <Setter Property="BorderThickness" Value="0" />
-    <Setter Property="CornerRadius" Value="6" />
+    <Setter Property="CornerRadius" Value="{DynamicResource ItemRadius}" />
     <Setter Property="MinHeight" Value="26" />
     <Setter Property="Padding" Value="10,0" />
     <Setter Property="FontSize" Value="12" />
@@ -734,7 +902,7 @@
     <Setter Property="Background" Value="{DynamicResource SessionChipBrush}" />
     <Setter Property="BorderBrush" Value="Transparent" />
     <Setter Property="BorderThickness" Value="0" />
-    <Setter Property="CornerRadius" Value="6" />
+    <Setter Property="CornerRadius" Value="{DynamicResource ItemRadius}" />
     <Setter Property="MinHeight" Value="26" />
     <Setter Property="Padding" Value="10,0" />
     <Setter Property="FontSize" Value="12" />
@@ -753,7 +921,7 @@
     <Setter Property="MinHeight" Value="26" />
     <Setter Property="Padding" Value="10,0,0,0" />
     <Setter Property="FontSize" Value="12" />
-    <Setter Property="CornerRadius" Value="6" />
+    <Setter Property="CornerRadius" Value="{DynamicResource ItemRadius}" />
     <Setter Property="Background" Value="{DynamicResource SessionChipBrush}" />
     <Setter Property="BorderBrush" Value="Transparent" />
     <Setter Property="Foreground" Value="{DynamicResource SessionTextBrush}" />

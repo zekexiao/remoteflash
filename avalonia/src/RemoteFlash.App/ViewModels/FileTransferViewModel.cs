@@ -104,7 +104,7 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
 
     // The file list is not virtualized; a huge directory shows its first
     // entries and says how many it left out.
-    private const int MaxListedEntries = 2000;
+    internal const int MaxListedEntries = 2000;
 
     private readonly IFileTransferSession _session;
     private readonly Func<bool>? _sessionAlive;
@@ -114,6 +114,10 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
     // The staging paths of the downloads this page started, so a finished
     // download can be moved to a place the user can see afterwards.
     private readonly Dictionary<uint, string> _downloadPaths = new();
+    private readonly Dictionary<uint, string> _destinations = new();
+    private readonly Dictionary<uint, string> _downloadNames = new();
+    private readonly Dictionary<uint, Task> _finishing = new();
+    private bool _hidden;
     private uint _lastListingRequest;
     private bool _disposed;
 
@@ -125,12 +129,22 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
     internal FileTransferViewModel(IFileTransferSession session, Func<bool>? sessionAlive = null)
     {
         _session = session;
+        Local = new(this, true);
+        Remote = new(this, false);
         _sessionAlive = sessionAlive;
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _timer.Tick += (_, _) => Poll();
     }
 
-    public ObservableCollection<FileTransferEntry> Entries { get; } = [];
+    public FilePane Local { get; }
+    public FilePane Remote { get; }
+    public bool Mobile => OperatingSystem.IsAndroid();
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(LocalVisible), nameof(RemoteVisible))] private bool _showLocal;
+    public bool LocalVisible => !Mobile || ShowLocal;
+    public bool RemoteVisible => !Mobile || !ShowLocal;
+    public int RemoteColumn => Mobile ? 0 : 1;
+    public int PaneSpan => Mobile ? 2 : 1;
+    public ObservableCollection<FileTransferEntry> Entries => Remote.Items;
     public ObservableCollection<FileTransferRow> Transfers { get; } = [];
 
     [ObservableProperty, NotifyPropertyChangedFor(nameof(PathText), nameof(IsRootView), nameof(CanGoUp),
@@ -181,22 +195,123 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
     {
         // The page can be opened again after it was closed; a second start
         // must not ask the host for the same listing twice.
-        if (_disposed || _timer.IsEnabled)
+        if (_disposed || (_timer.IsEnabled && !_hidden))
             return;
+        _hidden = false;
+        if (!Mobile)
+            Local.Navigate(_localStarted ? Local.DirectoryPath : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+        _localStarted = true;
         _timer.Start();
         RequestListing(CurrentPath);
     }
 
-    public void StopPolling() => _timer.Stop();
+    private bool _localStarted;
+
+    public void StopPolling()
+    {
+        _hidden = true;
+        if (_downloadPaths.Count == 0)
+            _timer.Stop();
+    }
 
     public void Dispose()
     {
         if (_disposed)
             return;
+        // InSession becomes false only after the native worker has stopped.
+        // A staged final file exists only after FileResult completed the download.
+        // Reconcile that file as well, covering completion during StopAsync.
+        if (_sessionAlive?.Invoke() == false)
+            CompleteAfterNativeStop();
         _disposed = true;
         _timer.Stop();
         UploadRequested = null;
         DownloadRequested = null;
+    }
+
+    // Native stop has joined the writer. A final staged file is a completed
+    // download, while an unfinished download has only its .part file.
+    internal void CompleteAfterNativeStop()
+    {
+        _hidden = true;
+        _timer.Stop();
+        foreach (var (id, staged) in _downloadPaths.ToArray())
+        {
+            if (_finishing.ContainsKey(id))
+                continue;
+            if (!File.Exists(staged))
+            {
+                CleanupDownload(staged);
+                ForgetDownload(id);
+            }
+            else if (_destinations.TryGetValue(id, out var destination))
+            {
+                // Synchronous filesystem work here survives application exit and
+                // never waits for a UI continuation. Never overwrite a target.
+                try { File.Move(staged, destination, overwrite: false); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    try { File.WriteAllText(staged + ".destination.txt", destination); }
+                    catch (Exception recoveryError) when (recoveryError is IOException or UnauthorizedAccessException)
+                    {
+                        Trace.TraceWarning($"remoteflash: download {staged} belongs at {destination}: {recoveryError.Message}");
+                    }
+                    ErrorText = $"{error.Message} · {destination} · {staged}";
+                }
+                ForgetDownload(id);
+            }
+            else if (_downloadNames.TryGetValue(id, out var name))
+                FinishDownload(id, () => PublishDownloadAsync(staged, name));
+            // Keep an unrecognized final file intact for recovery.
+        }
+    }
+
+    private void ForgetDownload(uint id)
+    {
+        _downloadPaths.Remove(id);
+        _destinations.Remove(id);
+        _downloadNames.Remove(id);
+    }
+
+    // The session owner calls this while native snapshots are still available.
+    // Completed downloads retain their destination reservation until publication ends.
+    internal async Task PrepareSessionCloseAsync()
+    {
+        _hidden = true;
+        _timer.Stop();
+        RefreshTransfers();
+        foreach (var id in _downloadPaths.Keys.Where(id => !_finishing.ContainsKey(id)).ToArray())
+            _session.CancelTransfer(id);
+        await Task.WhenAll(_finishing.Values.ToArray());
+        RefreshTransfers();
+        await Task.WhenAll(_finishing.Values.ToArray());
+    }
+
+    private void FinishDownload(uint id, Func<Task> finish)
+    {
+        if (_finishing.ContainsKey(id))
+            return;
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _finishing[id] = completion.Task;
+        async Task RunAsync()
+        {
+            try
+            {
+                await finish();
+                completion.TrySetResult();
+            }
+            catch (Exception error)
+            {
+                completion.TrySetException(error);
+                Trace.TraceWarning($"remoteflash: download finalization failed: {error.Message}");
+            }
+            finally
+            {
+                ForgetDownload(id);
+                _finishing.Remove(id);
+            }
+        }
+        _ = RunAsync();
     }
 
     internal void Poll()
@@ -207,7 +322,7 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         // asking for listings it will never get.
         if (_sessionAlive?.Invoke() == false)
         {
-            StopPolling();
+            _timer.Stop();
             return;
         }
         if (_session.TryTakeDirectoryListing() is { } listing)
@@ -215,6 +330,8 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         while (_session.TryTakeFileOpResult(out var requestId, out var status))
             ApplyOperationResult(requestId, status);
         RefreshTransfers();
+        if (_hidden && _downloadPaths.Count == 0)
+            _timer.Stop();
     }
 
     [RelayCommand]
@@ -261,16 +378,18 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
     }
 
     // Queues one local file into the directory the page is showing.
-    public void UploadFile(string localPath)
+    public void UploadFile(string localPath) => UploadFile(localPath, CurrentPath);
+
+    internal void UploadFile(string localPath, string destination)
     {
-        if (localPath.Length == 0)
+        if (_disposed || localPath.Length == 0 || _sessionAlive?.Invoke() == false)
             return;
-        if (IsRootView)
+        if (destination.Length == 0)
         {
             ErrorText = Strings.FileTransferChooseFolderFirst;
             return;
         }
-        if (_session.StartUpload(localPath, CurrentPath) == 0)
+        if (_session.StartUpload(localPath, destination) == 0)
         {
             ErrorText = Strings.FileTransferOperationFailed;
             return;
@@ -281,9 +400,15 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
     // Starts one download into the path the user picked.
     public void DownloadFile(FileTransferEntry entry, string localPath)
     {
-        if (localPath.Length == 0)
+        if (_disposed || localPath.Length == 0 || _sessionAlive?.Invoke() == false)
             return;
-        var transfer = _session.StartDownload(entry.FullPath, localPath);
+        if (!Mobile && (Path.Exists(localPath) || _destinations.Values.Contains(localPath, StringComparer.OrdinalIgnoreCase)))
+        {
+            ErrorText = Strings.FileTransferAlreadyExists;
+            return;
+        }
+        var staged = Mobile ? localPath : Path.Combine(Path.GetDirectoryName(localPath)!, $".rf-{Guid.NewGuid():N}");
+        var transfer = _session.StartDownload(entry.FullPath, staged);
         if (transfer == 0)
         {
             ErrorText = Strings.FileTransferOperationFailed;
@@ -291,8 +416,58 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         }
         // The path is kept so the finished file can be moved out of the
         // staging area of the platform afterwards.
-        _downloadPaths[transfer] = localPath;
+        _downloadPaths[transfer] = staged;
+        _downloadNames[transfer] = entry.Name;
+        if (!Mobile)
+            _destinations[transfer] = localPath;
+        _timer.Start();
         ErrorText = "";
+    }
+
+    internal static bool SafeName(string name) => !string.IsNullOrWhiteSpace(name) && name is not ("." or "..")
+        && name.IndexOfAny(['/', '\\', ':', '\0']) < 0 && name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0;
+
+    internal void Send(FilePane pane)
+    {
+        if (!pane.CanSend)
+            return;
+        var destination = pane.Local ? CurrentPath : Local.DirectoryPath;
+        var failed = 0;
+        foreach (var entry in pane.Selected)
+        {
+            if (pane.Local)
+                UploadFile(entry.FullPath, destination);
+            else if (!SafeName(entry.Name))
+                ErrorText = Strings.FilePaneInvalid;
+            else if (Mobile)
+                DownloadRequested?.Invoke(entry);
+            else
+                DownloadFile(entry, Path.Combine(destination, entry.Name));
+            if (ErrorText.Length > 0)
+                failed++;
+        }
+        if (failed > 0)
+            ErrorText = Strings.Format(Strings.FilePaneFailed, failed);
+    }
+
+    private FilePane? _editing;
+    private string _editDirectory = "";
+
+    internal void BeginEdit(FilePane pane, IRelayCommand command)
+    {
+        if (!pane.InFolder || PromptVisible)
+            return;
+        _editing = pane;
+        _editDirectory = pane.DirectoryPath;
+        var selected = pane.Selected;
+        var previous = SelectedEntry;
+        SelectedEntry = selected.Length == 1 ? selected[0] : null;
+        command.Execute(null);
+        if (pane.Local && PromptIsDanger && SelectedEntry is { } target)
+            PromptMessage = Strings.Format(Strings.FilePaneDelete, target.FullPath);
+        SelectedEntry = previous;
+        foreach (var entry in selected)
+            entry.IsSelected = true;
     }
 
     [RelayCommand]
@@ -349,9 +524,21 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
     {
         var kind = _promptKind;
         var promptEntry = _promptEntry;
+        var pane = _editing;
+        _editing = null;
         _promptKind = PromptKind.None;
         _promptEntry = null;
         PromptVisible = false;
+        if (kind is PromptKind.Rename or PromptKind.Mkdir && !SafeName(PromptInput.Trim()))
+        {
+            ErrorText = Strings.FilePaneInvalid;
+            return;
+        }
+        if (pane is { Local: true })
+        {
+            _ = EditLocalAsync(kind, promptEntry, _editDirectory, PromptInput.Trim());
+            return;
+        }
         switch (kind)
         {
             case PromptKind.Delete:
@@ -365,8 +552,48 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
             case PromptKind.Mkdir:
                 var name = PromptInput.Trim();
                 if (name.Length > 0)
-                    Track(_session.RequestMkdir(FileTransferPaths.Combine(CurrentPath, name)));
+                    Track(_session.RequestMkdir(FileTransferPaths.Combine(pane is null ? CurrentPath : _editDirectory, name)));
                 break;
+        }
+    }
+
+    private async Task EditLocalAsync(PromptKind kind, FileTransferEntry? entry, string directory, string name)
+    {
+        if (Mobile || directory.Length == 0)
+            return;
+        try
+        {
+            await Task.Run(() =>
+            {
+                var target = Path.Combine(directory, name);
+                if (kind == PromptKind.Mkdir)
+                {
+                    if (Path.Exists(target))
+                        throw new IOException(Strings.FileTransferAlreadyExists);
+                    Directory.CreateDirectory(target);
+                }
+                else if (entry is not null && !File.GetAttributes(entry.FullPath).HasFlag(FileAttributes.ReparsePoint))
+                {
+                    if (kind == PromptKind.Delete)
+                    {
+                        if (entry.IsDirectory) Directory.Delete(entry.FullPath, recursive: false);
+                        else File.Delete(entry.FullPath);
+                    }
+                    else if (kind == PromptKind.Rename)
+                    {
+                        if (entry.IsDirectory) Directory.Move(entry.FullPath, target);
+                        else File.Move(entry.FullPath, target, overwrite: false);
+                    }
+                }
+                else throw new IOException(Strings.FileTransferAccessDenied);
+            });
+            ErrorText = "";
+            if (Local.DirectoryPath == directory)
+                Local.Navigate(directory);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            ErrorText = error.Message;
         }
     }
 
@@ -384,6 +611,7 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
     [RelayCommand]
     private void CancelPrompt()
     {
+        _editing = null;
         _promptKind = PromptKind.None;
         _promptEntry = null;
         PromptVisible = false;
@@ -411,9 +639,14 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
     }
 
     [RelayCommand]
-    private void ClearFinished() => _session.ClearFinishedTransfers();
+    private void ClearFinished()
+    {
+        RefreshTransfers();
+        if (_downloadPaths.Count == 0)
+            _session.ClearFinishedTransfers();
+    }
 
-    private void RequestListing(string path)
+    internal void RequestListing(string path)
     {
         _lastListingRequest = _session.RequestDirectoryListing(path);
         // The host answers 0 when it could not queue the request at all.
@@ -443,15 +676,14 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         }
         ErrorText = "";
         CurrentPath = listing.Path;
-        Entries.Clear();
         var ordered = listing.Entries
             .OrderBy(entry => entry.Type == FileTransferEntry.TypeDirectory ? 0 : 1)
             .ThenBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
         // The list is not virtualized, so a huge directory would create a row
         // per entry; the page shows the first ones and says so.
-        foreach (var entry in ordered.Take(MaxListedEntries))
-            Entries.Add(new FileTransferEntry(entry, FileTransferPaths.Combine(listing.Path, entry.Name)));
+        Remote.Replace(listing.Path, ordered.Take(MaxListedEntries).Select(entry =>
+            new FileTransferEntry(entry, FileTransferPaths.Combine(listing.Path, entry.Name))));
         if (SelectedEntry is { } selected)
             SelectedEntry = Entries.FirstOrDefault(entry => entry.FullPath == selected.FullPath);
         OnPropertyChanged(nameof(HasEntries));
@@ -499,14 +731,65 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
             }
             // A finished download still sits in the staging area of the
             // platform; the platform moves it to a place the user can see.
-            if (snapshot.State == TransferState.Done && _downloadPaths.Remove(snapshot.Id, out var staged))
-                _ = PublishDownloadAsync(staged, snapshot.Name);
+            if ((snapshot.State is TransferState.Done or TransferState.Failed or TransferState.Cancelled) &&
+                _downloadPaths.TryGetValue(snapshot.Id, out var staged) && !_finishing.ContainsKey(snapshot.Id))
+            {
+                var desktop = _destinations.TryGetValue(snapshot.Id, out var destination);
+                if (snapshot.State != TransferState.Done)
+                {
+                    FinishDownload(snapshot.Id, () => Task.Run(() => CleanupDownload(staged)));
+                    continue;
+                }
+                if (desktop)
+                    FinishDownload(snapshot.Id, () => FinishDesktopAsync(staged, destination!));
+                else
+                    FinishDownload(snapshot.Id, () => PublishDownloadAsync(staged, snapshot.Name));
+            }
         }
         foreach (var id in _rows.Keys.Where(id => !seen.Contains(id)).ToList())
         {
             Transfers.Remove(_rows[id]);
             _rows.Remove(id);
         }
+    }
+
+    private static void CleanupDownload(string staged)
+    {
+        foreach (var path in new[] { staged, staged + ".part" })
+        {
+            try { File.Delete(path); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                Trace.TraceWarning($"remoteflash: could not remove download staging file {path}: {error.Message}");
+            }
+        }
+    }
+
+    private Task FinishDesktopAsync(string staged, string destination)
+    {
+        try
+        {
+            // This short, non-overwriting rename also completes during synchronous
+            // application disposal, without a dependency on the UI message loop.
+            File.Move(staged, destination, overwrite: false);
+            if (!_hidden && Path.GetDirectoryName(destination) == Local.DirectoryPath)
+                Local.Navigate(Local.DirectoryPath);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            // Keep a durable target name beside the recovered file if the UI is gone.
+            var recovery = staged + ".destination.txt";
+            try
+            {
+                File.WriteAllText(recovery, destination);
+            }
+            catch (Exception recoveryError) when (recoveryError is IOException or UnauthorizedAccessException)
+            {
+                Trace.TraceWarning($"remoteflash: download recovery target {destination}, staging {staged}: {recoveryError.Message}");
+            }
+            ErrorText = $"{error.Message} · {destination} · {staged}";
+        }
+        return Task.CompletedTask;
     }
 
     // The download is done in the staging area: move it to a place the user

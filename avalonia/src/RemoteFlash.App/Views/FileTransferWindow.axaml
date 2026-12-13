@@ -4,8 +4,8 @@
         x:Class="RemoteFlash.App.Views.FileTransferWindow"
         Title="remoteflash"
         Icon="avares://RemoteFlash.App/Assets/appicon.png"
-        Width="980" Height="660"
-        MinWidth="640" MinHeight="420"
+        Width="1120" Height="740"
+        MinWidth="900" MinHeight="520"
         Background="{DynamicResource AppBackgroundBrush}"
         WindowStartupLocation="CenterScreen">
   <!-- The desktop host of the file transfer page. Closing the window only

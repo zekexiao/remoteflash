@@ -141,7 +141,16 @@ public sealed partial class SessionViewModel : ObservableObject
     private SessionController? _session;
     public SessionController Session => _session ??= new();
 
-    internal void DisposeSession() => _session?.Dispose();
+    internal void DisposeSession()
+    {
+        // Dispose synchronously joins the native writer before destroying its
+        // handle. Reconcile final files without waiting on the UI dispatcher.
+        _session?.Dispose();
+        FileTransfer?.CompleteAfterNativeStop();
+        FileTransferWindow.CompleteAfterNativeStop(this);
+        FileTransfer?.Dispose();
+        FileTransfer = null;
+    }
 
     // The tab this session is shown in is the selected one. Only that tab owns
     // the keyboard, the overlays and full media quality.
@@ -1141,8 +1150,9 @@ public sealed partial class SessionViewModel : ObservableObject
         PromptVisible = false;
         // The file transfer page browses this session, so it goes with it.
         CloseFileTransfer();
-        FileTransfer?.Dispose();
-        FileTransfer = null;
+        if (FileTransfer is { } transferPage)
+            await transferPage.PrepareSessionCloseAsync();
+        await FileTransferWindow.PrepareSessionCloseAsync(this);
         _connected = false;
         SessionConnected = false;
         _serverTicketInUse = false;
@@ -1158,6 +1168,10 @@ public sealed partial class SessionViewModel : ObservableObject
         // Leaving the session releases the video surface on the UI thread.
         // Stop the decoder first so it can finish presenting while that thread pumps messages.
         await Session.StopAsync();
+        FileTransfer?.CompleteAfterNativeStop();
+        FileTransferWindow.CompleteAfterNativeStop(this);
+        FileTransfer?.Dispose();
+        FileTransfer = null;
         InSession = false;
         _activeSessionTarget = null;
         Status = keepError ? Strings.Disconnected : Strings.NotConnected;

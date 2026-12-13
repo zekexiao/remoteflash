@@ -1,4 +1,5 @@
 using Avalonia.Controls;
+using System.Runtime.CompilerServices;
 using RemoteFlash.App.ViewModels;
 
 namespace RemoteFlash.App.Views;
@@ -10,7 +11,7 @@ namespace RemoteFlash.App.Views;
 public partial class FileTransferWindow : Window
 {
     private FileTransferViewModel? _viewModel;
-    private bool _forceClose;
+    private static readonly ConditionalWeakTable<SessionViewModel, FileTransferViewModel> Pages = new();
 
     public FileTransferWindow()
     {
@@ -21,10 +22,33 @@ public partial class FileTransferWindow : Window
     // the window when the session ends.
     internal SessionViewModel? Session { get; private set; }
 
+    // Must be awaited before Session.StopAsync clears native transfer snapshots.
+    internal static Task PrepareSessionCloseAsync(SessionViewModel session) =>
+        Pages.TryGetValue(session, out var page) ? page.PrepareSessionCloseAsync() : Task.CompletedTask;
+
+    internal static void CompleteAfterNativeStop(SessionViewModel session)
+    {
+        if (Pages.TryGetValue(session, out var page))
+            page.CompleteAfterNativeStop();
+    }
+
     internal void Attach(SessionViewModel session)
     {
         Session = session;
-        _viewModel = new FileTransferViewModel(session);
+        _viewModel = Pages.GetValue(session, owner =>
+        {
+            var page = new FileTransferViewModel(owner);
+            owner.PropertyChanged += SessionChanged;
+            void SessionChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+            {
+                if (e.PropertyName != nameof(owner.InSession) || owner.InSession)
+                    return;
+                owner.PropertyChanged -= SessionChanged;
+                Pages.Remove(owner);
+                page.Dispose();
+            }
+            return page;
+        });
         DataContext = _viewModel;
         Title = $"{Strings.FileTransfer} · {session.TabTitle}";
     }
@@ -32,21 +56,16 @@ public partial class FileTransferWindow : Window
     // The session ended or the app is going away: the window goes with it.
     internal void ForceClose()
     {
-        _forceClose = true;
         Close();
     }
 
     protected override void OnClosing(WindowClosingEventArgs e)
     {
-        if (!_forceClose && e.CloseReason is not (WindowCloseReason.ApplicationShutdown or
-            WindowCloseReason.OSShutdown or WindowCloseReason.OwnerWindowClosing))
-        {
-            // A user close ends the page, never the session: the polling stops
-            // and the session keeps running in its tab.
-            _viewModel?.StopPolling();
-        }
-        _viewModel?.Dispose();
-        _viewModel = null;
         base.OnClosing(e);
+        if (!e.Cancel)
+        {
+            _viewModel?.StopPolling();
+            _viewModel = null;
+        }
     }
 }

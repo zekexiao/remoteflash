@@ -8,6 +8,50 @@ namespace RemoteFlash.App.Tests;
 public sealed class ControlSettingsTests
 {
     [Fact]
+    public void DeviceLayoutGroupsAndDefaultWatchRoundTrip()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(directory.FullName, "control.json");
+            File.WriteAllText(path, "{}");
+            var settings = ControlSettings.Load(path);
+            Assert.False(settings.DefaultWatch);
+            Assert.True(settings.DeviceCards);
+            Assert.Empty(settings.DeviceGroups);
+            Assert.Empty(settings.CollapsedDeviceGroups);
+
+            settings.DefaultWatch = true;
+            settings.DeviceCards = false;
+            settings.DeviceGroups = ["Office", "家庭"];
+            settings.CollapsedDeviceGroups = ["家庭"];
+            settings.Devices = [new ManagedDevice { Id = "123456789", Name = "Home PC", Group = "家庭" }];
+            settings.Save(path);
+
+            var loaded = ControlSettings.Load(path);
+            Assert.True(loaded.DefaultWatch);
+            Assert.False(loaded.DeviceCards);
+            Assert.Equal(settings.DeviceGroups, loaded.DeviceGroups);
+            Assert.Equal(settings.CollapsedDeviceGroups, loaded.CollapsedDeviceGroups);
+            Assert.Equal("家庭", Assert.Single(loaded.Devices).Group);
+
+            loaded.DefaultWatch = false;
+            loaded.DeviceCards = true;
+            loaded.CollapsedDeviceGroups.Clear();
+            loaded.Save(path);
+            loaded = ControlSettings.Load(path);
+            Assert.False(loaded.DefaultWatch);
+            Assert.True(loaded.DeviceCards);
+            Assert.Empty(loaded.CollapsedDeviceGroups);
+            Assert.Equal(settings.DeviceGroups, loaded.DeviceGroups);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public void ClipboardDefaultsToOnAndPersistsPerTargetOverride()
     {
         var directory = Directory.CreateTempSubdirectory();

@@ -25,14 +25,35 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     internal ControlSettings Settings { get; }
     public bool IsAndroid => OperatingSystem.IsAndroid();
 
-    public double SidebarWidth => IsAndroid ? 72 : 216;
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsDevicesTab), nameof(IsShareTab), nameof(IsSettingsTab))]
+    [NotifyPropertyChangedFor(nameof(IsHomeTab), nameof(IsDevicesTab), nameof(IsSettingsTab))]
     private int _selectedTabIndex;
 
-    public bool IsDevicesTab => SelectedTabIndex == 0;
-    public bool IsShareTab => SelectedTabIndex == 1;
+    public bool IsHomeTab => SelectedTabIndex == 0;
+    public bool IsDevicesTab => SelectedTabIndex == 1;
     public bool IsSettingsTab => SelectedTabIndex == 2;
+    public bool HasRecentDevices => DeviceList.RecentEntries.Count > 0;
+
+    // A saved device connection reuses RemoteSession. Keep an unfinished home
+    // address independent from that form and its credentials.
+    [ObservableProperty] private string _quickAddress = "";
+    [ObservableProperty] private string _quickId = "";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(QuickByAddress))]
+    private bool _quickById;
+    public bool QuickByAddress
+    {
+        get => !QuickById;
+        set { if (value) QuickById = false; }
+    }
+
+    partial void OnQuickByIdChanged(bool value)
+    {
+        if (RemoteSession is not null && Preferences is not null)
+            RemoteSession.ConnectByDeviceId = value && Preferences.RelayEnabled;
+    }
+
+    private DeviceConnectMode DefaultConnectMode => Settings.DefaultWatch
+        ? DeviceConnectMode.Watch : DeviceConnectMode.Control;
 
     [ObservableProperty] private bool _showEnterpriseRetry;
     [ObservableProperty] private bool _showEnterpriseSettings;
@@ -99,6 +120,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         };
         Preferences.PropertyChanged += (_, change) =>
         {
+            if (change.PropertyName == nameof(SettingsViewModel.RelayEnabled))
+                QuickById = Preferences.RelayEnabled;
             if (change.PropertyName is not (nameof(SettingsViewModel.CanControlOthers) or
                 nameof(SettingsViewModel.ControlPolicyText)))
                 return;
@@ -111,8 +134,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         Proxy = new ProxySettingsViewModel(Settings, Updates.RefreshProxyRoute, Preferences.RefreshProxyRoute);
         DeviceList.LoadSettings();
         Preferences.LoadSettingsIntoFields();
+        QuickId = Settings.ConnectDeviceId;
+        QuickAddress = Settings.ConnectHost.Length == 0 ? "" : Settings.ConnectHost.Contains(':') && !Settings.ConnectHost.StartsWith('[')
+            ? $"[{Settings.ConnectHost}]:{Settings.ConnectPort}" : $"{Settings.ConnectHost}:{Settings.ConnectPort}";
+        QuickById = Preferences.RelayEnabled && Settings.ConnectByDeviceId;
         Sharing.LocalAddresses = SharingViewModel.GetLocalAddresses();
         DeviceList.ObserveCollections();
+        DeviceList.RecentEntries.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasRecentDevices));
         Preferences.RefreshServerState();
         Sharing.StartMonitoring();
         Sessions.CollectionChanged += (_, _) =>
@@ -347,6 +375,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private void OpenEnterpriseSettings()
     {
         ActiveSession = null;
+        Preferences.OpenNetwork();
         SelectedTabIndex = 2;
         DeviceList.CloseDeviceDetail();
     }
@@ -395,13 +424,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             Preferences.RelayAddress = parsed.Relay;
         }
 
-        RemoteSession.Host = parsed.Host;
-        RemoteSession.PortText = parsed.Port.ToString(CultureInfo.InvariantCulture);
-        RemoteSession.DeviceId = parsed.DeviceId;
+        QuickId = parsed.DeviceId;
+        QuickAddress = parsed.Host.Length == 0 ? "" : parsed.Host.Contains(':') && !parsed.Host.StartsWith('[')
+            ? $"[{parsed.Host}]:{parsed.Port}" : $"{parsed.Host}:{parsed.Port}";
+        QuickById = parsed.Relay.Length > 0;
         ActiveSession = null;
         SelectedTabIndex = 0;
         OpenQuickConnect();
-        RemoteSession.ConnectByDeviceId = parsed.Relay.Length > 0;
         SheetMessage = Strings.ShareLinkPrefilledHelp;
         DeviceList.Notice = Strings.ShareLinkPrefilled;
     }
@@ -446,10 +475,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
-    private void ConnectDevice(DeviceEntry? entry) => ConnectDevice(entry, DeviceConnectMode.Control);
+    private void ConnectDevice(DeviceEntry? entry) => ConnectDevice(entry, DefaultConnectMode);
 
     [RelayCommand]
-    private void OpenConnectOptions(DeviceEntry? entry) => ConnectDevice(entry, DeviceConnectMode.Control, showOptions: true);
+    private void OpenConnectOptions(DeviceEntry? entry) => ConnectDevice(entry, DefaultConnectMode, showOptions: true);
 
     private void ConnectDevice(DeviceEntry? entry, DeviceConnectMode mode, bool showOptions = false)
     {
@@ -496,16 +525,17 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         if (BlockRemoteOthers())
             return;
-        RemoteSession.SetConnectMode(DeviceConnectMode.Control);
+        RemoteSession.SetConnectMode(DefaultConnectMode);
         SheetIsDanger = false;
         SheetTitle = Strings.QuickConnect;
-        SheetMessage = Strings.QuickConnectHelp;
+        SheetMessage = Settings.DefaultWatch ? Strings.ViewOnlyPasswordHelp : "";
         SheetTarget = "";
         SheetPrimaryText = Strings.Connect;
         _pendingDisplayName = "";
         _pendingDeviceEntry = null;
         RemoteSession.Password = "";
-        RemoteSession.ConnectByDeviceId = Preferences.RelayEnabled && ConnectionTarget.ValidDeviceId(RemoteSession.DeviceId.Trim());
+        RemoteSession.ConnectByDeviceId = Preferences.RelayEnabled && QuickById;
+        RemoteSession.ForceRelay = Preferences.RelayEnabled && Settings.ConnectForceRelay;
         ShowSheet(SheetKind.Quick, ConnectFromSheetAsync);
     }
 
@@ -588,6 +618,33 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private Task ConnectFromSheetAsync()
     {
+        if (SheetIsQuick)
+        {
+            if (RemoteSession.ConnectByDeviceId)
+            {
+                var id = QuickId.Replace(" ", "").Trim();
+                if (!Preferences.RelayEnabled || !ConnectionTarget.ValidDeviceId(id))
+                {
+                    SheetError = Preferences.RelayEnabled ? Strings.DeviceIDsMustBeDigits : Strings.RelayRequiredForDeviceId;
+                    return Task.CompletedTask;
+                }
+                RemoteSession.DeviceId = id;
+                RemoteSession.Host = "";
+                RemoteSession.PortText = "47800";
+            }
+            else
+            {
+                if (!DevicesViewModel.TryParseLanTarget(QuickAddress.Trim().Replace('：', ':'), out var host, out var port))
+                {
+                    SheetError = Strings.LocalHostAddressHint;
+                    return Task.CompletedTask;
+                }
+                RemoteSession.Host = host;
+                RemoteSession.PortText = (port == 0 ? 47800 : port).ToString(CultureInfo.InvariantCulture);
+                RemoteSession.DeviceId = "";
+            }
+            QuickById = RemoteSession.ConnectByDeviceId;
+        }
         if (ValidateConnectForm())
             StartPreparedConnection();
         return Task.CompletedTask;
@@ -688,6 +745,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         foreach (var session in Sessions.ToList())
         {
             session.StopPolling();
+            // DisposeSession joins native writers and reconciles completed
+            // downloads without synchronously waiting for UI continuations.
             session.DisposeSession();
         }
         RemoteSession.DisposeSession();

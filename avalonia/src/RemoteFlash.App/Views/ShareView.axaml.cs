@@ -17,7 +17,10 @@ public partial class ShareView : UserControl
     private void GoSettings_Click(object? sender, RoutedEventArgs e)
     {
         if (Vm is { } vm)
+        {
+            vm.Main.Preferences.SelectedSection = 2;
             vm.Main.SelectedTabIndex = 2;
+        }
     }
 
     private async void CopyPassword_Click(object? sender, RoutedEventArgs e) =>
