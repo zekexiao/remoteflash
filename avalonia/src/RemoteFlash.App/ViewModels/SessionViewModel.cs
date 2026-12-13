@@ -118,6 +118,7 @@ public sealed partial class SessionViewModel : ObservableObject
 
     internal void StopPolling()
     {
+        ResetVirtualDisplay();
         _stateTimer.Stop();
         _statsTimer.Stop();
         _cursorTimer.Stop();
@@ -473,8 +474,10 @@ public sealed partial class SessionViewModel : ObservableObject
 
     partial void OnWatchModeChanged(bool value)
     {
+        Session.SetVirtualDisplayWatchMode(value);
         if (!value)
             return;
+        ResetVirtualDisplay();
         Session.ReleaseAll();
         Session.SetKeyboardCapture(false);
     }
@@ -764,7 +767,11 @@ public sealed partial class SessionViewModel : ObservableObject
 
         _activeSessionTarget = target;
         InSession = true;
-        WatchMode = mode == DeviceConnectMode.Watch;
+        var watch = mode == DeviceConnectMode.Watch;
+        if (WatchMode == watch)
+            Session.SetVirtualDisplayWatchMode(watch);
+        else
+            WatchMode = watch;
         _connected = false;
         SessionConnected = false;
         _closing = false;
@@ -838,6 +845,7 @@ public sealed partial class SessionViewModel : ObservableObject
         var prompt = Session.ReadHostKeyPrompt();
         if (prompt is not null)
         {
+            VirtualDisplayVisible = false;
             _initialProbe.NoteHostAnswer();
             if (AutoAcceptFingerprint && _activeProfile?.ServerMode != ServerMode.Forward)
             {
@@ -896,6 +904,7 @@ public sealed partial class SessionViewModel : ObservableObject
                     _ = RunInputSelfTestAsync();
                 }
             }
+            PollVirtualDisplay();
             return;
         }
 
@@ -904,6 +913,7 @@ public sealed partial class SessionViewModel : ObservableObject
         // whole session.
         if (_connected)
         {
+            VirtualDisplayVisible = false;
             _connected = false;
             SessionConnected = false;
             RemotePointer = null;
@@ -1011,7 +1021,10 @@ public sealed partial class SessionViewModel : ObservableObject
             if (!InSession || _closing || Session.Connected)
                 return;
             _reconnectAttempts++;
+            ResetVirtualDisplay();
             var started = await Session.StartAsync(profile);
+            if (started && !_closing && InSession)
+                Session.SetVirtualDisplayWatchMode(WatchMode);
             // A disconnect that raced this restart must win.
             if (!InSession || _closing)
             {

@@ -623,6 +623,54 @@ uint32_t StreamClient::requestMkdir(std::string path) {
     return queueFileOp(static_cast<uint8_t>(FileOpKind::Mkdir), std::move(path), {});
 }
 
+void StreamClient::clearDisplayQueuesLocked() {
+    displayRequests_.clear();
+    displayOutstanding_.clear();
+    displayResults_.clear();
+}
+
+void StreamClient::setDisplayAllowed(bool allowed) {
+    std::lock_guard lk(displayMutex_);
+    displayAllowed_ = allowed;
+    if (!allowed) {
+        displayRevoke_ = false;
+        clearDisplayQueuesLocked();
+    }
+}
+
+void StreamClient::setVirtualDisplayWatchMode(bool watch) {
+    std::lock_guard lk(displayMutex_);
+    displayWatch_ = watch;
+    if (watch) {
+        displayRevoke_ |= displayAllowed_;
+        clearDisplayQueuesLocked();
+    }
+}
+
+bool StreamClient::canManageVirtualDisplay() const {
+    std::lock_guard lk(displayMutex_);
+    return run_ && displayAllowed_ && !displayWatch_ && !displayRevoke_;
+}
+
+bool StreamClient::requestVirtualDisplay(uint32_t requestId, bool add) {
+    std::lock_guard lk(displayMutex_);
+    if (!run_ || !displayAllowed_ || displayWatch_ || displayRevoke_ || !requestId || displayOutstanding_.size() >= 16 ||
+        std::find(displayOutstanding_.begin(), displayOutstanding_.end(), requestId) != displayOutstanding_.end())
+        return false;
+    displayOutstanding_.push_back(requestId);
+    displayRequests_.push_back({requestId, add ? VirtualDisplayAction::Add : VirtualDisplayAction::Restore});
+    return true;
+}
+
+std::optional<VirtualDisplayResultMsg> StreamClient::fetchVirtualDisplayResult() {
+    std::lock_guard lk(displayMutex_);
+    if (!run_ || displayResults_.empty())
+        return std::nullopt;
+    auto result = displayResults_.front();
+    displayResults_.pop_front();
+    return result;
+}
+
 std::optional<FileOpResultMsg> StreamClient::fetchFileOpResult() {
     std::lock_guard lk(fileBrowserMutex_);
     if (fileOpResults_.empty())

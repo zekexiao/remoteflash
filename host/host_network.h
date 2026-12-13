@@ -172,6 +172,24 @@ struct VideoTarget {
 
 struct ClientState {
     std::mutex m;
+#ifdef _WIN32
+    // Single slot protected by m. The network loop reserves the global source
+    // until the capture thread has restored it and discarded its frame history.
+    struct DisplaySwitch {
+        uint64_t owner = 0;
+        bool revoked = false;
+        bool active = false;
+        bool switched = false;
+        bool recovering = false;
+        bool ready = true;
+        std::optional<VirtualDisplayRequestMsg> request;
+        std::optional<VirtualDisplayResultMsg> result;
+        remoteflash::media::DisplayBounds bounds{};
+        uint64_t retryUs = 0;
+    } display;
+    std::atomic<uint64_t> displayGeneration{0};
+    std::optional<remoteflash::media::DisplayBounds> updatedBounds;
+#endif
     std::vector<VideoTarget> targets;
     bool keyRequested = false;
     HostInfoMsg hostInfo;

@@ -163,6 +163,11 @@ RF_API uint32_t rf_request_mkdir(void* h, const char* path);
 // ready or an argument is null.
 RF_API int rf_fetch_file_op_result(void* h, uint32_t* request_id, int* status);
 
+RF_API int rf_can_manage_virtual_display(void* h);
+RF_API void rf_set_virtual_display_watch_mode(void* h, int watch);
+RF_API int rf_request_virtual_display(void* h, uint32_t request_id, int add);
+RF_API int rf_fetch_virtual_display_result(void* h, uint32_t* request_id, int* status, int* active);
+
 // Clipboard modes: 1 = UTF-8, 2 = clear (receive only), 3 = PNG.
 // Returns 1 queued, -1 invalid data or over the size limit, 0 unavailable.
 RF_API int rf_post_clipboard(void* h, int mode, const void* data, int size);

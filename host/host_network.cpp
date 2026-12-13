@@ -126,6 +126,9 @@ void HostNetwork::resetPathKeys(HostPath& p) {
 
 void HostNetwork::endSession(HostSession& s, const char* why, bool announce, bool keepFiles) {
     const uint64_t sid = s.id;
+#ifdef _WIN32
+    revokeDisplay(sid);
+#endif
     const uint64_t nonce = s.nonce;
     remoteflash::log::info("session %llu closed (%s)\n", static_cast<unsigned long long>(sid), why);
     injectReleaseAllHeld(sid);
@@ -251,7 +254,11 @@ void HostNetwork::housekeeping() {
     // lock/UAC desktop this thread has to be attached to it or every
     // SendInput silently lands nowhere. Throttled internally.
     followInputDesktop();
-    pollCursor();
+#ifdef _WIN32
+    pumpDisplay();
+#endif
+    if (!displayPaused)
+        pollCursor();
 
     for (auto& p : paths) {
         if (p->drop)

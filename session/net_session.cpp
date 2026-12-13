@@ -45,13 +45,17 @@ uint32_t StreamClient::NetSession::computeAllow() {
 
 void StreamClient::NetSession::updateEffective() {
     if (!active) {
+        client.setDisplayAllowed(false);
         client.effectiveAllow_.store(0);
         client.clipPngSupported_.store(false);
         return;
     }
     const AuthzSnapshot local{myCaps, localAllow, localAllowRev};
     client.clipPngSupported_.store((myCaps & active->host.snapshot().caps & kCapClipPng) != 0);
-    client.effectiveAllow_.store(remoteflash::effectiveAllow(local, active->host.snapshot()));
+    const auto effective = remoteflash::effectiveAllow(local, active->host.snapshot());
+    constexpr auto required = kCapKeyPhysical | kCapPointer;
+    client.setDisplayAllowed((active->host.snapshot().caps & kCapVirtualDisplay) && (effective & required) == required);
+    client.effectiveAllow_.store(effective);
 }
 
 void StreamClient::NetSession::runOnLoop(std::function<void()> fn) {
@@ -82,6 +86,9 @@ void StreamClient::NetSession::noteUnauthenticatedHandshake() {
 }
 
 void StreamClient::NetSession::resetSessionEpoch() {
+    client.setDisplayAllowed(false);
+    displayAllowTx.reset();
+    displayTx.clear();
     {
         std::lock_guard lk(client.runtimeMutex_);
         client.runtimeInfo_.hostStatus.reset();
@@ -233,14 +240,21 @@ void StreamClient::NetSession::activateSession(Candidate& c) {
     // session, so they may only appear once the host's caps prove that it
     // understands them. The revision grows with them, which is why every
     // session epoch repeats this step.
+    const auto initialAllow = localAllow;
+    if (c.host.snapshot().caps & kCapVirtualDisplay) {
+        std::lock_guard lk(client.displayMutex_);
+        if (client.displayWatch_)
+            localAllow &= ~(kCapKeyPhysical | kCapPointer);
+    }
     const uint32_t hostFileCaps = c.host.snapshot().caps & (kCapFileBrowse | kCapFileModify);
     if (hostFileCaps != 0 && (localAllow & hostFileCaps) != hostFileCaps) {
         localAllow |= hostFileCaps;
-        ++localAllowRev;
         remoteflash::log::info("client: host offers the file browser (browse %s, modify %s)\n",
                                (hostFileCaps & kCapFileBrowse) ? "yes" : "no",
                                (hostFileCaps & kCapFileModify) ? "yes" : "no");
     }
+    if (initialAllow != localAllow)
+        ++localAllowRev;
     updateEffective();
     {
         uint8_t m[24];
@@ -817,6 +831,7 @@ void StreamClient::netLoop() {
     // racing the single host candidate. The session refines this on its tick.
     stats.connectStage = idMode_ && relayEnabled_ ? kConnectRendezvous : kConnectProbing;
     session.run();
+    setDisplayAllowed(false);
 }
 
 }  // namespace remoteflash

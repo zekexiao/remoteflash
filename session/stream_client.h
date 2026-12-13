@@ -359,6 +359,10 @@ public:
     void setClipboardSyncEnabled(bool enabled);
     // Local read-only view of the negotiated allow bits (UI hints).
     uint32_t effectiveAllow() const { return effectiveAllow_.load(); }
+    bool canManageVirtualDisplay() const;
+    void setVirtualDisplayWatchMode(bool watch);
+    bool requestVirtualDisplay(uint32_t requestId, bool add);
+    std::optional<VirtualDisplayResultMsg> fetchVirtualDisplayResult();
     // The clipboard clock of the version last published by this client; 0 =
     // never. UI uses it for a "send and paste" flow.
     // Ask the session to paste the version at `clock` (mobile explicit flow).
@@ -454,6 +458,15 @@ private:
 
     std::atomic<uint8_t> codecCaps_{0};  // kCodecCap* bitmask, written once at startup
     std::atomic<uint32_t> effectiveAllow_{0};
+    mutable std::mutex displayMutex_;
+    bool displayAllowed_ = false;
+    bool displayWatch_ = false;
+    bool displayRevoke_ = false;  // latched even if watch is switched off before the next network tick
+    std::deque<VirtualDisplayRequestMsg> displayRequests_;
+    std::deque<uint32_t> displayOutstanding_;
+    std::deque<VirtualDisplayResultMsg> displayResults_;
+    void setDisplayAllowed(bool allowed);
+    void clearDisplayQueuesLocked();
     std::atomic<uint64_t> netChangeGeneration_{0};  // bumped by notifyNetworkChanged()
 
     std::mutex fileMutex_;

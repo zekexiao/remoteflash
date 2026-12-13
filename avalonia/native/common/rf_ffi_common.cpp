@@ -557,6 +557,34 @@ RF_API int rf_fetch_file_op_result(void* h, uint32_t* request_id, int* status) {
     return 1;
 }
 
+RF_API int rf_can_manage_virtual_display(void* h) {
+    auto s = acquireSession(h);
+    return s && s->client.canManageVirtualDisplay();
+}
+
+RF_API void rf_set_virtual_display_watch_mode(void* h, int watch) {
+    if (auto s = acquireSession(h))
+        s->client.setVirtualDisplayWatchMode(watch != 0);
+}
+
+RF_API int rf_request_virtual_display(void* h, uint32_t request_id, int add) {
+    auto s = acquireSession(h);
+    return s && (add == 0 || add == 1) && s->client.requestVirtualDisplay(request_id, add != 0);
+}
+
+RF_API int rf_fetch_virtual_display_result(void* h, uint32_t* request_id, int* status, int* active) {
+    auto s = acquireSession(h);
+    if (!s || !request_id || !status || !active)
+        return 0;
+    const auto result = s->client.fetchVirtualDisplayResult();
+    if (!result)
+        return 0;
+    *request_id = result->requestId;
+    *status = static_cast<int>(result->status);
+    *active = result->active;
+    return 1;
+}
+
 RF_API int rf_post_clipboard(void* h, int mode, const void* data, int size) {
     using namespace remoteflash;
     auto s = acquireSession(h);

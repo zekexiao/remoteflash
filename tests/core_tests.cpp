@@ -1537,6 +1537,58 @@ static void testV3AppMessages() {
     CHECK(info2.maxFps == 144 && info2.maxBitrateMbps == 100);
     CHECK(!parseMediaInfo({msg, n - 1}, info2));
 
+    // Virtual display is advertised only by the host, never in Allow.
+    {
+        CHECK(kCapVirtualDisplay == 0x400 && (kCapsDefined & kCapVirtualDisplay) == 0);
+        CHECK(allowWithinCaps(kCapsDefined | kCapVirtualDisplay, kCapsDefined));
+        CHECK(!allowWithinCaps(kCapsDefined | kCapVirtualDisplay, kCapVirtualDisplay));
+        uint8_t wire[8]{};
+        const uint8_t request[] = {25, 4, 3, 2, 1, 1};
+        VirtualDisplayRequestMsg req{0x01020304, VirtualDisplayAction::Add};
+        CHECK(writeVirtualDisplayRequest(wire, req) == sizeof(request));
+        CHECK(std::memcmp(wire, request, sizeof(request)) == 0);
+        CHECK(readVirtualDisplayRequest(request, req) && req.requestId == 0x01020304 &&
+              req.action == VirtualDisplayAction::Add);
+        CHECK(!readVirtualDisplayRequest({wire, 5}, req));
+        CHECK(!readVirtualDisplayRequest({wire, 7}, req));
+        wire[5] = 2;
+        CHECK(readVirtualDisplayRequest({wire, 6}, req) && req.action == VirtualDisplayAction::Restore);
+        CHECK(writeVirtualDisplayRequest({wire, 5}, req) == 0);
+        wire[5] = 3;
+        CHECK(!readVirtualDisplayRequest({wire, 6}, req));
+        CHECK(writeVirtualDisplayRequest(wire, {1, static_cast<VirtualDisplayAction>(0)}) == 0);
+        CHECK(writeVirtualDisplayRequest(wire, {0, VirtualDisplayAction::Add}) == 0);
+        wire[0] = 26;
+        wire[5] = 1;
+        CHECK(!readVirtualDisplayRequest({wire, 6}, req));
+
+        const uint8_t result[] = {26, 4, 3, 2, 1, 5, 1};
+        VirtualDisplayResultMsg res{0x01020304, VirtualDisplayStatus::Pending, true};
+        CHECK(writeVirtualDisplayResult(wire, res) == sizeof(result));
+        CHECK(std::memcmp(wire, result, sizeof(result)) == 0);
+        CHECK(readVirtualDisplayResult(result, res) && res.requestId == 0x01020304 &&
+              res.status == VirtualDisplayStatus::Pending && res.active);
+        CHECK(!readVirtualDisplayResult({wire, 6}, res));
+        CHECK(!readVirtualDisplayResult(wire, res));
+        CHECK(writeVirtualDisplayResult({wire, 6}, res) == 0);
+        wire[6] = 2;
+        CHECK(!readVirtualDisplayResult({wire, 7}, res));
+        wire[6] = 0;
+        wire[5] = 6;
+        CHECK(readVirtualDisplayResult({wire, 7}, res) && res.status == VirtualDisplayStatus::Conflict && !res.active);
+        wire[5] = 7;
+        CHECK(!readVirtualDisplayResult({wire, 7}, res));
+        CHECK(writeVirtualDisplayResult(wire, {1, static_cast<VirtualDisplayStatus>(7), true}) == 0);
+        CHECK(writeVirtualDisplayResult(wire, {0, VirtualDisplayStatus::Ok, false}) == 0);
+        wire[5] = 1;
+        wire[0] = 25;
+        CHECK(!readVirtualDisplayResult({wire, 7}, res));
+        std::memset(wire + 1, 0, 4);
+        CHECK(!readVirtualDisplayRequest({wire, 6}, req));
+        wire[0] = 26;
+        CHECK(!readVirtualDisplayResult({wire, 7}, res));
+    }
+
     // HostStatus fixed wire bytes, validity and local-clock expiry.
     {
         ReliableTx tx;

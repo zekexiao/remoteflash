@@ -82,6 +82,9 @@ struct CaptureFormat {
     unsigned vendorId = 0;
     std::string description;
     DisplayBounds bounds;
+#ifdef _WIN32
+    std::wstring monitorId;  // Monitor device interface, stable across DXGI index changes.
+#endif
 };
 
 // What the installed encoder runtime can actually produce for this adapter.

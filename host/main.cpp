@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
 #include <deque>
 #include <fstream>
 #include <memory>
@@ -20,6 +21,9 @@
 #include "desktop.h"
 #include "device_id.h"
 #include "host_network.h"
+#ifdef _WIN32
+#include "virtual_display.h"
+#endif
 #include "input_inject.h"
 #include "passwords.h"
 #include "media/media.h"
@@ -245,7 +249,15 @@ struct HostPipeline {
     std::atomic<uint32_t> lastSentFrame{0};
     std::atomic<uint64_t> lastSendUsAtomic{0};
     uint64_t lastHealUs = 0, nextCaptureUs = 0;
-    const EncoderCaps encoderCaps;
+    EncoderCaps encoderCaps;
+#ifdef _WIN32
+    HostVirtualDisplay virtualDisplay;
+    int originalIndex = opt.monitor;
+    const std::wstring originalMonitor = capture->format().monitorId;
+    unsigned automaticRestores = 0;
+    bool relinquishSettings = false;
+    uint64_t captureGeneration = 0;
+#endif
     const int hostMaxFps;
     const uint64_t maxBitrate;
     const AdaptiveConfig adaptiveCfg;
@@ -272,6 +284,9 @@ struct HostPipeline {
     // in the pacer instead of capturing - capping throughput far below what
     // the encoder and the link can do.
     struct PendingFrame {
+#ifdef _WIN32
+        uint64_t generation = 0;
+#endif
         FrameInfo info;
         SharedEncodedFrame data;
         std::vector<VideoTarget> targets;
@@ -316,10 +331,167 @@ struct HostPipeline {
           targetFps(hostMaxFps),
           frameIntervalUs(1'000'000 / static_cast<uint64_t>(targetFps)) {}
 
+#ifdef _WIN32
+    void discardDisplayFrames() {
+        dropUntilKey = true;
+        pendingKey = true;
+        nextCaptureUs = 0;
+        lastSentFrame.store(0);
+        {
+            std::lock_guard lk(sendM);
+            sendQueue.clear();
+        }
+        std::lock_guard lk(store.m);
+        store.frames = {};
+        store.next = 0;
+    }
+
+    bool selectDisplay(int index, bool added) {
+        if (index < 0)
+            return false;
+        followInputDesktopNow();
+        auto source = createMediaBackend().capture;
+        if (!source->initialize({index}))
+            return false;
+        // Topology can change between driver enumeration and D3D creation.
+        // Recheck the index against the driver's baseline before publishing.
+        int confirmed = -1;
+        if (added) {
+            if (virtualDisplay.add(originalIndex, confirmed) != VirtualDisplayStatus::Ok)
+                return false;
+        } else {
+            confirmed = virtualDisplay.originalOutput();
+        }
+        const auto& id = source->format().monitorId;
+        const bool original = _wcsicmp(id.c_str(), originalMonitor.c_str()) == 0;
+        if (confirmed != index || id.empty() || (added ? original : !original))
+            return false;
+        pipelineReady = false;
+        resetEncoder();
+        auto previous = std::move(capture);
+        const auto previousCaps = encoderCaps;
+        capture = std::move(source);
+        encoderCaps = probeEncoderCaps(capture->format().vendorId);
+        chroma444Unavailable = false;
+        if (ensurePipeline())
+            return true;
+        resetEncoder();
+        capture = std::move(previous);
+        encoderCaps = previousCaps;
+        return false;
+    }
+
+    // Driver configuration and capture can recover independently. A changed
+    // display count must not prevent returning to the known original output.
+    VirtualDisplayStatus restoreDisplay(bool revoked, bool& recovering) {
+        using Status = VirtualDisplayStatus;
+        constexpr unsigned maxAutomaticRestores = 3;
+        auto status = Status::Ok;
+        int index = -1;
+        if (virtualDisplay.pending() && !relinquishSettings && (!recovering || revoked)) {
+            status = virtualDisplay.restore(index);
+            if (revoked)
+                ++automaticRestores;
+            if (status == Status::Conflict || (automaticRestores >= maxAutomaticRestores && virtualDisplay.pending()))
+                relinquishSettings = true;
+        }
+        if (index < 0)
+            index = virtualDisplay.originalOutput();
+        recovering = index < 0;
+        if (!recovering) {
+            const bool stillOriginal =
+                capture && _wcsicmp(capture->format().monitorId.c_str(), originalMonitor.c_str()) == 0;
+            if (!stillOriginal || !ensurePipeline())
+                recovering = !selectDisplay(index, false);
+        }
+        if (!recovering) {
+            originalIndex = index;
+            if (relinquishSettings) {
+                remoteflash::log::warn("original display recovered, leaving driver settings unchanged\n");
+                virtualDisplay.abandon();
+                status = Status::Conflict;
+            }
+            if (!virtualDisplay.pending()) {
+                automaticRestores = 0;
+                relinquishSettings = false;
+            }
+        }
+        // Pending is the client's invitation to retry Add. On restore it
+        // would create another display after the count was already changed.
+        if (relinquishSettings || (status == Status::Pending && !virtualDisplay.pending()))
+            return Status::Conflict;
+        if (status == Status::Pending || (status == Status::Ok && (recovering || virtualDisplay.pending())))
+            return Status::Failed;
+        return status;
+    }
+
+    // Runs even without clients. Never hold the network lock over driver,
+    // desktop or encoder calls. The request stays reserved until acknowledged.
+    bool processDisplay() {
+        VirtualDisplayRequestMsg request;
+        bool revoked, switched, recovering;
+        {
+            std::lock_guard lk(state.m);
+            const auto& d = state.display;
+            if (!d.request || d.result)
+                return false;
+            request = *d.request;
+            revoked = d.revoked;
+            switched = d.switched;
+            recovering = d.recovering;
+        }
+        discardDisplayFrames();
+        followInputDesktopNow();
+        int index = -1;
+        const bool add = !revoked && request.action == VirtualDisplayAction::Add;
+        auto status = VirtualDisplayStatus::Ok;
+        const bool wasPending = virtualDisplay.pending();
+        if (add && originalMonitor.empty()) {
+            status = VirtualDisplayStatus::Failed;
+        } else if (add) {
+            status = virtualDisplay.add(originalIndex, index);
+            if (status == VirtualDisplayStatus::Ok && virtualDisplay.pending()) {
+                switched = selectDisplay(index, true);
+                if (!switched)
+                    status = VirtualDisplayStatus::Failed;
+            } else if (status == VirtualDisplayStatus::Conflict && virtualDisplay.pending()) {
+                relinquishSettings = true;
+                status = restoreDisplay(false, recovering);
+            }
+        } else if (wasPending || recovering) {
+            // Never resume a virtual source after a restore attempt, even if
+            // the driver cannot yet confirm which index is the original one.
+            if (switched) {
+                pipelineReady = false;
+                resetEncoder();
+                capture.reset();
+                switched = false;
+            }
+            status = restoreDisplay(revoked, recovering);
+        }
+        if (capture && pipelineReady)
+            capture->requestRefresh();
+        std::lock_guard lk(state.m);
+        auto& d = state.display;
+        d.switched = switched;
+        d.ready = capture != nullptr;
+        d.recovering = recovering || (!d.ready && !virtualDisplay.pending());
+        if (d.ready)
+            d.bounds = capture->format().bounds;
+        d.active = virtualDisplay.pending();
+        d.result = VirtualDisplayResultMsg{request.requestId, status, d.active};
+        return true;
+    }
+#endif
+
     void run() {
         std::vector<VideoTarget> targets;
         sender = std::thread([this] { senderRun(); });
         while (g_shared.run) {
+#ifdef _WIN32
+            if (processDisplay())
+                continue;
+#endif
             if (!snapshotSessions(targets))
                 continue;
             updateTargets(targets);
@@ -334,6 +506,17 @@ struct HostPipeline {
         sendStop.store(true);
         sendCv.notify_one();
         sender.join();
+#ifdef _WIN32
+        if (virtualDisplay.pending() && !relinquishSettings) {
+            discardDisplayFrames();
+            resetEncoder();
+            capture.reset();
+            followInputDesktopNow();
+            int ignored = -1;
+            if (virtualDisplay.restore(ignored) != VirtualDisplayStatus::Ok)
+                remoteflash::log::warn("could not restore virtual display on shutdown\n");
+        }
+#endif
     }
 
     void senderRun() {
@@ -355,9 +538,22 @@ struct HostPipeline {
     bool snapshotSessions(std::vector<VideoTarget>& targets) {
         targets.clear();
         {
-            std::lock_guard lk(state.m);
+            std::unique_lock lk(state.m);
+#ifdef _WIN32
+            const auto& d = state.display;
+            if (d.request || (d.revoked && d.switched) || !d.ready) {
+                lk.unlock();
+                sleepMs(5);
+                return false;
+            }
+            captureGeneration = state.displayGeneration.load();
+#endif
             const uint64_t now = nowUs();
             for (const auto& t : state.targets) {
+#ifdef _WIN32
+                if (d.owner && d.owner != t.sessionId)
+                    continue;
+#endif
                 if (t.encrypted && t.sink.valid() && t.videoSeq)
                     targets.push_back(t);
             }
@@ -474,6 +670,10 @@ struct HostPipeline {
     bool consumeKeyRequest(uint64_t ts) {
         if (!std::exchange(pendingKey, false))
             return false;
+#ifdef _WIN32
+        if (dropUntilKey)
+            return true;
+#endif
         const uint64_t ref = std::max(lastKeyProducedUs, lastEncoderReinitUs);
         if (ref != 0 && ts - ref < 400'000)
             return false;
@@ -607,6 +807,12 @@ struct HostPipeline {
                 sleepMs(1000);
                 return false;
             }
+#ifdef _WIN32
+            {
+                std::lock_guard lk(state.m);
+                state.updatedBounds = captureFormat.bounds;
+            }
+#endif
             remoteflash::log::event("state", "streaming");
             remoteflash::log::info("streaming %dx%d @ %d fps, %.1f Mbps (host ceiling %.1f Mbps), %s %s\n",
                                    encoderCfg.width, encoderCfg.height, encoderCfg.fps,
@@ -655,6 +861,9 @@ struct HostPipeline {
                 it->second.hostBytesSinceFeedback += data.size();
         }
         PendingFrame pf;
+#ifdef _WIN32
+        pf.generation = captureGeneration;
+#endif
         pf.info = info;
         pf.data = std::move(encoded);
         pf.targets = targets;
@@ -681,6 +890,10 @@ struct HostPipeline {
                     static_cast<uint64_t>(d.size() + kAeadTagSize) * 8 * 1'000'000 / pf.paceRate;
                 const uint8_t codecBit = pf.info.codec == Codec::Hevc ? kCodecCapHevc : kCodecCapH264;
                 waitUntilUs(nextSendUs);
+#ifdef _WIN32
+                if (pf.generation != state.displayGeneration.load())
+                    return;
+#endif
                 for (const auto& t : pf.targets) {
                     if (t.media.codecCaps != 0 && !(t.media.codecCaps & codecBit))
                         continue;

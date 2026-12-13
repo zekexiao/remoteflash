@@ -1686,4 +1686,20 @@
   <data name="DeviceSystemUptime" xml:space="preserve"><value>运行时长</value></data>
   <data name="DeviceSystemConnectHint" xml:space="preserve"><value>连接后可查看系统状态</value></data>
   <data name="DeviceSystemWaiting" xml:space="preserve"><value>等待主机状态</value></data>
+  <data name="VirtualDisplay" xml:space="preserve"><value>虚拟屏</value></data>
+  <data name="AddDisplay" xml:space="preserve"><value>在主机添加虚拟屏</value></data>
+  <data name="RestoreDisplay" xml:space="preserve"><value>切回原屏并撤回</value></data>
+  <data name="DisplayRetry" xml:space="preserve"><value>重新识别虚拟屏</value></data>
+  <data name="VirtualDisplayHint" xml:space="preserve"><value>Windows 主机需安装 VirtualDrivers Virtual Display Driver 26.12.2。断开连接时，主机会尝试恢复原屏。</value></data>
+  <data name="DisplayOriginal" xml:space="preserve"><value>当前会话未添加虚拟屏。</value></data>
+  <data name="DisplayActive" xml:space="preserve"><value>已切换到主机虚拟屏。</value></data>
+  <data name="DisplayWaiting" xml:space="preserve"><value>正在等待主机响应…</value></data>
+  <data name="DisplaySendFailed" xml:space="preserve"><value>请求发送失败，请重试。</value></data>
+  <data name="DisplayTimeout" xml:space="preserve"><value>等待主机响应超时，当前屏幕状态未知。可重试或切回原屏。</value></data>
+  <data name="DisplayDenied" xml:space="preserve"><value>主机拒绝了请求，请检查控制权限。</value></data>
+  <data name="DisplayBusy" xml:space="preserve"><value>主机正忙。切换屏幕时只允许一个会话连接主机。</value></data>
+  <data name="DisplayDriver" xml:space="preserve"><value>请在主机上安装或检查驱动。https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/tag/26.12.2</value></data>
+  <data name="DisplayPending" xml:space="preserve"><value>主机暂未识别出新增屏幕，可重新识别或切回原屏并撤回。</value></data>
+  <data name="DisplayConflict" xml:space="preserve"><value>显示配置冲突，请检查主机的显示设置后重试。</value></data>
+  <data name="DisplayFailed" xml:space="preserve"><value>主机未能完成屏幕操作，请检查主机的显示设置后重试。</value></data>
 </root>

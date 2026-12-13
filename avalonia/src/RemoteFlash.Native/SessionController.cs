@@ -543,6 +543,30 @@ public sealed class SessionController : IDisposable
         return NativeMethods.rf_fetch_file_op_result(handle, out requestId, out status) != 0;
     }
 
+    public bool CanManageVirtualDisplay => !_disposed && _handle != IntPtr.Zero &&
+        NativeMethods.rf_can_manage_virtual_display(_handle) != 0;
+
+    public void SetVirtualDisplayWatchMode(bool watch)
+    {
+        if (!_disposed && _handle != IntPtr.Zero)
+            NativeMethods.rf_set_virtual_display_watch_mode(_handle, watch ? 1 : 0);
+    }
+
+    public bool RequestVirtualDisplay(uint requestId, bool add) => !_disposed && _handle != IntPtr.Zero &&
+        NativeMethods.rf_request_virtual_display(_handle, requestId, add ? 1 : 0) != 0;
+
+    public bool TryFetchVirtualDisplayResult(out uint requestId, out int status, out bool active)
+    {
+        requestId = 0;
+        status = 0;
+        active = false;
+        if (_disposed || _handle == IntPtr.Zero ||
+            NativeMethods.rf_fetch_virtual_display_result(_handle, out requestId, out status, out var value) == 0)
+            return false;
+        active = value != 0;
+        return true;
+    }
+
     // Decodes a NUL-terminated UTF-8 buffer; invalid bytes become U+FFFD.
     private static string DecodeUtf8(byte[] buffer)
     {

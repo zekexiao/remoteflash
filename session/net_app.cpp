@@ -230,6 +230,22 @@ void StreamClient::NetSession::dispatchReliable(Candidate& c, std::vector<uint8_
     case ReliableApp::FileData: handleFileData(msg); break;
     case ReliableApp::DirListResult: handleDirListResult(msg); break;
     case ReliableApp::FileOpResult: handleFileOpResult(msg); break;
+    case ReliableApp::VirtualDisplayResult: {
+        VirtualDisplayResultMsg result;
+        if (!readVirtualDisplayResult(msg, result))
+            break;
+        std::lock_guard lk(client.displayMutex_);
+        auto& ids = client.displayOutstanding_;
+        const auto it = std::find(ids.begin(), ids.end(), result.requestId);
+        if (it == ids.end())
+            break;
+        // Pending also completes this request. A retry uses a fresh id.
+        ids.erase(it);
+        client.displayResults_.push_back(result);
+        if (client.displayResults_.size() > 32)
+            client.displayResults_.pop_front();
+        break;
+    }
     case ReliableApp::PasteResult: {
         PasteResultMsg pr;
         if (!parsePasteResult(msg, pr))
@@ -305,7 +321,8 @@ void StreamClient::NetSession::pumpActiveSession(uint64_t now) {
     // everything, then authorization/config, clipboard, files).
     // ------------------------------------------------------------------
 
-    // Local clipboard authorization toggle: publish an AllowUpdate.
+    // Recompute only the permissions whose settings changed. In particular,
+    // keep file permissions negotiated at activation across either toggle.
     bool clipNow = false;
     uint64_t clipGeneration;
     {
@@ -313,14 +330,36 @@ void StreamClient::NetSession::pumpActiveSession(uint64_t now) {
         clipNow = client.cfgClipboard_;
         clipGeneration = client.cfgClipGeneration_;
     }
+    uint32_t nextAllow = localAllow;
     if (clipGeneration != clipSeenGeneration) {
         clipSeenGeneration = clipGeneration;
         clipboardOn = clipNow;
+        constexpr auto clipBits = kCapClipToHost | kCapClipFromHost | kCapPasteVersioned;
+        nextAllow = (nextAllow & ~clipBits) | (computeAllow() & clipBits);
+    }
+    const bool displayCapable = (c.host.snapshot().caps & kCapVirtualDisplay) != 0;
+    if (displayCapable) {
+        constexpr auto control = kCapKeyPhysical | kCapPointer;
+        std::erase_if(displayTx, [&](uint32_t id) { return !c.ch.rtx.pending(id); });
+        if (displayAllowTx && !c.ch.rtx.pending(*displayAllowTx))
+            displayAllowTx.reset();
+        // The host revokes ownership on a falling permission, even while Add
+        // is busy. Never let a higher revision overtake that edge on UDP.
+        // Keep retransmitting older Adds until the host has seen them under
+        // either the old or the revoked permissions, before restoring control.
+        std::lock_guard lk(client.displayMutex_);
+        if (client.displayWatch_ || client.displayRevoke_) {
+            nextAllow &= ~control;
+        } else if (!allowPending && !displayAllowTx && displayTx.empty()) {
+            nextAllow |= computeAllow() & control;
+        }
+    }
+    if (nextAllow != localAllow) {
         c.clipPngTx.reset();
         c.clipPngRx.reset();
         c.ch.rtx.discardPayloadTag(static_cast<uint8_t>(ReliableApp::ClipUpdate));
         ++localAllowRev;
-        localAllow = computeAllow();
+        localAllow = nextAllow;
         uint8_t m[24];
         const size_t n = buildAllowUpdate(m, localAllowRev, localAllow);
         if (n)
@@ -368,10 +407,28 @@ void StreamClient::NetSession::pumpActiveSession(uint64_t now) {
     // reliable window as soon as it frees.
     if (pending == &c && openPending && c.ch.rtx.queue(*openPending))
         openPending.reset();
-    if (allowPending && c.ch.rtx.queue(*allowPending))
-        allowPending.reset();
+    if (allowPending) {
+        if (const auto id = c.ch.rtx.queue(*allowPending)) {
+            if (displayCapable)
+                displayAllowTx = id;
+            allowPending.reset();
+        }
+    }
 
     pumpInput(c);
+
+    if (displayCapable && !allowPending && !displayAllowTx) {
+        std::lock_guard lk(client.displayMutex_);
+        if (client.displayAllowed_ && !client.displayWatch_ && !client.displayRevoke_ &&
+            !client.displayRequests_.empty()) {
+            uint8_t bytes[6];
+            const auto n = writeVirtualDisplayRequest(bytes, client.displayRequests_.front());
+            if (const auto id = c.ch.rtx.queue({bytes, n})) {
+                displayTx.push_back(*id);
+                client.displayRequests_.pop_front();
+            }
+        }
+    }
 
     // Clipboard publishes and UI-confirmed results.
     {

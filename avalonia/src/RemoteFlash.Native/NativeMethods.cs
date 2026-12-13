@@ -178,6 +178,18 @@ internal static class NativeMethods
     internal static extern int rf_fetch_file_op_result(IntPtr handle, out uint requestId, out int status);
 
     [DllImport(Library)]
+    internal static extern int rf_can_manage_virtual_display(IntPtr handle);
+
+    [DllImport(Library)]
+    internal static extern void rf_set_virtual_display_watch_mode(IntPtr handle, int watch);
+
+    [DllImport(Library)]
+    internal static extern int rf_request_virtual_display(IntPtr handle, uint requestId, int add);
+
+    [DllImport(Library)]
+    internal static extern int rf_fetch_virtual_display_result(IntPtr handle, out uint requestId, out int status, out int active);
+
+    [DllImport(Library)]
     internal static extern int rf_post_clipboard(IntPtr handle, int mode, byte[] data, int size);
 
     [DllImport(Library)]

@@ -13,6 +13,104 @@
 #include "remoteflash/session_state.h"
 #include "shared_state.h"
 
+#ifdef _WIN32
+bool HostNetwork::canSwitchDisplay(const HostSession& s) const {
+    constexpr auto required = kCapKeyPhysical | kCapPointer;
+    return s.activePath && s.activePath->isActive() && !s.activePath->drop && s.activePath->ch.encrypted &&
+           (!managed || (s.grant && (s.grant->permissions & kGrantView))) && (effective(s) & required) == required;
+}
+
+void HostNetwork::requestDisplay(HostSession& s, VirtualDisplayRequestMsg request) {
+    if (s.displayReplies.size() >= 16) {
+        terminatePath(*s.activePath, "virtual display request overflow");
+        return;
+    }
+    {
+        std::lock_guard lk(state.m);
+        auto& d = state.display;
+        const auto reply = [&](VirtualDisplayStatus status) {
+            s.displayReplies.push_back({request.requestId, status, d.owner == s.id && d.active});
+        };
+        if (!canSwitchDisplay(s))
+            return reply(VirtualDisplayStatus::Denied);
+        if (sessions.size() != 1 || d.revoked || d.request || d.recovering || (d.owner && d.owner != s.id))
+            return reply(VirtualDisplayStatus::Busy);
+        if ((!d.active && request.action == VirtualDisplayAction::Restore) ||
+            (d.switched && request.action == VirtualDisplayAction::Add))
+            return reply(VirtualDisplayStatus::Ok);
+        d.owner = s.id;
+        d.request = request;
+        ++state.displayGeneration;
+    }
+    displayPaused = true;
+    onInputAuthorizationChanged(s);
+}
+
+void HostNetwork::revokeDisplay(uint64_t sid) {
+    std::lock_guard lk(state.m);
+    auto& d = state.display;
+    if (d.owner == sid && !d.revoked) {
+        d.revoked = true;
+        displayPaused = true;
+        ++state.displayGeneration;
+    }
+}
+
+void HostNetwork::pumpDisplay() {
+    {
+        std::lock_guard lk(state.m);
+        auto& d = state.display;
+        if (state.updatedBounds) {
+            monRect = *state.updatedBounds;
+            state.updatedBounds.reset();
+        }
+        if (d.owner) {
+            auto* s = sessionById(d.owner);
+            if (!d.revoked && (!s || !canSwitchDisplay(*s))) {
+                d.revoked = true;
+                displayPaused = true;
+                ++state.displayGeneration;
+            }
+            if (d.result) {
+                if (s && d.result->requestId) {
+                    if (d.revoked)
+                        d.result->status = VirtualDisplayStatus::Denied;
+                    s->displayReplies.push_back(*d.result);
+                }
+                d.result.reset();
+                d.request.reset();
+                displayPaused = !d.ready || (d.revoked && d.switched);
+                if (!displayPaused) {
+                    monRect = d.bounds;
+                    if (s)
+                        s->cursorSent = false;
+                }
+                if (d.recovering && !d.revoked)
+                    d.retryUs = nowUs() + 5'000'000;
+                if (!d.active && !d.recovering && d.ready)
+                    d = {};
+            }
+            // A failed restore retains exclusive ownership. Retry even if the
+            // session has gone away. Zero is reserved for internal requests.
+            if (d.owner && !d.request && (d.revoked || d.recovering) && nowUs() >= d.retryUs) {
+                d.request = VirtualDisplayRequestMsg{0, VirtualDisplayAction::Restore};
+                d.retryUs = nowUs() + 5'000'000;
+                displayPaused = true;
+                ++state.displayGeneration;
+            }
+        }
+    }
+    for (auto& s : sessions) {
+        if (!s->activePath || s->displayReplies.empty())
+            continue;
+        uint8_t bytes[16];
+        const auto n = writeVirtualDisplayResult(bytes, s->displayReplies.front());
+        if (n && s->activePath->ch.rtx.queue({bytes, n}))
+            s->displayReplies.pop_front();
+    }
+}
+#endif
+
 void HostNetwork::handleSessionOpen(HostPath& p, std::vector<uint8_t>& msg) {
     SessionOpenMsg request;
     std::optional<SessionGrant> grant;
@@ -79,6 +177,17 @@ void HostNetwork::handleSessionOpen(HostPath& p, std::vector<uint8_t>& msg) {
             return;
         }
     }
+#ifdef _WIN32
+    // Reject explicitly, since the reliable SessionOpen is already ACKed.
+    {
+        std::unique_lock lk(state.m);
+        if (state.display.owner) {
+            lk.unlock();
+            terminatePath(p, "virtual display reserved by another session");
+            return;
+        }
+    }
+#endif
     if (sessions.size() >= kMaxSessions) {
         remoteflash::log::warn("host session limit (%zu) reached, ignoring SessionOpen on path %llu\n", kMaxSessions,
                                static_cast<unsigned long long>(p.id));
@@ -178,6 +287,10 @@ void HostNetwork::handleAllowUpdate(HostPath& p, std::vector<uint8_t>& msg) {
         return;
     }
     if (reset) {
+#ifdef _WIN32
+        if (!canSwitchDisplay(*s))
+            revokeDisplay(s->id);
+#endif
         onInputAuthorizationChanged(*s);
         s->clipPngRx.reset();
         s->clipPngTx.reset();
@@ -215,6 +328,14 @@ void HostNetwork::dispatchApp(HostPath& p, std::vector<uint8_t>& msg) {
     if (!s)
         return;  // candidates may handshake, but never execute business
     switch (tag) {
+#ifdef _WIN32
+    case ReliableApp::VirtualDisplayRequest: {
+        VirtualDisplayRequestMsg request;
+        if (readVirtualDisplayRequest(msg, request) && s->activePath == &p)
+            requestDisplay(*s, request);
+        return;
+    }
+#endif
     case ReliableApp::SessionConfig: {
         SessionConfigMsg cfg;
         if (!parseSessionConfig(msg, cfg))

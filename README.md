@@ -40,6 +40,16 @@ Linux 的 GNOME 桌面使用 `gnome-session-inhibit`，其他桌面通过 `syste
 
 Android 上，这个开关只在应用位于前台时保持屏幕常亮。
 
+## 从控制端给 Windows 主机添加虚拟屏
+
+在 Windows 10 或 11 被控电脑上安装 [Virtual Display Driver 26.12.2](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/tag/26.12.2)。x64 用户可以运行 VirtualDriverControl，在 Dashboard 中点 **Download & install** 并确认管理员提示。保留默认 EDID，在 Windows 显示设置中将桌面扩展到虚拟屏。控制端无需安装驱动。
+
+1. 在控制端连接 Windows 主机并取得控制权。主机同一时间只能采集一个屏幕，有其他会话连接时不能添加虚拟屏。
+2. 在远程会话工具栏打开「更多 → 虚拟屏」，点「在主机添加虚拟屏」。主机会在现有屏幕之外增加一块虚拟屏，识别成功后将远程画面和鼠标操作切到新屏。无需停止共享或手动填写显示器序号。
+3. 用完后在同一面板点「切回原屏并撤回」。断开连接或切换到观看模式时，主机也会尝试恢复原屏和原来的虚拟屏数量。
+
+驱动会保存虚拟屏数量。若驱动配置已更新但新屏尚未出现，请在主机的 Virtual Driver Control 中重启驱动，确认 Windows 已扩展桌面后再重试。使用期间请避免其他工具同时修改驱动配置。遇到配置冲突时，主机会尝试切回原屏并保留外部修改。主机异常退出或无法自动恢复时，请在主机上核对屏幕列表和驱动配置，必要时手动恢复原值。
+
 ## 连上以后
 
 ![remoteflash 中已连接的远程桌面，窗口顶部显示画质、全屏和断开等控件](docs/screenshots/remote-session.png)

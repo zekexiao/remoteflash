@@ -1686,4 +1686,20 @@ RTT {3} ms · {4} · quality {5}/1000 · loss {6:F1}%
   <data name="DeviceSystemUptime" xml:space="preserve"><value>Uptime</value></data>
   <data name="DeviceSystemConnectHint" xml:space="preserve"><value>Connect to view system status</value></data>
   <data name="DeviceSystemWaiting" xml:space="preserve"><value>Waiting for host status</value></data>
+  <data name="VirtualDisplay" xml:space="preserve"><value>Virtual display</value></data>
+  <data name="AddDisplay" xml:space="preserve"><value>Add a virtual display on the host</value></data>
+  <data name="RestoreDisplay" xml:space="preserve"><value>Switch back and remove the virtual display</value></data>
+  <data name="DisplayRetry" xml:space="preserve"><value>Retry virtual display detection</value></data>
+  <data name="VirtualDisplayHint" xml:space="preserve"><value>The Windows host needs VirtualDrivers Virtual Display Driver 26.12.2. The host will try to restore its display when you disconnect.</value></data>
+  <data name="DisplayOriginal" xml:space="preserve"><value>This session has no virtual display.</value></data>
+  <data name="DisplayActive" xml:space="preserve"><value>Using the host’s virtual display.</value></data>
+  <data name="DisplayWaiting" xml:space="preserve"><value>Waiting for the host…</value></data>
+  <data name="DisplaySendFailed" xml:space="preserve"><value>Could not send the request. Try again.</value></data>
+  <data name="DisplayTimeout" xml:space="preserve"><value>The host did not reply in time. Display status is unknown. Retry or switch back.</value></data>
+  <data name="DisplayDenied" xml:space="preserve"><value>The host denied the request. Check control permissions.</value></data>
+  <data name="DisplayBusy" xml:space="preserve"><value>The host is busy. Only one session can be connected when changing the display.</value></data>
+  <data name="DisplayDriver" xml:space="preserve"><value>Install or check the driver on the host. https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/tag/26.12.2</value></data>
+  <data name="DisplayPending" xml:space="preserve"><value>The host has not identified the new display yet. Retry detection or switch back.</value></data>
+  <data name="DisplayConflict" xml:space="preserve"><value>Display settings conflict. Check the host’s displays before retrying.</value></data>
+  <data name="DisplayFailed" xml:space="preserve"><value>The host could not complete the display change. Check its display settings and try again.</value></data>
 </root>

@@ -113,7 +113,11 @@ bool DxgiFrameSource::initialize(const CaptureOptions& options) {
     DXGI_ADAPTER_DESC1 ad{};
     adapter->GetDesc1(&ad);
     DXGI_OUTPUT_DESC od{};
-    output->GetDesc(&od);
+    if (FAILED(output->GetDesc(&od)))
+        return false;
+    DISPLAY_DEVICEW monitor{sizeof(monitor)};
+    if (EnumDisplayDevicesW(od.DeviceName, 0, &monitor, EDD_GET_DEVICE_INTERFACE_NAME))
+        format_.monitorId = monitor.DeviceID;
     format_.bounds = {od.DesktopCoordinates.left, od.DesktopCoordinates.top, od.DesktopCoordinates.right,
                       od.DesktopCoordinates.bottom};
     format_.width = od.DesktopCoordinates.right - od.DesktopCoordinates.left;
@@ -160,6 +164,16 @@ bool DxgiFrameSource::restart() {
     release();
     wgc_.reset();
     dup_.Reset();
+    if (!format_.monitorId.empty()) {
+        DXGI_OUTPUT_DESC output{};
+        DISPLAY_DEVICEW device{sizeof(device)};
+        if (FAILED(output_->GetDesc(&output)) || !output.AttachedToDesktop ||
+            !EnumDisplayDevicesW(output.DeviceName, 0, &device, EDD_GET_DEVICE_INTERFACE_NAME) ||
+            _wcsicmp(format_.monitorId.c_str(), device.DeviceID) != 0)
+            return false;
+        const auto& rect = output.DesktopCoordinates;
+        format_.bounds = {rect.left, rect.top, rect.right, rect.bottom};
+    }
     format_.refreshHz = 0;  // WGC does not expose the mode; Dup sets it below
     if (preferWgc_) {
         try {

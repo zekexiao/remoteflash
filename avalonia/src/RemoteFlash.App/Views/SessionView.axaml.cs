@@ -1045,6 +1045,12 @@ public partial class SessionView : UserControl
 
         items.Add(CreateRemoteCursorMenuItem(vm.ShowRemoteCursor, visible => vm.ShowRemoteCursor = visible));
         items.Add(CreateClipboardSyncMenuItem(vm.SyncClipboard, enabled => vm.SyncClipboard = enabled));
+        if (vm.CanManageVirtualDisplay)
+        {
+            var display = new MenuItem { Header = Strings.VirtualDisplay };
+            display.Click += (_, _) => vm.VirtualDisplayVisible = vm.CanManageVirtualDisplay;
+            items.Add(display);
+        }
 
         if (vm.Main.IsAndroid)
         {

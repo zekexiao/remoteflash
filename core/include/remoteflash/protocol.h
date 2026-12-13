@@ -80,6 +80,8 @@ enum class ReliableApp : uint8_t {
     FileOp = 22,        // client -> host: delete, rename, mkdir
     FileOpResult = 23,  // host -> client: result of one FileOp
     HostStatus = 24,    // host -> activated client: read-only system metadata
+    VirtualDisplayRequest = 25, // client -> host: requestId(4 LE, nonzero), action(1)
+    VirtualDisplayResult = 26,  // host -> client: requestId(4 LE, nonzero), status(1), active(0/1)
 };
 // clang-format on
 
@@ -103,6 +105,22 @@ inline constexpr uint32_t kCapsDefined = ((1u << 10) - 1) & ~(1u << 7);
 // Capability only: never put this bit in Allow. Image transfer also requires
 // the existing directional clipboard permission, including on managed hosts.
 inline constexpr uint32_t kCapClipPng = 1u << 7;
+// Host capability only. Both physical keyboard and pointer permissions are required.
+inline constexpr uint32_t kCapVirtualDisplay = 1u << 10;
+
+enum class VirtualDisplayAction : uint8_t { Add = 1, Restore = 2 };
+enum class VirtualDisplayStatus : uint8_t {
+    Ok = 0, Denied = 1, Busy = 2, DriverUnavailable = 3, Failed = 4, Pending = 5, Conflict = 6
+};
+struct VirtualDisplayRequestMsg {
+    uint32_t requestId;
+    VirtualDisplayAction action;
+};
+struct VirtualDisplayResultMsg {
+    uint32_t requestId;
+    VirtualDisplayStatus status;
+    bool active;
+};
 
 // The auth prefix carried by every permission-gated reliable message: the
 // sender's own allow revision and the receiver revision the sender believes
@@ -833,6 +851,35 @@ bool readTaggedBody(std::span<const uint8_t> msg, Fields&... fields) {
 }
 
 }  // namespace protocol_detail
+
+inline size_t writeVirtualDisplayRequest(std::span<uint8_t> out, const VirtualDisplayRequestMsg& m) {
+    if (!m.requestId || (m.action != VirtualDisplayAction::Add && m.action != VirtualDisplayAction::Restore))
+        return 0;
+    return protocol_detail::writeFields(out, ReliableApp::VirtualDisplayRequest, m.requestId, m.action);
+}
+
+inline bool readVirtualDisplayRequest(std::span<const uint8_t> msg, VirtualDisplayRequestMsg& out) {
+    return !msg.empty() && msg[0] == static_cast<uint8_t>(ReliableApp::VirtualDisplayRequest) &&
+           protocol_detail::readTaggedBody<5>(msg, out.requestId, out.action) && out.requestId &&
+           (out.action == VirtualDisplayAction::Add || out.action == VirtualDisplayAction::Restore);
+}
+
+inline size_t writeVirtualDisplayResult(std::span<uint8_t> out, const VirtualDisplayResultMsg& m) {
+    if (!m.requestId || m.status > VirtualDisplayStatus::Conflict)
+        return 0;
+    return protocol_detail::writeFields(out, ReliableApp::VirtualDisplayResult, m.requestId, m.status,
+                                        static_cast<uint8_t>(m.active));
+}
+
+inline bool readVirtualDisplayResult(std::span<const uint8_t> msg, VirtualDisplayResultMsg& out) {
+    uint8_t active;
+    if (msg.empty() || msg[0] != static_cast<uint8_t>(ReliableApp::VirtualDisplayResult) ||
+        !protocol_detail::readTaggedBody<6>(msg, out.requestId, out.status, active) || !out.requestId ||
+        out.status > VirtualDisplayStatus::Conflict || active > 1)
+        return false;
+    out.active = active != 0;
+    return true;
+}
 
 inline void write(ByteWriter& w, const PacketHeader& h) {
     w.put(h.channel, h.flags, h.session, h.seq);

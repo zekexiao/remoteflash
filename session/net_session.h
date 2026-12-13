@@ -260,6 +260,8 @@ private:
     uint64_t lastReliableSweepUs = 0;
     std::optional<std::vector<uint8_t>> openPending;    // SessionOpen awaiting the rtx window
     std::optional<std::vector<uint8_t>> allowPending;   // AllowUpdate awaiting the window
+    std::optional<uint32_t> displayAllowTx;  // last AllowUpdate on a display-capable host
+    std::vector<uint32_t> displayTx;         // display requests still awaiting transport acknowledgement
     std::optional<std::vector<uint8_t>> configPending;  // SessionConfig awaiting the window
     uint64_t configPendingGeneration = 0;               // generation encoded in configPending
     std::vector<uint8_t> sessionOpenRequest;            // exact request for this session epoch

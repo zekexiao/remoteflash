@@ -69,8 +69,12 @@ constexpr uint64_t kPrincipalSwapIntervalUs = 10'000'000;
 // Every v3 host adapter supports all defined capabilities; local policy is
 // carried by Allow, which starts fully enabled except that the controlling
 // client's local switch still has to be on for its own bits.
-constexpr uint32_t kHostCaps = remoteflash::kCapsDefined | remoteflash::kCapClipPng;
 constexpr uint32_t kHostAllow = remoteflash::kCapsDefined;
+#ifdef _WIN32
+constexpr uint32_t kHostCaps = kHostAllow | remoteflash::kCapClipPng | remoteflash::kCapVirtualDisplay;
+#else
+constexpr uint32_t kHostCaps = kHostAllow | remoteflash::kCapClipPng;
+#endif
 
 // Per-client session state. Multiple clients may be active concurrently; each
 // owns its own authorization ledger, input sequence space, clipboard clock,
@@ -90,6 +94,9 @@ struct HostSession {
     uint32_t hostAllow = kHostAllow;
     uint64_t hostAllowRev = 1;
     uint64_t lastConfigRev = 0;
+#ifdef _WIN32
+    std::deque<VirtualDisplayResultMsg> displayReplies;
+#endif
     ClientMediaNeed media;
 
     // Ordered input execution and the pointer move waiting behind it.
@@ -179,6 +186,12 @@ private:
 
     // --- Reliable application messages (host_app.cpp) ----------------------
     void handleSessionOpen(HostPath& p, std::vector<uint8_t>& msg);
+#ifdef _WIN32
+    bool canSwitchDisplay(const HostSession& s) const;
+    void requestDisplay(HostSession& s, VirtualDisplayRequestMsg request);
+    void revokeDisplay(uint64_t sid);
+    void pumpDisplay();
+#endif
     void queueHostInfo(HostSession& s, HostPath& p);
     void handleAllowUpdate(HostPath& p, std::vector<uint8_t>& msg);
     void dispatchApp(HostPath& p, std::vector<uint8_t>& msg);
@@ -220,7 +233,8 @@ private:
     ClientState& state;
     SendStore& store;
     const uint16_t session;
-    const remoteflash::media::DisplayBounds monRect;
+    remoteflash::media::DisplayBounds monRect;
+    bool displayPaused = false;
     Passwords& passwords;
     ClipboardState& clip;
     const HostIdentity& identity;

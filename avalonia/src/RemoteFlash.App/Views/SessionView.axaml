@@ -113,7 +113,20 @@
 
       <!-- On-screen PC keyboard / shortcuts panel. Living in its own row keeps
            the video viewport above it instead of covering the picture. -->
-      <controls:VirtualKeyboardView Grid.Row="4" Name="KeyboardPanel" IsVisible="False" />
+      <StackPanel Grid.Row="4">
+        <Border Background="{DynamicResource SessionBarBrush}" Padding="12,6" IsVisible="{Binding VirtualDisplayVisible}">
+          <StackPanel Spacing="4">
+            <WrapPanel>
+              <Button Classes="chrome" Content="{Binding AddDisplayLabel}" Command="{Binding AddDisplayCommand}" />
+              <Button Classes="chrome" Content="{x:Static loc:Strings.RestoreDisplay}" Command="{Binding RestoreDisplayCommand}" />
+              <Button Classes="chrome" Content="{x:Static loc:Strings.Close}" Command="{Binding HideDisplayCommand}" />
+            </WrapPanel>
+            <TextBlock Text="{Binding VirtualDisplayStatus}" TextWrapping="Wrap" Foreground="{DynamicResource SessionTextBrush}" />
+            <TextBlock Text="{x:Static loc:Strings.VirtualDisplayHint}" TextWrapping="Wrap" FontSize="12" />
+          </StackPanel>
+        </Border>
+        <controls:VirtualKeyboardView Name="KeyboardPanel" IsVisible="False" />
+      </StackPanel>
 
       <!-- Phone toolbar: the actions a thumb needs while watching the picture.
            Clipboard has two directions, so it opens the more menu. -->
