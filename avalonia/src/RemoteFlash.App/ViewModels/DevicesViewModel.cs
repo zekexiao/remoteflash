@@ -37,6 +37,7 @@ public sealed partial class DevicesViewModel : ObservableObject
                 foreach (SessionViewModel session in args.NewItems)
                     session.PropertyChanged += SessionChanged;
             RefreshDeviceEntries();
+            NotifySystemStatusChanged();
         };
         Recents.CollectionChanged += (_, _) => RefreshDeviceEntries();
         AccountDevices.CollectionChanged += (_, _) => RefreshDeviceEntries();
@@ -46,7 +47,47 @@ public sealed partial class DevicesViewModel : ObservableObject
     private void SessionChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
     {
         if (args.PropertyName is nameof(SessionViewModel.SessionConnected) or nameof(SessionViewModel.InSession))
+        {
             RefreshDeviceEntries();
+            NotifySystemStatusChanged();
+        }
+        else if (args.PropertyName == nameof(SessionViewModel.RuntimeDetails) && sender == SelectedSession)
+            NotifySystemStatusChanged();
+    }
+
+    private SessionViewModel? SelectedSession => SelectedDevice is { } entry && IsCurrent(entry)
+        ? Main.Sessions.FirstOrDefault(session => session is { SessionConnected: true, InSession: true, ActiveProfile: { } profile } &&
+            (entry.IsDeviceId
+                ? MatchesScopedDevice(profile.DeviceId, DeviceScope(profile), entry.DeviceId, entry.DeploymentScope)
+                : profile.DeviceId.Length == 0 && string.Equals(TargetKey(profile), entry.Key, StringComparison.OrdinalIgnoreCase)))
+        : null;
+
+    private SessionRuntimeDetails SelectedRuntime => SelectedSession?.RuntimeDetails ?? SessionRuntimeDetails.Empty;
+    public bool HasSystemStatus => SelectedRuntime is var details &&
+        (details.HostCpuBasisPoints.HasValue || details.HostMemoryUsedBytes.HasValue || details.HostUptimeSeconds.HasValue);
+    public string SystemStatusNotice => SelectedSession is null ? Strings.DeviceSystemConnectHint : Strings.DeviceSystemWaiting;
+    public string SystemCpuText => SessionHudState.FormatSystemCpu(SelectedRuntime);
+    public string SystemMemoryText => SessionHudState.FormatSystemMemory(SelectedRuntime);
+    public string SystemUptimeText => SessionHudState.FormatSystemUptime(SelectedRuntime);
+    public bool HasSystemCpu => SelectedRuntime.HostCpuBasisPoints.HasValue;
+    public bool HasSystemMemory => SelectedRuntime.HostMemoryUsedBytes.HasValue && SelectedRuntime.HostMemoryTotalBytes is > 0;
+    public double SystemCpuPercent => (SelectedRuntime.HostCpuBasisPoints ?? 0) / 100.0;
+    public double SystemMemoryPercent => SelectedRuntime is { HostMemoryUsedBytes: { } used, HostMemoryTotalBytes: > 0 } details
+        ? 100.0 * used / details.HostMemoryTotalBytes.Value : 0;
+
+    partial void OnSelectedDeviceChanged(DeviceEntry? value) => NotifySystemStatusChanged();
+
+    private void NotifySystemStatusChanged()
+    {
+        OnPropertyChanged(nameof(HasSystemStatus));
+        OnPropertyChanged(nameof(SystemStatusNotice));
+        OnPropertyChanged(nameof(SystemCpuText));
+        OnPropertyChanged(nameof(SystemMemoryText));
+        OnPropertyChanged(nameof(SystemUptimeText));
+        OnPropertyChanged(nameof(HasSystemCpu));
+        OnPropertyChanged(nameof(HasSystemMemory));
+        OnPropertyChanged(nameof(SystemCpuPercent));
+        OnPropertyChanged(nameof(SystemMemoryPercent));
     }
 
     internal void NotifyRelayChanged() => OnPropertyChanged(nameof(DeviceFilterPlaceholder));

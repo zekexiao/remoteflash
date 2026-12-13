@@ -40,6 +40,8 @@ if(WIN32)
     desktop.cpp
     resources.rc
   )
+  # Documented processor-group APIs used by the system-status worker.
+  target_compile_definitions(remoteflash_host PRIVATE _WIN32_WINNT=0x0A00)
   # rc.exe does not report its #include/inline files, so teach the build that
   # resources.rc depends on the icon it embeds.
   set_source_files_properties(resources.rc PROPERTIES

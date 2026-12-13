@@ -9,6 +9,42 @@ namespace RemoteFlash.App.Tests;
 
 public sealed class SessionQualityTests
 {
+    [Fact]
+    public void HostSystemDetailsParseOptionalValuesAndClearMissingSamples()
+    {
+        var details = SessionRuntimeDetails.Parse("host_cpu_bp=2500\nhost_memory_used=1024\nhost_memory_total=2048\nhost_uptime_seconds=90061");
+        Assert.Equal((ushort)2500, details.HostCpuBasisPoints);
+        Assert.Equal((ulong)1024, details.HostMemoryUsedBytes);
+        Assert.Equal((ulong)2048, details.HostMemoryTotalBytes);
+        Assert.Equal((ulong)90061, details.HostUptimeSeconds);
+        Assert.Contains("25", SessionHudState.FormatSystemSummary(details));
+        Assert.Null(SessionRuntimeDetails.Parse("local_codec=HEVC").HostCpuBasisPoints);
+        Assert.Null(SessionRuntimeDetails.Parse(null).HostMemoryUsedBytes);
+        var expired = SessionRuntimeDetails.Parse("local_codec=HEVC");
+        Assert.Null(expired.HostUptimeSeconds);
+        Assert.Contains("—", SessionHudState.FormatSystemSummary(expired));
+    }
+
+    [Theory]
+    [InlineData("host_cpu_bp=10001")]
+    [InlineData("host_cpu_bp=-1")]
+    [InlineData("host_cpu_bp=1,000")]
+    [InlineData("host_cpu_bp=NaN")]
+    public void HostCpuRejectsInvalidValues(string text) =>
+        Assert.Null(SessionRuntimeDetails.Parse(text).HostCpuBasisPoints);
+
+    [Theory]
+    [InlineData("host_memory_used=3\nhost_memory_total=2")]
+    [InlineData("host_memory_used=0\nhost_memory_total=0")]
+    [InlineData("host_memory_used=3")]
+    [InlineData("host_memory_used=18446744073709551616\nhost_memory_total=2")]
+    public void HostMemoryRequiresValidPair(string text)
+    {
+        var details = SessionRuntimeDetails.Parse(text);
+        Assert.Null(details.HostMemoryUsedBytes);
+        Assert.Null(details.HostMemoryTotalBytes);
+    }
+
     [Theory]
     [InlineData(0, 2, 30, -1, 0)]    // DataSaver
     [InlineData(1, 8, 60, -1, -1)]   // Balanced

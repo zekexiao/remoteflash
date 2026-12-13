@@ -82,6 +82,11 @@ void StreamClient::NetSession::noteUnauthenticatedHandshake() {
 }
 
 void StreamClient::NetSession::resetSessionEpoch() {
+    {
+        std::lock_guard lk(client.runtimeMutex_);
+        client.runtimeInfo_.hostStatus.reset();
+        client.runtimeInfo_.hostStatusReceivedUs = 0;
+    }
     pending = nullptr;
     switchTarget = nullptr;
     switchPhase = SwitchPhase::None;
@@ -130,6 +135,8 @@ void StreamClient::NetSession::deactivateSession(const char* why) {
         std::lock_guard lk(client.runtimeMutex_);
         client.runtimeInfo_.localIp.clear();
         client.runtimeInfo_.remoteIp.clear();
+        client.runtimeInfo_.hostStatus.reset();
+        client.runtimeInfo_.hostStatusReceivedUs = 0;
         client.lastPublishedPathId_ = 0;
         client.lastPublishedPeer_ = {};
     }
@@ -480,6 +487,8 @@ void StreamClient::NetSession::publishPathStats() {
         client.lastPublishedPathId_ = active->id;
         client.lastPublishedPeer_ = peer;
         client.runtimeInfo_.remoteIp = std::move(remoteIp);
+        client.runtimeInfo_.hostStatus.reset();
+        client.runtimeInfo_.hostStatusReceivedUs = 0;
         client.runtimeInfo_.localIp = std::move(localIp);
     }
 }

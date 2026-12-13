@@ -1673,4 +1673,11 @@ RTT {3} ms · {4} · quality {5}/1000 · loss {6:F1}%
   <data name="HomeLan" xml:space="preserve"><value>Local network</value></data>
   <data name="HomeDetails" xml:space="preserve"><value>Device status</value></data>
   <data name="HomeEmpty" xml:space="preserve"><value>Your recent devices will appear here.</value></data>
+  <data name="HudHostSystem" xml:space="preserve"><value>Host CPU {0} · Memory {1} · Uptime {2}</value></data>
+  <data name="DeviceSystemStatus" xml:space="preserve"><value>System status</value></data>
+  <data name="DeviceSystemCpu" xml:space="preserve"><value>CPU usage</value></data>
+  <data name="DeviceSystemMemory" xml:space="preserve"><value>Memory</value></data>
+  <data name="DeviceSystemUptime" xml:space="preserve"><value>Uptime</value></data>
+  <data name="DeviceSystemConnectHint" xml:space="preserve"><value>Connect to view system status</value></data>
+  <data name="DeviceSystemWaiting" xml:space="preserve"><value>Waiting for host status</value></data>
 </root>

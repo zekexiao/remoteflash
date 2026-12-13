@@ -258,6 +258,15 @@ void StreamClient::NetSession::dispatchReliable(Candidate& c, std::vector<uint8_
                                static_cast<unsigned>(info.maxBitrateMbps), static_cast<unsigned>(info.chromaCaps));
         break;
     }
+    case ReliableApp::HostStatus: {
+        HostStatusMsg status;
+        if (&c == active && parseHostStatus(msg, status)) {
+            std::lock_guard lk(client.runtimeMutex_);
+            client.runtimeInfo_.hostStatus = status;
+            client.runtimeInfo_.hostStatusReceivedUs = nowUs();
+        }
+        break;
+    }
     case ReliableApp::HostInfo: {
         HostInfoMsg info;
         if (!parseHostInfo(msg, info))

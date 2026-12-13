@@ -353,6 +353,17 @@ RF_API char* rf_session_details(void* h) {
     append("host_encoder", info.hostEncoder);
     append("local_decoder", info.localDecoder);
     append("local_codec", info.localCodec);
+    if (info.hostStatus) {
+        const auto& status = *info.hostStatus;
+        if (status.valid & remoteflash::kHostStatusCpu)
+            append("host_cpu_bp", std::to_string(status.cpuBasisPoints));
+        if (status.valid & remoteflash::kHostStatusMemory) {
+            append("host_memory_used", std::to_string(status.memoryUsedBytes));
+            append("host_memory_total", std::to_string(status.memoryTotalBytes));
+        }
+        if (status.valid & remoteflash::kHostStatusUptime)
+            append("host_uptime_seconds", std::to_string(status.uptimeSeconds));
+    }
     return copyString(text);
 }
 

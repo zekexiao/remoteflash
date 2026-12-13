@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace RemoteFlash.Native;
 
 public sealed record SessionRuntimeDetails(
@@ -8,7 +10,11 @@ public sealed record SessionRuntimeDetails(
     string HostCapture,
     string HostEncoder,
     string LocalDecoder,
-    string LocalCodec)
+    string LocalCodec,
+    ushort? HostCpuBasisPoints = null,
+    ulong? HostMemoryUsedBytes = null,
+    ulong? HostMemoryTotalBytes = null,
+    ulong? HostUptimeSeconds = null)
 {
     public static SessionRuntimeDetails Empty { get; } = new("", "", "", "", "", "", "", "");
 
@@ -25,6 +31,7 @@ public sealed record SessionRuntimeDetails(
         string hostEncoder = "";
         string localDecoder = "";
         string localCodec = "";
+        ulong? cpu = null, used = null, total = null, uptime = null;
 
         foreach (var rawLine in text.Split('\n'))
         {
@@ -44,10 +51,20 @@ public sealed record SessionRuntimeDetails(
                 case "host_encoder": hostEncoder = value; break;
                 case "local_decoder": localDecoder = value; break;
                 case "local_codec": localCodec = value; break;
+                case "host_cpu_bp": cpu = ParseNumber(value); break;
+                case "host_memory_used": used = ParseNumber(value); break;
+                case "host_memory_total": total = ParseNumber(value); break;
+                case "host_uptime_seconds": uptime = ParseNumber(value); break;
             }
         }
 
         return new SessionRuntimeDetails(
-            localIp, remoteIp, hostIp, hostVersion, hostCapture, hostEncoder, localDecoder, localCodec);
+            localIp, remoteIp, hostIp, hostVersion, hostCapture, hostEncoder, localDecoder, localCodec,
+            cpu is <= 10000 ? (ushort)cpu.Value : null,
+            used.HasValue && total is > 0 && used <= total ? used : null,
+            used.HasValue && total is > 0 && used <= total ? total : null, uptime);
     }
+
+    private static ulong? ParseNumber(string value) =>
+        ulong.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var number) ? number : null;
 }

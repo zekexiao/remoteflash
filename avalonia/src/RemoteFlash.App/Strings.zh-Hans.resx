@@ -1673,4 +1673,11 @@
   <data name="HomeLan" xml:space="preserve"><value>局域网</value></data>
   <data name="HomeDetails" xml:space="preserve"><value>设备状态</value></data>
   <data name="HomeEmpty" xml:space="preserve"><value>最近连接的设备会显示在这里</value></data>
+  <data name="HudHostSystem" xml:space="preserve"><value>主机 CPU {0} · 内存 {1} · 运行时长 {2}</value></data>
+  <data name="DeviceSystemStatus" xml:space="preserve"><value>系统状态</value></data>
+  <data name="DeviceSystemCpu" xml:space="preserve"><value>CPU 使用率</value></data>
+  <data name="DeviceSystemMemory" xml:space="preserve"><value>内存</value></data>
+  <data name="DeviceSystemUptime" xml:space="preserve"><value>运行时长</value></data>
+  <data name="DeviceSystemConnectHint" xml:space="preserve"><value>连接后可查看系统状态</value></data>
+  <data name="DeviceSystemWaiting" xml:space="preserve"><value>等待主机状态</value></data>
 </root>

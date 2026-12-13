@@ -96,6 +96,9 @@ RF_API int rf_fill_media_info(void* h, int64_t* out);
 // "key=value" lines (malloc'ed; release with rf_free_string):
 //   local_ip, remote_ip, host_ip, host_version, host_capture, host_encoder,
 //   local_decoder, local_codec
+// Optional fresh system fields (decimal integers): host_cpu_bp (0..10000),
+// host_memory_used/host_memory_total (bytes), host_uptime_seconds.
+// Unknown/expired values are omitted. Caller must clear previously shown values.
 RF_API char* rf_session_details(void* h);
 
 // File upload. `path` is a local filesystem path; files are sent one at a

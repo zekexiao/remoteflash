@@ -135,6 +135,9 @@ public sealed partial class SessionViewModel : ObservableObject
     private string _hudHostSummary = "";
     private string _hudLocalSummary = "";
     private string _hudRemoteSummary = "";
+    private string _hudSystemSummary = "";
+
+    [ObservableProperty] private SessionRuntimeDetails _runtimeDetails = SessionRuntimeDetails.Empty;
 
     // Created on first use: the connect form in MainViewModel.RemoteSession
     // never starts a session, so it needs no native handle.
@@ -453,7 +456,8 @@ public sealed partial class SessionViewModel : ObservableObject
         _hudLossLevel,
         _hudHostSummary,
         _hudLocalSummary,
-        _hudRemoteSummary);
+        _hudRemoteSummary,
+        _hudSystemSummary);
 
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HudState))] private int _videoWidth;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HudState))] private int _videoHeight;
@@ -1108,8 +1112,11 @@ public sealed partial class SessionViewModel : ObservableObject
             _hudHostSummary = "";
         }
         var runtime = Session.GetRuntimeDetails();
+        RuntimeDetails = runtime;
         _hudLocalSummary = SessionHudState.FormatLocalSummary(Main.AppVersion, runtime, Strings.HudSoftwareDecode);
         _hudRemoteSummary = SessionHudState.FormatRemoteSummary(runtime, s.PathKind);
+        _hudSystemSummary = SessionHudState.FormatSystemSummary(runtime);
+        StatsText += "\n" + _hudSystemSummary;
         OnPropertyChanged(nameof(HudState));
 
         if (Session.TryGetFileProgress(out var done, out var total, out var queued))
@@ -1195,6 +1202,8 @@ public sealed partial class SessionViewModel : ObservableObject
         _hudHostSummary = "";
         _hudLocalSummary = "";
         _hudRemoteSummary = "";
+        _hudSystemSummary = "";
+        RuntimeDetails = SessionRuntimeDetails.Empty;
     }
 
     private void ResetReconnectState()

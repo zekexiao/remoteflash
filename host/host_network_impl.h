@@ -32,6 +32,8 @@
 #include "host_path.h"
 #include "host_relay.h"
 #include "passwords.h"
+#include "system_status.h"
+#include "remoteflash/host_status_delivery.h"
 #include "remoteflash/auth_limiter.h"
 #include "remoteflash/clipboard_transfer.h"
 #include "remoteflash/packetizer.h"
@@ -109,6 +111,7 @@ struct HostSession {
 
     bool cursorSent = false;
     uint64_t sentHostInfoRev = 0;
+    remoteflash::HostStatusDelivery hostStatusDelivery;
     SendStore::NackHistory nackedAtUs;
 };
 
@@ -247,6 +250,10 @@ private:
 
     // Cursor shape/position mirror, throttled by housekeeping.
     uint64_t lastCursorPollUs = 0, lastCursorSendUs = 0;
+    SystemStatusSampler systemStatus;
+    uint64_t lastStatusPollUs = 0;
+    uint64_t statusRevision = 0;
+    remoteflash::HostStatusMsg statusSample;
     uint16_t lastCursorX = 0, lastCursorY = 0;
     uint8_t lastCursorVisible = 0xff, lastCursorShape = 0xff;
 

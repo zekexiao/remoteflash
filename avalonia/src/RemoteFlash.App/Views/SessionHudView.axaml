@@ -76,6 +76,9 @@
         </StackPanel>
       </StackPanel>
 
+      <TextBlock Text="{Binding SystemSummary}" Classes="mono" FontSize="10" Foreground="#C8FFFFFF"
+                 TextWrapping="Wrap" MaxWidth="320" HorizontalAlignment="Left"
+                 IsVisible="{Binding Connected}" />
       <TextBlock Text="{Binding StatusText}" FontSize="11" Foreground="#D8FFFFFF"
                  Classes.hudBad="{Binding IsError}"
                  TextWrapping="Wrap" MaxWidth="360"

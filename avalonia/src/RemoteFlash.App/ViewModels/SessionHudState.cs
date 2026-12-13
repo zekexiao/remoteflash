@@ -21,7 +21,8 @@ public sealed record SessionHudState(
     MetricLevel LossLevel,
     string HostSummary,
     string LocalSummary = "",
-    string RemoteSummary = "")
+    string RemoteSummary = "",
+    string SystemSummary = "")
 {
     public bool IsPending => Phase == ConnectionPhase.Pending;
     public bool IsConnected => Phase == ConnectionPhase.Connected;
@@ -31,6 +32,7 @@ public sealed record SessionHudState(
     public bool HasHostSummary => HostSummary.Length > 0;
     public bool HasLocalSummary => LocalSummary.Length > 0;
     public bool HasRemoteSummary => RemoteSummary.Length > 0;
+    public bool HasSystemSummary => SystemSummary.Length > 0;
     public bool IsRttWarn => RttLevel == MetricLevel.Warn;
     public bool IsRttBad => RttLevel == MetricLevel.Bad;
     public bool IsLossWarn => LossLevel == MetricLevel.Warn;
@@ -117,4 +119,21 @@ public sealed record SessionHudState(
             parts.Add(FormatEncoderName(details.HostEncoder));
         return string.Join(" · ", parts);
     }
+
+    public static string FormatSystemSummary(SessionRuntimeDetails details)
+    {
+        return Strings.Format(Strings.HudHostSystem, FormatSystemCpu(details), FormatSystemMemory(details), FormatSystemUptime(details));
+    }
+
+    public static string FormatSystemCpu(SessionRuntimeDetails details) =>
+        details.HostCpuBasisPoints is { } bp ? $"{bp / 100.0:F1}%" : "—";
+
+    public static string FormatSystemMemory(SessionRuntimeDetails details) =>
+        details.HostMemoryUsedBytes is { } used && details.HostMemoryTotalBytes is > 0
+            ? $"{used / 1073741824.0:F1}/{details.HostMemoryTotalBytes.Value / 1073741824.0:F1} GiB ({100.0 * used / details.HostMemoryTotalBytes.Value:F1}%)"
+            : "—";
+
+    public static string FormatSystemUptime(SessionRuntimeDetails details) =>
+        details.HostUptimeSeconds is { } seconds
+            ? $"{seconds / 86400}d {seconds / 3600 % 24:00}:{seconds / 60 % 60:00}:{seconds % 60:00}" : "—";
 }

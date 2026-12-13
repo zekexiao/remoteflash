@@ -32,6 +32,8 @@
 #include "remoteflash/secure_channel.h"
 #include "remoteflash/session_grant.h"
 #include "remoteflash/session_state.h"
+#include "remoteflash/system_cpu_counter.h"
+#include "remoteflash/host_status_delivery.h"
 #include "remoteflash/udp_socket.h"
 #include "remoteflash/utf8_path.h"
 #include "remoteflash/uv_socket.h"
@@ -1534,6 +1536,76 @@ static void testV3AppMessages() {
     CHECK(info2.codecCaps == info.codecCaps && info2.chromaCaps == info.chromaCaps);
     CHECK(info2.maxFps == 144 && info2.maxBitrateMbps == 100);
     CHECK(!parseMediaInfo({msg, n - 1}, info2));
+
+    // HostStatus fixed wire bytes, validity and local-clock expiry.
+    {
+        ReliableTx tx;
+        HostStatusDelivery delivery;
+        const uint8_t payload[] = {24, 0};
+        std::vector<uint32_t> bulk;
+        for (int i = 0; i < 4; ++i)
+            bulk.push_back(*tx.queue(payload));
+        CHECK(delivery.queue(tx, 1, payload)); // downloads already occupy four slots
+        CHECK(tx.inFlight() == 5);
+        CHECK(!delivery.queue(tx, 2, payload)); // only one outstanding status
+        tx.onAck(*delivery.messageId, 1);
+        CHECK(delivery.queue(tx, 2, payload));
+        tx.onAck(*delivery.messageId, 1);
+        CHECK(!delivery.queue(tx, 2, payload)); // no duplicate sample
+        while (tx.inFlight() < 8)
+            bulk.push_back(*tx.queue(payload));
+        CHECK(!delivery.queue(tx, 3, payload)); // full window retains revision
+        CHECK(delivery.revision == 2);
+        tx.onAck(bulk.front(), 1);
+        CHECK(delivery.queue(tx, 4, payload)); // next tick gets newest sample before bulk refill
+        CHECK(tx.inFlight() == 8);
+        ReliableTx secondTx;
+        HostStatusDelivery secondSession;
+        CHECK(secondSession.queue(secondTx, 4, payload)); // independent sessions
+        tx.reset();
+        delivery = {};
+        CHECK(delivery.queue(tx, 4, payload)); // path/epoch reset
+    }
+    SystemCpuCounter cpuCounter;
+    CHECK(!cpuCounter.update(100, 50));
+    CHECK(cpuCounter.update(200, 75) == 7500);
+    CHECK(cpuCounter.update(300, 175) == 0);
+    CHECK(cpuCounter.update(400, 175) == 10000);
+    CHECK(!cpuCounter.update(400, 175));
+    CHECK(!cpuCounter.update(10, 5));
+    CHECK(!cpuCounter.update(20, 30));
+    cpuCounter.reset();
+    CHECK(!cpuCounter.update(100, 50));
+    uint8_t statusBuf[29]{};
+    HostStatusMsg status{7, 2500, 1, 2, 3}, status2;
+    const uint8_t expectedStatus[] = {24, 7, 0xc4, 9,
+        1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0};
+    CHECK(buildHostStatus(statusBuf, status) == sizeof(expectedStatus));
+    CHECK(std::memcmp(statusBuf, expectedStatus, sizeof(expectedStatus)) == 0);
+    CHECK(parseHostStatus({statusBuf, 28}, status2));
+    CHECK(status2.cpuBasisPoints == 2500 && status2.memoryTotalBytes == 2 && status2.uptimeSeconds == 3);
+    for (size_t length = 0; length < 28; ++length)
+        CHECK(!parseHostStatus({statusBuf, length}, status2));
+    CHECK(!parseHostStatus(statusBuf, status2));
+    statusBuf[1] = 8;
+    CHECK(!parseHostStatus({statusBuf, 28}, status2));
+    statusBuf[1] = 7;
+    statusBuf[2] = 0xff;
+    statusBuf[3] = 0xff;
+    CHECK(!parseHostStatus({statusBuf, 28}, status2));
+    status.cpuBasisPoints = 10001;
+    CHECK(buildHostStatus(statusBuf, status) == 0);
+    status = {2, 0, 3, 2, 0};
+    CHECK(buildHostStatus(statusBuf, status) == 0);
+    status = {0, 1, 0, 0, 0};
+    CHECK(buildHostStatus(statusBuf, status) == 0);
+    status = {};
+    CHECK(buildHostStatus(statusBuf, status) == 28);
+    CHECK(parseHostStatus({statusBuf, 28}, status2) && status2.valid == 0);
+    CHECK(!hostStatusFresh(0, 100));
+    CHECK(hostStatusFresh(100, 5'000'099));
+    CHECK(!hostStatusFresh(100, 5'000'100));
+    CHECK(!hostStatusFresh(100, 99));
 
     // HostInfo encodes version, capture backend, encoder and host IP as u8-prefixed UTF-8 strings.
     uint8_t hostInfoBuf[300];

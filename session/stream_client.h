@@ -349,6 +349,8 @@ public:
         std::string hostEncoder;
         std::string localDecoder;
         std::string localCodec;
+        std::optional<HostStatusMsg> hostStatus;
+        uint64_t hostStatusReceivedUs = 0;
     };
     RuntimeInfo runtimeInfo() const;
     void setDecoderInfo(std::string decoder, std::string codec);

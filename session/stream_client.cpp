@@ -9,6 +9,7 @@
 #include "remoteflash/clipboard_transfer.h"
 #include "remoteflash/log.h"
 #include "remoteflash/crypto.h"
+#include "remoteflash/clock.h"
 #include "remoteflash/protocol.h"
 #include "remoteflash/relay_protocol.h"
 #include "remoteflash/session_grant.h"
@@ -171,6 +172,11 @@ void StreamClient::stop() {
     queueCv_.notify_all();
     if (net_.joinable())
         net_.join();
+    {
+        std::lock_guard lk(runtimeMutex_);
+        runtimeInfo_.hostStatus.reset();
+        runtimeInfo_.hostStatusReceivedUs = 0;
+    }
     sock_.close();
     queue_.clear();
     {
@@ -425,7 +431,10 @@ std::optional<MediaInfoMsg> StreamClient::mediaInfo() const {
 
 StreamClient::RuntimeInfo StreamClient::runtimeInfo() const {
     std::lock_guard lk(runtimeMutex_);
-    return runtimeInfo_;
+    auto info = runtimeInfo_;
+    if (!hostStatusFresh(info.hostStatusReceivedUs, nowUs()))
+        info.hostStatus.reset();
+    return info;
 }
 
 void StreamClient::setDecoderInfo(std::string decoder, std::string codec) {

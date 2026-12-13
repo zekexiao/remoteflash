@@ -79,6 +79,7 @@ enum class ReliableApp : uint8_t {
     FileCtl = 21,       // client -> host: cancel, pause or resume a transfer
     FileOp = 22,        // client -> host: delete, rename, mkdir
     FileOpResult = 23,  // host -> client: result of one FileOp
+    HostStatus = 24,    // host -> activated client: read-only system metadata
 };
 // clang-format on
 
@@ -184,6 +185,29 @@ struct HostInfoMsg {
     std::string encoder;
     std::string hostIp;
 };
+
+// Read-only metadata available to every authorized active session, including
+// viewing sessions. No capability/Allow bit is required. Little-endian fixed
+// body: valid(u8), CPU basis points(u16), used/total RAM bytes(u64 each),
+// uptime seconds(u64). Unknown fields are zero with their validity bit clear.
+// Receivers expire samples after five seconds using their local receive clock.
+inline constexpr uint8_t kHostStatusCpu = 1, kHostStatusMemory = 2, kHostStatusUptime = 4;
+inline constexpr size_t kHostStatusBodySize = 27;
+struct HostStatusMsg {
+    uint8_t valid = 0;
+    uint16_t cpuBasisPoints = 0;
+    uint64_t memoryUsedBytes = 0, memoryTotalBytes = 0, uptimeSeconds = 0;
+};
+inline bool validHostStatus(const HostStatusMsg& m) {
+    return !(m.valid & ~7) && m.cpuBasisPoints <= 10000 &&
+           ((m.valid & kHostStatusCpu) || m.cpuBasisPoints == 0) &&
+           ((m.valid & kHostStatusMemory) ? (m.memoryTotalBytes > 0 && m.memoryUsedBytes <= m.memoryTotalBytes)
+                                         : (m.memoryUsedBytes == 0 && m.memoryTotalBytes == 0)) &&
+           ((m.valid & kHostStatusUptime) || m.uptimeSeconds == 0);
+}
+inline bool hostStatusFresh(uint64_t receivedUs, uint64_t nowUs) {
+    return receivedUs != 0 && nowUs >= receivedUs && nowUs - receivedUs < 5'000'000;
+}
 
 // ---------------------------------------------------------------------------
 // InputOp: one ordered reliable stream carrying all discrete input actions
@@ -1198,6 +1222,22 @@ inline size_t buildHostInfo(std::span<uint8_t> out, const HostInfoMsg& m) {
     writeField(w, m.encoder);
     writeField(w, m.hostIp);
     return w.ok() ? w.size() : 0;
+}
+
+inline size_t buildHostStatus(std::span<uint8_t> out, const HostStatusMsg& m) {
+    if (!validHostStatus(m))
+        return 0;
+    return protocol_detail::writeFields(out, ReliableApp::HostStatus, m.valid, m.cpuBasisPoints,
+                                        m.memoryUsedBytes, m.memoryTotalBytes, m.uptimeSeconds);
+}
+inline bool parseHostStatus(std::span<const uint8_t> msg, HostStatusMsg& out) {
+    HostStatusMsg parsed;
+    if (msg.size() != kHostStatusBodySize + 1 || msg[0] != static_cast<uint8_t>(ReliableApp::HostStatus) ||
+        !protocol_detail::readTaggedBody<kHostStatusBodySize>(msg, parsed.valid, parsed.cpuBasisPoints,
+            parsed.memoryUsedBytes, parsed.memoryTotalBytes, parsed.uptimeSeconds) || !validHostStatus(parsed))
+        return false;
+    out = parsed;
+    return true;
 }
 
 inline bool parseHostInfo(std::span<const uint8_t> msg, HostInfoMsg& out) {

@@ -231,6 +231,7 @@ bool HostNetwork::activatePath(HostSession& s, HostPath& p, const SessionOpenMsg
     s.clipPngRx.reset();
     s.clipPngTx.reset();
     s.cursorSent = false;
+    s.hostStatusDelivery = {};
     syncVideoTarget(s, /*requestKey=*/true);
     const uint32_t eff = effective(s);
     remoteflash::log::info("session %llu activated over %s, effective allow 0x%x (clients: %zu)\n",
@@ -281,6 +282,29 @@ void HostNetwork::housekeeping() {
                 pending.pop_front();
             ++i;
         }
+    }
+
+    if (now - lastStatusPollUs >= 1'000'000) {
+        lastStatusPollUs = now;
+        const auto snapshot = systemStatus.snapshot();
+        statusRevision = snapshot.first;
+        statusSample = snapshot.second;
+    }
+    // Take a free slot before bulk producers refill the shared eight-message
+    // window. A full window is retried next tick, not delayed another second.
+    // Each session can occupy only one slot with status, leaving bulk traffic
+    // the remaining slots. All sessions use the same cached sample.
+    for (auto& s : sessions) {
+        auto* p = s->activePath;
+        if (!p || p->drop || !p->isActive() || !p->ch.encrypted ||
+            (managed && !s->grant) ||
+            (s->grant && (!(s->grant->permissions & kGrantView) || now >= s->leaseDeadlineUs)) ||
+            !s->hostStatusDelivery.ready(p->ch.rtx, statusRevision))
+            continue;
+        uint8_t bytes[kHostStatusBodySize + 1];
+        const auto size = buildHostStatus(bytes, statusSample);
+        if (size)
+            s->hostStatusDelivery.queue(p->ch.rtx, statusRevision, {bytes, size});
     }
 
     pumpClipboard();
