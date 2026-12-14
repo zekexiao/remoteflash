@@ -1,16 +1,18 @@
 using System.IO.Pipes;
+using System.Security.Cryptography;
 using System.Text;
 
 namespace RemoteFlash.Desktop;
 
 // One control center per user. A second launch forwards "activate" to the
-// first instance over a named pipe and exits. On Windows the installer and
-// uninstaller signal QuitEventName to ask the running client to exit, then wait
-// for MutexName to disappear (tools/installer/remoteflash.iss).
+// first instance over a named pipe and exits. On Windows the uninstaller
+// signals the quit event named after its remoteflash.exe path to ask that
+// client to exit, then waits for MutexName to disappear
+// (tools/installer/remoteflash.iss); a portable copy elsewhere is left alone.
 public static class SingleInstance
 {
     private const string MutexName = @"Local\remoteflash-avalonia";
-    private const string QuitEventName = @"Local\remoteflash-avalonia-quit";
+    private const string QuitEventPrefix = @"Local\remoteflash-avalonia-quit-";
     private static readonly string PipeName = OperatingSystem.IsLinux()
         ? Path.Combine(LinuxRuntimeDir(), "activate.sock")
         : "remoteflash-avalonia-activate";
@@ -110,6 +112,18 @@ public static class SingleInstance
         });
     }
 
+    // Matches the uninstaller's GetSHA256OfUnicodeString(Lowercase(path)):
+    // SHA-256 of the UTF-16LE path with only ASCII letters lowered.
+    internal static string QuitEventName(string exePath)
+    {
+        var lowered = string.Create(exePath.Length, exePath, static (span, path) =>
+        {
+            for (var i = 0; i < path.Length; ++i)
+                span[i] = char.IsAsciiLetterUpper(path[i]) ? (char)(path[i] | 0x20) : path[i];
+        });
+        return QuitEventPrefix + Convert.ToHexStringLower(SHA256.HashData(Encoding.Unicode.GetBytes(lowered)));
+    }
+
     public static void StartQuitListener(Action onQuit)
     {
         if (!OperatingSystem.IsWindows())
@@ -117,7 +131,7 @@ public static class SingleInstance
         EventWaitHandle quit;
         try
         {
-            quit = new EventWaitHandle(false, EventResetMode.AutoReset, QuitEventName);
+            quit = new EventWaitHandle(false, EventResetMode.AutoReset, QuitEventName(Environment.ProcessPath!));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or WaitHandleCannotBeOpenedException)
         {

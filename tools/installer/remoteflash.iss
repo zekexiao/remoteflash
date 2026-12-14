@@ -90,16 +90,16 @@ const
   EVENT_MODIFY_STATE = $0002;
   // Named objects owned by the running client (RemoteFlash.Desktop/SingleInstance.cs).
   ClientMutexName = 'Local\remoteflash-avalonia';
-  ClientQuitEventName = 'Local\remoteflash-avalonia-quit';
+  ClientQuitEventPrefix = 'Local\remoteflash-avalonia-quit-';
 
 function RfOpenEvent(DesiredAccess: DWORD; InheritHandle: BOOL; Name: String): THandle;
-  external 'OpenEventW@kernel32.dll stdcall';
+  external 'OpenEventW@kernel32.dll stdcall uninstallonly';
 function RfOpenMutex(DesiredAccess: DWORD; InheritHandle: BOOL; Name: String): THandle;
-  external 'OpenMutexW@kernel32.dll stdcall';
+  external 'OpenMutexW@kernel32.dll stdcall uninstallonly';
 function RfSetEvent(Event: THandle): BOOL;
-  external 'SetEvent@kernel32.dll stdcall';
+  external 'SetEvent@kernel32.dll stdcall uninstallonly';
 function RfCloseHandle(Handle: THandle): BOOL;
-  external 'CloseHandle@kernel32.dll stdcall';
+  external 'CloseHandle@kernel32.dll stdcall uninstallonly';
 
 function ClientRunning(): Boolean;
 var
@@ -111,16 +111,18 @@ begin
     RfCloseHandle(Mutex);
 end;
 
-// Asks this user's running client to exit the same way the tray's Quit does,
-// so the share and sessions shut down cleanly before files are removed. The
-// uninstaller has no Restart Manager support, so this is its only way to close
-// the client; Setup also falls back to CloseApplications.
-procedure CloseRunningClient();
+// Asks this user's client started from {app} to exit the same way the tray's
+// Quit does, so the share and sessions shut down before files are removed. The
+// uninstaller has no Restart Manager support (Setup uses CloseApplications).
+// The event is named after the client's exe path, so a portable copy running
+// from another directory is not touched.
+procedure CloseInstalledClient();
 var
   QuitEvent: THandle;
   Waited: Integer;
 begin
-  QuitEvent := RfOpenEvent(EVENT_MODIFY_STATE, False, ClientQuitEventName);
+  QuitEvent := RfOpenEvent(EVENT_MODIFY_STATE, False, ClientQuitEventPrefix +
+    GetSHA256OfUnicodeString(Lowercase(ExpandConstant('{app}\remoteflash.exe'))));
   if QuitEvent = 0 then
     Exit;
   RfSetEvent(QuitEvent);
@@ -133,16 +135,10 @@ begin
   end;
 end;
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
-begin
-  CloseRunningClient();
-  Result := '';
-end;
-
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
-    CloseRunningClient();
+    CloseInstalledClient();
 end;
 
 procedure StopServiceBeforeInstall();
