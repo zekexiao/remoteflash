@@ -10,7 +10,7 @@
 
 #define AppName "remoteflash"
 #ifndef AppVersion
-  #define AppVersion "0.3.0"
+  #define AppVersion "0.8.1"
 #endif
 #ifndef BuildHash
   #define BuildHash "local"

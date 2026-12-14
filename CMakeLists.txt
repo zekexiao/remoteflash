@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(remoteflash VERSION 0.3.0 LANGUAGES CXX)
+project(remoteflash VERSION 0.8.1 LANGUAGES CXX)
 add_compile_definitions(REMOTEFLASH_VERSION="${PROJECT_VERSION}")
 
 if(APPLE)

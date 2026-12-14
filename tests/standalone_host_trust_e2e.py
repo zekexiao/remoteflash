@@ -26,6 +26,8 @@ ffi.rf_set_state_dir.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
 ffi.rf_state.argtypes = [ctypes.c_void_p]
 ffi.rf_host_key_prompt.argtypes = [ctypes.c_void_p]
 ffi.rf_host_key_prompt.restype = ctypes.c_void_p
+ffi.rf_session_details.argtypes = [ctypes.c_void_p]
+ffi.rf_session_details.restype = ctypes.c_void_p
 ffi.rf_respond_host_key.argtypes = [ctypes.c_void_p, ctypes.c_int]
 ffi.rf_destroy.argtypes = [ctypes.c_void_p]
 ffi.rf_free_string.argtypes = [ctypes.c_void_p]
@@ -59,6 +61,19 @@ def read_prompt(handle):
         return None
     try:
         return ctypes.string_at(address).decode()
+    finally:
+        ffi.rf_free_string(address)
+
+
+def read_host_version(handle):
+    address = ffi.rf_session_details(handle)
+    if not address:
+        return None
+    try:
+        for line in ctypes.string_at(address).decode().splitlines():
+            key, _, value = line.partition("=")
+            if key == "host_version":
+                return value
     finally:
         ffi.rf_free_string(address)
 
@@ -120,6 +135,9 @@ def main():
                 assert ffi.rf_state(handle) == 0 and read_prompt(handle) == prompt and not pins.exists()
                 ffi.rf_respond_host_key(handle, 1)
                 wait_for(lambda: ffi.rf_state(handle) & 1, "authenticated session")
+                version = wait_for(lambda: read_host_version(handle), "host version")
+                assert version == sys.argv[4], f"host advertised {version}, expected {sys.argv[4]}"
+                print(f"Host advertised its build version: {version}")
             original = pins.read_text()
             assert original.startswith(f"forward:{loopback(first)}#{ID.decode()} ")
             with deployment(root, key_file, "second") as second, session(second, client_dir, True) as handle:
