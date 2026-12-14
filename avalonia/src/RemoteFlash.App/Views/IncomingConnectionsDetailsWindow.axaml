@@ -1,0 +1,17 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="RemoteFlash.App.Views.IncomingConnectionsDetailsWindow"
+        WindowDecorations="None"
+        WindowStartupLocation="Manual"
+        SizeToContent="Height"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ShowActivated="False"
+        CanResize="False"
+        Background="{DynamicResource SurfaceBrush}">
+  <Border x:Name="Frame" BorderBrush="{DynamicResource HairlineStrongBrush}" BorderThickness="1">
+    <ScrollViewer x:Name="DetailsScroll" MaxHeight="370" HorizontalScrollBarVisibility="Disabled">
+      <StackPanel x:Name="Rows" Margin="10" Spacing="6" />
+    </ScrollViewer>
+  </Border>
+</Window>

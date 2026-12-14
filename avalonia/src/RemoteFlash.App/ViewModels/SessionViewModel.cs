@@ -490,10 +490,11 @@ public sealed partial class SessionViewModel : ObservableObject
 
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HudState))] private int _videoWidth;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HudState))] private int _videoHeight;
-    [ObservableProperty] private double _videoAspect = 16.0 / 9.0;
     [ObservableProperty] private CursorSnapshot? _remotePointer;
     [ObservableProperty] private bool _showRemoteCursor;
     [ObservableProperty] private bool _syncClipboard = true;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(UseActualSize))] private bool _actualSize;
+    public bool UseActualSize => ActualSize && !Main.IsAndroid;
 
     [ObservableProperty, NotifyPropertyChangedFor(nameof(ShowMobileToolbar))]
     private bool _watchMode;
@@ -541,6 +542,7 @@ public sealed partial class SessionViewModel : ObservableObject
             ShowHud = options.ShowHud;
             ShowRemoteCursor = options.ShowRemoteCursor;
             SyncClipboard = options.SyncClipboard;
+            ActualSize = options.ActualSize;
         }
         finally
         {
@@ -652,6 +654,8 @@ public sealed partial class SessionViewModel : ObservableObject
 
     partial void OnShowHudChanged(bool value) => SaveSessionOptions();
 
+    partial void OnActualSizeChanged(bool value) => SaveSessionOptions();
+
     partial void OnSyncClipboardChanged(bool value)
     {
         OnPropertyChanged(nameof(RestrictionText));
@@ -685,11 +689,15 @@ public sealed partial class SessionViewModel : ObservableObject
         if (_suppressQualitySync || !_everConnected || _closing || _activeSessionTarget is not { } target)
             return;
         var options = new SessionOptions(SelectedQuality, _customQuality.BitrateMbps, _customQuality.Fps,
-            _customQuality.Codec, _customQuality.Chroma, ShowHud, ShowRemoteCursor, SyncClipboard);
+            _customQuality.Codec, _customQuality.Chroma, ShowHud, ShowRemoteCursor, SyncClipboard, ActualSize);
         if (EffectiveQuality < 0)
         {
             var previous = Main.Settings.GetSessionOptions(target);
-            options = previous with { ShowHud = ShowHud, ShowRemoteCursor = ShowRemoteCursor, SyncClipboard = SyncClipboard };
+            options = previous with
+            {
+                ShowHud = ShowHud, ShowRemoteCursor = ShowRemoteCursor, SyncClipboard = SyncClipboard,
+                ActualSize = ActualSize,
+            };
         }
         if (Main.Settings.RememberSessionOptions(target, options))
             Main.Settings.Save();
@@ -989,6 +997,13 @@ public sealed partial class SessionViewModel : ObservableObject
         }
         PromptVisible = false;
 
+        if (Session.FailReason == (int)SessionFail.DisconnectedByHost)
+        {
+            Error = Strings.DisconnectedByHost;
+            _ = CloseSessionAsync(true);
+            return;
+        }
+
         if (Session.Connected)
         {
             if (!_connected)
@@ -1206,7 +1221,6 @@ public sealed partial class SessionViewModel : ObservableObject
         {
             VideoWidth = s.VideoWidth;
             VideoHeight = s.VideoHeight;
-            VideoAspect = (double)s.VideoWidth / s.VideoHeight;
         }
         var rtt = s.RttMs < 0 ? "-" : s.RttMs.ToString("F1", CultureInfo.InvariantCulture);
         LatencyText = SessionConnected && s.RttMs >= 0 ? $"{rtt} ms" : "";

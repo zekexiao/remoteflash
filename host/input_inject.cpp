@@ -37,13 +37,15 @@ int keyCodeFor(const HidScanMap& m) {
 void moveAbsolute(uint16_t x, uint16_t y, const media::DisplayBounds& mon) {
     const LONG vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
     const LONG vw = GetSystemMetrics(SM_CXVIRTUALSCREEN), vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-    const LONG mw = std::max<LONG>(0, mon.right - mon.left), mh = std::max<LONG>(0, mon.bottom - mon.top);
-    const LONG px = mon.left + static_cast<LONG>(static_cast<int64_t>(x) * mw / 65535);
-    const LONG py = mon.top + static_cast<LONG>(static_cast<int64_t>(y) * mh / 65535);
-    // A one-pixel virtual screen makes (vw - 1) zero; keep the absolute
-    // coordinate space non-degenerate instead of dividing by zero.
-    const LONG ax = static_cast<LONG>((static_cast<int64_t>(px) - vx) * 65535 / std::max<LONG>(1, vw - 1));
-    const LONG ay = static_cast<LONG>((static_cast<int64_t>(py) - vy) * 65535 / std::max<LONG>(1, vh - 1));
+    const LONG px = mon.left + pointerPixel(x, mon.right - mon.left);
+    const LONG py = mon.top + pointerPixel(y, mon.bottom - mon.top);
+    const auto absolute = [](LONG pixel, LONG extent) {
+        extent = std::max<LONG>(1, extent);
+        pixel = std::clamp<LONG>(pixel, 0, extent - 1);
+        return static_cast<LONG>((2LL * pixel + 1) * 32768 / extent);
+    };
+    const LONG ax = absolute(px - vx, vw);
+    const LONG ay = absolute(py - vy, vh);
     INPUT in{};
     in.type = INPUT_MOUSE;
     in.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;

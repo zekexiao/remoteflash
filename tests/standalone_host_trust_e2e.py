@@ -14,6 +14,7 @@ from relay_test_support import loopback, relay_ports, start_process
 
 HOST_PASSWORD = b"test42"
 FORWARD_ACCESS_KEY_REJECTED = 7
+DISCONNECTED_BY_HOST = 9
 ffi = ctypes.CDLL(sys.argv[3])
 ffi.rf_create.restype = ctypes.c_void_p
 ffi.rf_start_v2.argtypes = [
@@ -99,17 +100,38 @@ def deployment(root, key_file, label):
         process = start_process(stack, [
             sys.argv[2], "--server-mode", "forward", "--port", str(host_port), "--relay", loopback(port),
             "--state-dir", str(state), "--id", ID.decode(), "--password", HOST_PASSWORD.decode(),
-        ], log=host_log, env=env, stdin=subprocess.DEVNULL)
+        ], log=host_log, env=env, stdin=subprocess.PIPE)
         def host_is_ready():
             assert process.poll() is None, host_log.read_text()
             return "@event relay registered" in host_log.read_text()
         try:
             wait_for(host_is_ready, "host registration")
             assert identity.read_bytes() == keypair
-            yield port
+            yield port, process, host_log
         except BaseException:
             print(forward_log.read_text(), host_log.read_text(), file=sys.stderr)
             raise
+
+
+def test_host_disconnect(port, process, host_log, client_dir):
+    with session(port, client_dir, True) as handle:
+        wait_for(lambda: ffi.rf_state(handle) & 1, "authenticated TCP session")
+
+        def incoming_id():
+            lines = host_log.read_text().splitlines()
+            tcp_id = next((line.split("session ", 1)[1].split()[0] for line in reversed(lines)
+                           if " activated over tcp," in line), None)
+            snapshot = next((line for line in reversed(lines)
+                             if line == "@event incoming" or line.startswith("@event incoming ")), "")
+            return next((row.split(",")[0] for row in snapshot.split()[2:] if row.startswith(f"{tcp_id},")), None)
+
+        session_id = wait_for(incoming_id, "host's incoming TCP session")
+        process.stdin.write(f"disconnect {session_id}\n".encode())
+        process.stdin.flush()
+        state = wait_for(lambda: ffi.rf_state(handle) >> 8, "terminal TCP disconnect from host")
+        assert state == DISCONNECTED_BY_HOST, state
+        assert not (ffi.rf_state(handle) & 1)
+    print("Host-initiated disconnect reached the controller over TCP relay")
 
 
 def main():
@@ -121,7 +143,7 @@ def main():
         client_dir = root / "client"
         client_dir.mkdir()
         pins = client_dir / "known_hosts"
-        with deployment(root, key_file, "first") as first:
+        with deployment(root, key_file, "first") as (first, process, host_log):
             for tcp_only in (False, True):
                 with session(first, client_dir, tcp_only, key=b"wrong-test-key") as handle:
                     failure = wait_for(lambda: ffi.rf_state(handle) >> 8, "Forward access-key rejection")
@@ -140,7 +162,8 @@ def main():
                 print(f"Host advertised its build version: {version}")
             original = pins.read_text()
             assert original.startswith(f"forward:{loopback(first)}#{ID.decode()} ")
-            with deployment(root, key_file, "second") as second, session(second, client_dir, True) as handle:
+            test_host_disconnect(first, process, host_log, client_dir)
+            with deployment(root, key_file, "second") as (second, _, _), session(second, client_dir, True) as handle:
                 wait_for(lambda: read_prompt(handle), "other deployment's fingerprint")
                 ffi.rf_respond_host_key(handle, 0)
                 wait_for(lambda: ffi.rf_state(handle) >> 8, "fingerprint rejection")

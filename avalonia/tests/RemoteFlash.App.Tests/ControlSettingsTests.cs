@@ -169,7 +169,7 @@ public sealed class ControlSettingsTests
             Assert.Equal(originalDefaults, settings.GetSessionOptions(address));
 
             Assert.True(settings.RememberSessionOptions(device, originalDefaults));
-            var edited = new SessionOptions(4, 12, 60, 0, 2, true, false);
+            var edited = new SessionOptions(4, 12, 60, 0, 2, true, false) with { ActualSize = true };
             Assert.True(settings.RememberSessionOptions(address, edited));
             Assert.False(settings.RememberSessionOptions(address, edited));
             Assert.Equal(originalDefaults, settings.GetSessionOptions(otherPort));

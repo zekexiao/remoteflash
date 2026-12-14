@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -271,6 +272,11 @@ struct HostPipeline {
     uint16_t fecGroupSize = 0;  // 0 = no parity; data fragments per parity group
     uint64_t frameIntervalUs;
     EncoderConfig encoderCfg;
+    DetailRefresh detailRefresh;
+    std::vector<RegionOfInterest> lastRoi;
+    uint64_t detailRefreshTs = 0;
+    bool roiEnabled = false;
+    bool damageTracked = false;
     uint64_t encoderBitrate = 0;
     int encoderFps = 0;
 
@@ -597,6 +603,7 @@ struct HostPipeline {
         }
         if (!hadClient || targets.empty()) {
             sessionAdapt.clear();
+            detailRefresh.reset();
             sleepMs(20);
             return false;
         }
@@ -677,11 +684,9 @@ struct HostPipeline {
         // Client requirements are ceilings, never floors: take the tightest
         // ceiling across all active clients so no client is overwhelmed.
         const uint32_t capMbps = aggregatedMedia.capBitrateMbps;
-        const uint64_t bitrateCeiling =
-            capMbps ? std::min<uint64_t>(maxBitrate, static_cast<uint64_t>(capMbps) * 1'000'000) : maxBitrate;
         const int capFps = aggregatedMedia.capFps;
         const int fpsCeiling = capFps > 0 ? std::min(hostMaxFps, capFps) : hostMaxFps;
-        const uint64_t newBitrate = std::min(wantBitrate, bitrateCeiling);
+        const uint64_t newBitrate = std::min(wantBitrate, bitrateCeiling());
         const int newFps = std::min(wantFps, fpsCeiling);
         if (newBitrate != targetBitrate || newFps != targetFps) {
             targetBitrate = newBitrate;
@@ -693,6 +698,12 @@ struct HostPipeline {
                                    static_cast<double>(targetBitrate) / 1e6, targetFps, capMbps, capFps,
                                    targets.size());
         }
+    }
+
+    uint64_t bitrateCeiling() const {
+        const uint32_t capMbps = aggregatedMedia.capBitrateMbps;
+        const uint64_t cap = capMbps ? uint64_t{capMbps} * 1'000'000 : maxBitrate;
+        return std::min({maxBitrate, cap, uint64_t{ceiling.video} * 1000});
     }
 
     bool consumeKeyRequest(uint64_t ts) {
@@ -711,6 +722,9 @@ struct HostPipeline {
 
     void resetEncoder() {
         lastFrame.reset();
+        lastRoi.clear();
+        detailRefresh.encoderReopened();
+        detailRefreshTs = 0;
         encoder->close();
         converter->reset();
     }
@@ -740,6 +754,8 @@ struct HostPipeline {
         }
         if (!ok)
             return false;
+        roiEnabled = encoder->supportsRegionOfInterest() && !std::getenv("REMOTEFLASH_DISABLE_ROI");
+        damageTracked = capture->setDamageTracking(roiEnabled);
         encoderCfg = cfg;
         encoderBitrate = targetBitrate;
         encoderFps = targetFps;
@@ -800,14 +816,15 @@ struct HostPipeline {
             if (targetBitrate != encoderBitrate && encoder->setBitrate(static_cast<int64_t>(targetBitrate))) {
                 // NVENC reconfigures in place (and emits IDR itself), avoiding
                 // the keyframe churn of a full encoder reopen.
+                if (encoder->runtimeBitrateMayForceKey())
+                    detailRefresh.bitrateChangeMayForceKey(now);
                 encoderBitrate = targetBitrate;
                 lastEncoderReinitUs = now;
                 remoteflash::log::info("encoder bitrate adapted: %.1f Mbps\n",
                                        static_cast<double>(targetBitrate) / 1e6);
             }
-            const uint64_t diff =
-                targetBitrate > encoderBitrate ? targetBitrate - encoderBitrate : encoderBitrate - targetBitrate;
-            const bool significant = targetFps != encoderFps || diff > std::max<uint64_t>(250'000, encoderBitrate / 10);
+            const bool significant =
+                targetFps != encoderFps || needsEncoderBitrateReopen(targetBitrate, encoderBitrate);
             const bool downward = targetBitrate < encoderBitrate;
             const uint64_t sinceReinit = now - lastEncoderReinitUs;
             // Reopening an AMF encoder forces a large keyframe and drops the
@@ -868,7 +885,7 @@ struct HostPipeline {
     // retransmit copy, account the bytes and hand the frame to the sender
     // thread. Never blocks on pacing, so capture/encode stay the only work
     // priced into the frame interval.
-    void sendPacket(std::span<const uint8_t> data, bool key, uint64_t captureTsUs,
+    void sendPacket(std::span<const uint8_t> data, bool key, uint64_t captureTsUs, bool stillRefresh,
                     const std::vector<VideoTarget>& targets) {
         const uint32_t id = nextFrameId++;
         const FrameInfo info{id, key ? FrameType::Key : FrameType::Delta, encoderCfg.codec, captureTsUs};
@@ -915,7 +932,9 @@ struct HostPipeline {
         pf.data = std::move(encoded);
         pf.targets = targets;
         pf.fecGroupSize = fecGroupSize;
-        pf.paceRate = std::min(std::max(targetBitrate, encoderBitrate) * 5 / 4, uint64_t{ceiling.video} * 1000);
+        pf.paceRate = stillRefresh
+                          ? std::min(targetBitrate, bitrateCeiling())
+                          : std::min(std::max(targetBitrate, encoderBitrate) * 5 / 4, uint64_t{ceiling.video} * 1000);
         {
             std::lock_guard lk(sendM);
             sendQueue.push_back(std::move(pf));
@@ -1010,14 +1029,24 @@ struct HostPipeline {
                     // cost a key frame and a capture restart.
                     desktop.reset();
                     capture->release();
+                    detailRefresh.reset();
                     ++statDrops;
                     break;
                 }
                 const bool ok = converter->convert(*desktop, *frame);
+                if (ok) {
+                    const auto damage = capture->damageRects();
+                    detailRefresh.captured(ts, !damageTracked || !damage.empty());
+                    if (damageTracked) {
+                        const auto& source = capture->format();
+                        lastRoi =
+                            makeDesktopRoi(damage, source.width, source.height, encoderCfg.width, encoderCfg.height);
+                    }
+                }
                 desktop.reset();
                 capture->release();
                 statConvertUs += nowUs() - ts;
-                if (!ok || !encoder->submit(*frame, consumeKeyRequest(ts), ts)) {
+                if (!ok || !submitCaptured(*frame, consumeKeyRequest(ts), ts)) {
                     remoteflash::log::error("convert/encode failed, rebuilding the pipeline\n");
                     pipelineReady = false;
                     break;
@@ -1030,8 +1059,29 @@ struct HostPipeline {
                 if (pendingKey && lastFrame && !busy) {
                     // Throttled requests produce nothing here: resubmitting the
                     // same image as a delta frame would be a pointless encode.
-                    if (consumeKeyRequest(nowUs()) && !encoder->submit(*lastFrame, true, nowUs()))
-                        pipelineReady = false;
+                    const uint64_t ts = nowUs();
+                    if (consumeKeyRequest(ts)) {
+                        detailRefresh.reset();
+                        if (!encoder->submit(*lastFrame, true, ts))
+                            pipelineReady = false;
+                    }
+                } else if (lastFrame && !busy && !pendingKey && !dropUntilKey &&
+                           canRefreshAtBitrate(targetBitrate, encoderBitrate, bitrateCeiling()) &&
+                           lastSentFrame.load() == nextFrameId) {
+                    const uint64_t ts = nowUs();
+                    if (detailRefresh.take(ts, true)) {
+                        const bool submitted =
+                            roiEnabled
+                                ? encoder->submitWithRoi(*lastFrame, false, ts,
+                                                         makeStillRoi(lastRoi, encoderCfg.width, encoderCfg.height))
+                                : encoder->submit(*lastFrame, false, ts);
+                        if (submitted) {
+                            nextCaptureUs = ts + frameIntervalUs;
+                            detailRefreshTs = ts;
+                        } else {
+                            pipelineReady = false;
+                        }
+                    }
                 }
                 break;
             case CaptureStatus::DeviceLost:
@@ -1043,12 +1093,24 @@ struct HostPipeline {
         }
     }
 
+    bool submitCaptured(Frame& frame, bool forceKey, uint64_t ts) {
+        return roiEnabled ? encoder->submitWithRoi(frame, forceKey, ts, lastRoi) : encoder->submit(frame, forceKey, ts);
+    }
+
     void drainEncoder(const std::vector<VideoTarget>& targets) {
         const auto onPacket = [&](std::span<const uint8_t> data, bool key, uint64_t captureTsUs) {
-            if (key && !data.empty() && policyGeneration) {
-                state.encodedKey(policyGeneration);
+            const bool stillRefresh = detailRefreshTs && captureTsUs == detailRefreshTs;
+            if (stillRefresh) {
+                remoteflash::log::info("encoder: still detail refresh encoded (%s, %zu bytes)\n", key ? "key" : "delta",
+                                       data.size());
+                detailRefreshTs = 0;
             }
-            sendPacket(data, key, captureTsUs, targets);
+            if (key && !data.empty()) {
+                detailRefresh.encodedKey(captureTsUs);
+                if (policyGeneration)
+                    state.encodedKey(policyGeneration);
+            }
+            sendPacket(data, key, captureTsUs, stillRefresh, targets);
         };
         if (pipelineReady && !encoder->poll(onPacket))
             pipelineReady = false;
@@ -1151,6 +1213,16 @@ int main(int argc, char** argv) {
                 line.pop_back();
             if (line == "quit") {
                 g_shared.run = false;
+            } else if (line.starts_with("disconnect ")) {
+                uint64_t id = 0;
+                const auto end = line.data() + line.size();
+                const auto [ptr, error] = std::from_chars(line.data() + 11, end, id);
+                if (error == std::errc{} && ptr == end && id) {
+                    std::lock_guard lk(g_shared.disconnectMutex);
+                    auto& requests = g_shared.disconnectRequests;
+                    if (requests.size() < 32)
+                        requests.push_back(id);
+                }
             } else if (passwordless) {
                 return;
             } else if (line == "rotate") {

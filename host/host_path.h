@@ -61,4 +61,5 @@ struct HostPath : remoteflash::PathLink {
     uint64_t sessionId = 0;
     bool isActive() const { return sessionId != 0; }
     bool drop = false;
+    uint64_t tcpCloseDeadlineUs = 0;
 };

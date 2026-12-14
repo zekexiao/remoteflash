@@ -520,12 +520,15 @@ void StreamClient::NetSession::dispatchControlRecord(Candidate& c, const uint8_t
         break;
     }
     case ControlType::Bye: {
-        if (&c == active) {
+        const auto bye = readBye(r);
+        if (&c == active || (bye.disconnectedByHost && !active && &c == pending)) {
             remoteflash::log::info("client: host closed the session\n");
+            if (bye.disconnectedByHost)
+                client.stats.failReason = kSessionFailDisconnectedByHost;
+            if (managed() || bye.disconnectedByHost)
+                client.run_ = false;
             resetCandidateKeys(c);
             deactivateSession("host bye");
-            if (managed())
-                client.run_ = false;
         }
         break;
     }

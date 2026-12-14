@@ -1572,6 +1572,21 @@ RTT {3} ms · {4} · quality {5}/1000 · loss {6:F1}%
   <data name="ShowRemoteCursor" xml:space="preserve">
     <value>Show remote cursor</value>
   </data>
+  <data name="ViewMode" xml:space="preserve">
+    <value>View mode</value>
+  </data>
+  <data name="FitToWindow" xml:space="preserve">
+    <value>Fit to window</value>
+  </data>
+  <data name="ActualSize" xml:space="preserve">
+    <value>Actual size (1:1)</value>
+  </data>
+  <data name="ScrollVideoHorizontally" xml:space="preserve">
+    <value>Scroll video horizontally</value>
+  </data>
+  <data name="ScrollVideoVertically" xml:space="preserve">
+    <value>Scroll video vertically</value>
+  </data>
   <data name="SyncClipboard" xml:space="preserve">
     <value>Sync clipboard</value>
   </data>
@@ -1806,4 +1821,16 @@ RTT {3} ms · {4} · quality {5}/1000 · loss {6:F1}%
   <data name="VirtualMouse" xml:space="preserve"><value>Virtual mouse</value></data>
   <data name="MouseLeft" xml:space="preserve"><value>Left</value></data>
   <data name="MouseRight" xml:space="preserve"><value>Right</value></data>
+  <data name="IncomingConnectionsTitle" xml:space="preserve"><value>Incoming connections</value></data>
+  <data name="IncomingConnectionsCount" xml:space="preserve"><value>Incoming ({0})</value></data>
+  <data name="IncomingRelayClient" xml:space="preserve"><value>Relayed client</value></data>
+  <data name="IncomingDisconnectPeer" xml:space="preserve"><value>Disconnect {0}</value></data>
+  <data name="IncomingViewPermission" xml:space="preserve"><value>View</value></data>
+  <data name="IncomingControlPermission" xml:space="preserve"><value>Control</value></data>
+  <data name="IncomingClipboardPermission" xml:space="preserve"><value>Clipboard</value></data>
+  <data name="IncomingUploadPermission" xml:space="preserve"><value>Upload files</value></data>
+  <data name="IncomingBrowsePermission" xml:space="preserve"><value>Browse files</value></data>
+  <data name="IncomingModifyPermission" xml:space="preserve"><value>Modify files</value></data>
+  <data name="IncomingDisplayPermission" xml:space="preserve"><value>Virtual display</value></data>
+  <data name="DisconnectedByHost" xml:space="preserve"><value>The host ended the session.</value></data>
 </root>

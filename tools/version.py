@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
 """Release version helpers.
 
-The root CMakeLists.txt holds the default project version. `bump` writes a
-version into CMakeLists.txt, the Inno Setup script and the Android versionCode,
-while avalonia/Directory.Build.props reads the version out of CMakeLists.txt
-for the client assembly and Android display version. The release workflow uses
-`validate` to check a dispatched version and `bump`/`check` inside each build
-job so every platform artifact carries that version without needing a manual
-tag push.
+The release workflow sets REMOTEFLASH_RELEASE_VERSION for every build job;
+CMake, avalonia/Directory.Build.props (client assembly, Android display version
+and versionCode) and the installer script read it from the environment, so CI
+never rewrites sources. Without it they fall back to REMOTEFLASH_FALLBACK_VERSION
+in the root CMakeLists.txt. `show` prints the effective version, `validate`
+checks a dispatched version, and `bump` updates the fallback in CMakeLists.txt
+and the Inno Setup default.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
 from pathlib import Path
@@ -24,14 +25,15 @@ ANDROID = ROOT / "avalonia" / "src" / "RemoteFlash.Android" / "RemoteFlash.Andro
 
 NUMBER = r"(?:0|[1-9][0-9]*)"
 VERSION = rf"{NUMBER}\.{NUMBER}\.{NUMBER}"
-CMAKE_RE = re.compile(rf"^(project\(remoteflash VERSION )({VERSION})(?=[ )])", re.MULTILINE)
+CMAKE_RE = re.compile(rf"^(set\(REMOTEFLASH_FALLBACK_VERSION )({VERSION})(?=\))", re.MULTILINE)
+ENV_VAR = "REMOTEFLASH_RELEASE_VERSION"
 ISS_DEFAULT_RE = re.compile(rf'(#define AppVersion ")({VERSION})(")')
 # The installer must derive its numeric file version from AppVersion rather
 # than hardcoding one, so this line is checked structurally, not bumped.
 ISS_INFO_RE = re.compile(r"^VersionInfoVersion=\{#[A-Za-z]+\}\.\d+[ \t]*\r?$", re.MULTILINE)
-ANDROID_VERSION_RE = re.compile(r"(<ApplicationVersion>)(\d+)(</ApplicationVersion>)")
-# The display version comes from Directory.Build.props, which reads
-# CMakeLists.txt itself; a literal here would silently drift from the client.
+# Both Android versions come from Directory.Build.props, which applies the
+# same environment/fallback rule; a literal here would drift from the client.
+ANDROID_VERSION_RE = re.compile(r"<ApplicationVersion>\$\(RemoteflashAndroidVersionCode\)</ApplicationVersion>")
 ANDROID_DISPLAY_RE = re.compile(r"<ApplicationDisplayVersion>\$\(RemoteflashVersion\)</ApplicationDisplayVersion>")
 TAG_RE = re.compile(rf"^v({VERSION})$")
 
@@ -61,8 +63,13 @@ def _write(path: Path, text: str) -> None:
 def cmake_version() -> str:
     match = CMAKE_RE.search(_read(CMAKE))
     if not match:
-        raise SystemExit(f"error: cannot find the project version in {CMAKE}")
+        raise SystemExit(f"error: cannot find REMOTEFLASH_FALLBACK_VERSION in {CMAKE}")
     return match.group(2)
+
+
+def effective_version() -> str:
+    raw = os.environ.get(ENV_VAR, "").strip()
+    return _normalize_version(raw) if raw else cmake_version()
 
 
 def _check_tag(tag: str) -> list[str]:
@@ -70,18 +77,19 @@ def _check_tag(tag: str) -> list[str]:
     if not tag_match:
         return [f"tag '{tag}' is not vMAJOR.MINOR.PATCH"]
 
-    expected = cmake_version()
+    expected = effective_version()
+    fallback = cmake_version()
     problems: list[str] = []
     if tag_match.group(1) != expected:
-        problems.append(f"tag says {tag_match.group(1)}, CMakeLists.txt says {expected}")
+        problems.append(f"tag says {tag_match.group(1)}, the build version is {expected}")
 
     iss = _read(ISS)
     default = ISS_DEFAULT_RE.search(iss)
     if not default:
         problems.append("remoteflash.iss has no AppVersion default")
-    elif default.group(2) != expected:
+    elif default.group(2) != fallback:
         problems.append(
-            f"remoteflash.iss AppVersion default says {default.group(2)}, CMakeLists.txt says {expected}"
+            f"remoteflash.iss AppVersion default says {default.group(2)}, CMakeLists.txt says {fallback}"
         )
 
     info = ISS_INFO_RE.search(iss)
@@ -92,18 +100,13 @@ def _check_tag(tag: str) -> list[str]:
     if not ANDROID_DISPLAY_RE.search(android):
         problems.append(
             "RemoteFlash.Android.csproj ApplicationDisplayVersion must be $(RemoteflashVersion), "
-            "which avalonia/Directory.Build.props reads from CMakeLists.txt"
+            "which avalonia/Directory.Build.props sets"
         )
-
-    code = ANDROID_VERSION_RE.search(android)
-    if not code:
-        problems.append("RemoteFlash.Android.csproj has no ApplicationVersion")
-    else:
-        expected_code = android_version_code(expected)
-        if int(code.group(2)) != expected_code:
-            problems.append(
-                f"RemoteFlash.Android.csproj ApplicationVersion is {code.group(2)}, expected {expected_code} for {expected}"
-            )
+    if not ANDROID_VERSION_RE.search(android):
+        problems.append(
+            "RemoteFlash.Android.csproj ApplicationVersion must be $(RemoteflashAndroidVersionCode), "
+            "which avalonia/Directory.Build.props sets"
+        )
 
     return problems
 
@@ -125,7 +128,6 @@ def _bump(version: str) -> list[str]:
     for path, pattern, rebuild in (
         (CMAKE, CMAKE_RE, lambda m: m.group(1) + version),
         (ISS, ISS_DEFAULT_RE, lambda m: m.group(1) + version + m.group(3)),
-        (ANDROID, ANDROID_VERSION_RE, lambda m: m.group(1) + str(android_version_code(version)) + m.group(3)),
     ):
         text = _read(path)
         updated, count = pattern.subn(rebuild, text, count=1)
@@ -153,21 +155,21 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("show", help="print the version from CMakeLists.txt")
+    sub.add_parser("show", help=f"print the build version ({ENV_VAR}, else the CMakeLists.txt fallback)")
 
     validate_parser = sub.add_parser("validate", help="validate and normalize a release version (x.y.z or vx.y.z)")
     validate_parser.add_argument("version")
 
-    check_parser = sub.add_parser("check", help="verify a vX.Y.Z tag against every source")
+    check_parser = sub.add_parser("check", help="verify a vX.Y.Z tag against the build version and every source")
     check_parser.add_argument("tag")
 
-    bump_parser = sub.add_parser("bump", help="write a new version (major/minor/patch or x.y.z) to every source")
+    bump_parser = sub.add_parser("bump", help="write a new fallback version (major/minor/patch or x.y.z) to the sources")
     bump_parser.add_argument("version")
 
     args = parser.parse_args(argv)
 
     if args.command == "show":
-        print(cmake_version())
+        print(effective_version())
         return 0
 
     if args.command == "validate":
@@ -180,7 +182,7 @@ def main(argv: list[str]) -> int:
             for problem in problems:
                 print(f"error: {problem}", file=sys.stderr)
             return 1
-        print(f"version {cmake_version()} matches {args.tag}")
+        print(f"version {effective_version()} matches {args.tag}")
         return 0
 
     version = args.version
@@ -198,7 +200,6 @@ def main(argv: list[str]) -> int:
         return 0
 
     print(f"updated {', '.join(changed)} to {version}")
-    print(f"next: trigger the release workflow with version={version} (see docs/RELEASE.md)")
     return 0
 
 

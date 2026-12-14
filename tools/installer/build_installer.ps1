@@ -51,10 +51,15 @@ if (-not $Hash) {
   if (-not $Hash) { $Hash = "local" }
 }
 
-# The root CMakeLists.txt is the single source of truth for the version.
-$match = Select-String -Path "$root\CMakeLists.txt" -Pattern '^project\(remoteflash VERSION (\d+\.\d+\.\d+)' | Select-Object -First 1
-if (-not $match) { throw "cannot read the project version from CMakeLists.txt" }
-$Version = $match.Matches[0].Groups[1].Value
+# Release CI sets REMOTEFLASH_RELEASE_VERSION; local builds use the fallback
+# version in the root CMakeLists.txt, matching CMake and the .NET build.
+$Version = "$env:REMOTEFLASH_RELEASE_VERSION".Trim().TrimStart('v')
+if (-not $Version) {
+  $match = Select-String -Path "$root\CMakeLists.txt" -Pattern '^set\(REMOTEFLASH_FALLBACK_VERSION (\d+\.\d+\.\d+)\)' | Select-Object -First 1
+  if (-not $match) { throw "cannot read REMOTEFLASH_FALLBACK_VERSION from CMakeLists.txt" }
+  $Version = $match.Matches[0].Groups[1].Value
+}
+if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "invalid release version '$Version'" }
 
 # Rebuild the stage from scratch: publishing does not remove files that the
 # current project no longer produces.

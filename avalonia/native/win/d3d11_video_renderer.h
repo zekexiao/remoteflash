@@ -95,5 +95,5 @@ private:
     // Set by prepareHardware/preparePlanar and consumed by draw().
     bool hardware_ = false;
     float uvScale_[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-    float pictureAspect_ = 1.0f;
+    UINT pictureWidth_ = 1, pictureHeight_ = 1;
 };

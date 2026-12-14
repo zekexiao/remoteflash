@@ -6,9 +6,9 @@
 2. 在 GitHub 仓库的 **Actions → release** 页面点击 **Run workflow**，分支保持 `main`：
    - **version**：填写版本号（`MAJOR.MINOR.PATCH`，例如 `0.3.1`；误带前缀 `v` 也会自动规范化）。
    - **prerelease**：正式版保持不勾选；勾选时发布为预发行版，不更新 Releases 的 `Latest`，也不覆盖 GHCR 的 `latest` / `<major>` / `<major>.<minor>` 标签。
-3. [release 工作流](../.github/workflows/release.yml)会先校验当前提交属于 `main`、版本号合法且远端不存在同名标签/Release，再自动将版本号写入各平台构建工作区（CMake、桌面端程序集、Inno Setup 安装包、macOS `Info.plist` 和 Android `versionCode`/`versionName`），构建 Windows x64 安装包（含主机及可选服务）、Linux x64 压缩包（含 X11 主机）、macOS arm64 App 和 Android arm64 签名 APK。全部通过后发布 amd64/arm64 中继镜像到 GHCR，并自动创建 `v<version>` 标签与 GitHub Release，附上各产物及 SHA-256。发布完成后确认 Releases 的 Latest 页面和对应镜像标签。
+3. [release 工作流](../.github/workflows/release.yml)会先校验当前提交属于 `main`、版本号合法且远端不存在同名标签/Release，再通过环境变量 `REMOTEFLASH_RELEASE_VERSION` 把版本号传给各平台构建（CMake、桌面端程序集、Inno Setup 安装包、macOS `Info.plist` 和 Android `versionCode`/`versionName` 都直接读取它，不改写仓库源码），构建 Windows x64 安装包（含主机及可选服务）、Linux x64 压缩包（含 X11 主机）、macOS arm64 App 和 Android arm64 签名 APK。全部通过后发布 amd64/arm64 中继镜像到 GHCR，并自动创建 `v<version>` 标签与 GitHub Release，附上各产物及 SHA-256。发布完成后确认 Releases 的 Latest 页面和对应镜像标签。
 
-如需同步仓库源码里的默认版本号（`CMakeLists.txt`、`tools/installer/remoteflash.iss` 和 Android `ApplicationVersion`），可按需运行 `python3 tools/version.py bump <version>`，这不是发版前置步骤。
+未设置该环境变量时（本地编译、普通 CI），版本号取 `CMakeLists.txt` 里的兜底值 `REMOTEFLASH_FALLBACK_VERSION`。本地也可以设置 `REMOTEFLASH_RELEASE_VERSION` 编出指定版本。如需同步兜底版本号（`CMakeLists.txt` 和 `tools/installer/remoteflash.iss` 的默认值），可按需运行 `python3 tools/version.py bump <version>`，这不是发版前置步骤。
 
 ## 首页下载链接
 

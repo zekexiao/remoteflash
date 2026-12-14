@@ -37,6 +37,9 @@ jobs:
   android-apk:
     runs-on: ubuntu-latest
     env:
+      # Release builds pass the version through the environment; CMake, the .NET
+      # build and the packaging scripts fall back to CMakeLists.txt when it is empty.
+      REMOTEFLASH_RELEASE_VERSION: ${{ inputs.version }}
       ANDROID_NDK_VERSION: 28.2.13676358
       # Pull requests never see the release keystore, even when they come from
       # a branch in this repository. Everything else signs when the secrets are
@@ -44,16 +47,6 @@ jobs:
       ANDROID_SIGNING_CONFIGURED: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEYSTORE_BASE64 != '' && 'yes' || '' }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: Apply release version
-        if: inputs.version != ''
-        shell: bash
-        env:
-          RELEASE_VERSION: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          python3 tools/version.py bump "$RELEASE_VERSION"
-          python3 tools/version.py check "v${RELEASE_VERSION}"
 
       - name: Setup Java
         uses: actions/setup-java@v4

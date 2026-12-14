@@ -17,7 +17,7 @@ int main() {
     auto* pixels = reinterpret_cast<char*>(image.data());
     constexpr int pitch = stride * sizeof(uint32_t);
 
-    auto arrow = overlay.draw(pixels, pitch, picture, {true, 0.75, 0.5, static_cast<int>(CursorShape::Hand)});
+    auto arrow = overlay.draw(pixels, pitch, picture, {true, 6.0 / 7, 0.5, static_cast<int>(CursorShape::Hand)});
     if (arrow.x != 8 || arrow.y != 7 || arrow.w != 2 || arrow.h != 4 || image[7 * stride + 8] != 0xff000000u ||
         image[7 * stride + 9] != background || image[9 * stride + 9] != 0xffffffffu ||
         image[9 * stride + 10] != background) {

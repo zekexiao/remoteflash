@@ -81,6 +81,13 @@ internal static class Program
             }
         }));
 
+        SingleInstance.StartQuitListener(() => Dispatcher.UIThread.Post(() =>
+        {
+            if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime
+                { MainWindow: MainWindow window })
+                window.RequestExit();
+        }));
+
         // Interface changes (Wi-Fi/Ethernet/VPN) must re-probe paths and
         // rebind UDP. Android gets the same callback from ConnectivityManager.
         NetworkChange.NetworkAddressChanged += (_, _) => MainViewModel.Current?.NotifyNetworkChanged();

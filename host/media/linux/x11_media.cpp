@@ -4,6 +4,7 @@
 #include <X11/Xutil.h>
 #include <X11/extensions/XShm.h>
 #include <X11/extensions/Xdamage.h>
+#include <X11/extensions/Xfixes.h>
 #include <X11/extensions/Xrandr.h>
 // X.h defines CursorShape as a plain macro, which collides with the protocol enum.
 #undef CursorShape
@@ -24,7 +25,6 @@ extern "C" {
 #include <libavutil/frame.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/opt.h>
-#include <libswscale/swscale.h>
 }
 
 #include "ffmpeg_common.h"
@@ -32,6 +32,7 @@ extern "C" {
 #include "remoteflash/clock.h"
 #include "remoteflash/log.h"
 #include "remoteflash/x11_error_trap.h"
+#include "x11_scale_filter.h"
 
 namespace remoteflash::media {
 
@@ -123,10 +124,24 @@ public:
     const CaptureFormat& format() const noexcept override { return format_; }
     std::string captureMethod() const override { return "X11 XShm"; }
     void requestRefresh() noexcept override { dirty_ = true; }
+    bool setDamageTracking(bool enabled) override {
+        damageRects_.clear();
+        if (enabled && damage_ && !damageRegion_) {
+            int major = 0, minor = 0;
+            if (XFixesQueryVersion(dpy_, &major, &minor) && major >= 2)
+                damageRegion_ = XFixesCreateRegion(dpy_, nullptr, 0);
+        } else if (!enabled && damageRegion_) {
+            XFixesDestroyRegion(dpy_, damageRegion_);
+            damageRegion_ = 0;
+        }
+        return damageRegion_ != 0;
+    }
+    std::span<const DamageRect> damageRects() const override { return damageRects_; }
 
     CaptureStatus acquire(int timeoutMs, FramePtr& frame) override {
         if (!attached_)
             return CaptureStatus::DeviceLost;
+        damageRects_.clear();
         if (!waitForDamage(timeoutMs))
             return CaptureStatus::Timeout;
         {
@@ -173,18 +188,46 @@ private:
             poll(&pfd, 1, timeoutMs);
         }
         const DisplayBounds& b = format_.bounds;
+        bool damageNotified = false;
         while (XPending(dpy_) > 0) {
             XEvent ev;
             XNextEvent(dpy_, &ev);
             if (haveDamage_ && ev.type == damageEvent_ + XDamageNotify) {
+                if (damageRegion_) {
+                    damageNotified = true;
+                    continue;
+                }
                 const auto& d = reinterpret_cast<const XDamageNotifyEvent&>(ev);
                 const int x0 = d.area.x, y0 = d.area.y, x1 = d.area.x + d.area.width, y1 = d.area.y + d.area.height;
                 if (x1 > b.left && x0 < b.right && y1 > b.top && y0 < b.bottom)
                     dirty_ = true;
             }
         }
-        if (damage_)
+        if (damageRegion_ && (damageNotified || dirty_)) {
+            XDamageSubtract(dpy_, damage_, None, damageRegion_);
+            int count = 0;
+            XRectangle bounds{};
+            XRectangle* rects = XFixesFetchRegionAndBounds(dpy_, damageRegion_, &count, &bounds);
+            const auto localRect = [&](const XRectangle& r) {
+                const int x = r.x - b.left, y = r.y - b.top;
+                return clipDamage({x, y, x + r.width, y + r.height}, {0, 0, b.width(), b.height()});
+            };
+            if (!localRect(bounds).empty()) {
+                dirty_ = true;
+                if (rects && count <= kMaxDamageRects) {
+                    for (int i = 0; i < count; ++i) {
+                        if (const auto rect = localRect(rects[i]); !rect.empty())
+                            damageRects_.push_back(rect);
+                    }
+                }
+                if (damageRects_.empty())
+                    damageRects_.push_back(localRect(bounds));
+            }
+            if (rects)
+                XFree(rects);
+        } else if (damage_ && !damageRegion_) {
             XDamageSubtract(dpy_, damage_, None, None);
+        }
     }
 
     bool queryMonitor() {
@@ -258,6 +301,7 @@ private:
         if (!dpy_)
             return;
         destroyImage();
+        setDamageTracking(false);
         if (damage_)
             XDamageDestroy(dpy_, damage_);
         damage_ = 0;
@@ -272,6 +316,8 @@ private:
     bool haveDamage_ = false;
     int damageEvent_ = 0;
     Damage damage_ = 0;
+    XserverRegion damageRegion_ = 0;
+    std::vector<DamageRect> damageRects_;
     bool dirty_ = true;
     int monitorIndex_ = 0;
     CaptureFormat format_;
@@ -305,8 +351,8 @@ public:
         if (!sws_ || format != dstFormat_) {
             sws_freeContext(sws_);
             dstFormat_ = format;
-            sws_ = sws_getContext(srcW_, srcH_, AV_PIX_FMT_BGR0, dstW_, dstH_, format, SWS_POINT, nullptr, nullptr,
-                                  nullptr);
+            sws_ = sws_getContext(srcW_, srcH_, AV_PIX_FMT_BGR0, dstW_, dstH_, format,
+                                  x11ScaleFilter(srcW_, srcH_, dstW_, dstH_), nullptr, nullptr, nullptr);
             if (!sws_)
                 return false;
             // Full-range RGB in, limited-range BT.709 out, as signalled by the encoder.
@@ -428,10 +474,14 @@ public:
             av_opt_set(p, "preset", "ultrafast", 0);
             av_opt_set(p, "tune", "zerolatency", 0);
             av_opt_set(p, "forced-idr", "1", 0);
-            if (c.kind == EncoderKind::X265)
-                av_opt_set(p, "x265-params", "log-level=error:repeat-headers=1", 0);
-            else if (yuv444)
-                av_opt_set(p, "profile", "high444", 0);
+            if (c.kind == EncoderKind::X265) {
+                roiEnabled_ =
+                    av_opt_set(p, "x265-params", "log-level=error:repeat-headers=1:aq-mode=1:aq-strength=1", 0) >= 0;
+            } else {
+                roiEnabled_ = av_opt_set_int(p, "aq-mode", 1, 0) >= 0;
+                if (yuv444)
+                    av_opt_set(p, "profile", "high444", 0);
+            }
             break;
         }
         if (int err = avcodec_open2(ctx_, codec, nullptr); err < 0) {
@@ -450,11 +500,20 @@ public:
         av_buffer_unref(&hwDevice_);
         pts_ = 0;
         received_ = 0;
+        roiEnabled_ = false;
+        loggedRoi_ = false;
     }
 
     FramePtr acquireFrame() override { return ffmpeg::acquireCpuFrame(swFormat_, width_, height_); }
 
     bool submit(Frame& frame, bool forceKey, uint64_t captureTsUs) override {
+        return submitWithRoi(frame, forceKey, captureTsUs, {});
+    }
+
+    bool supportsRegionOfInterest() const override { return roiEnabled_; }
+
+    bool submitWithRoi(Frame& frame, bool forceKey, uint64_t captureTsUs,
+                       std::span<const RegionOfInterest> regions) override {
         AVFrame* sw = static_cast<ffmpeg::Frame&>(frame).get();
         AVFrame* native = sw;
         if (kind_ == EncoderKind::Vaapi) {
@@ -466,9 +525,26 @@ public:
         }
         ffmpeg::setFrameTiming(native, pts_++, forceKey);
         captureTs_[static_cast<size_t>(native->pts) % captureTs_.size()] = captureTsUs;
-        if (int err = avcodec_send_frame(ctx_, native); err < 0) {
+        const bool hasRoi = roiEnabled_ && !forceKey && !regions.empty();
+        // x265 allocates its per-frame quantizer buffer only when ROI is present
+        // on first use, then reuses the buffer without resetting the offsets.
+        const RegionOfInterest neutral{{0, 0, width_, height_}, 0};
+        const auto frameRoi = hasRoi                                      ? regions
+                              : roiEnabled_ && kind_ == EncoderKind::X265 ? std::span(&neutral, 1)
+                                                                          : std::span<const RegionOfInterest>{};
+        if (!frameRoi.empty() && !attachRoi(native, frameRoi))
+            return false;
+        const int err = avcodec_send_frame(ctx_, native);
+        if (!frameRoi.empty())
+            av_frame_remove_side_data(native, AV_FRAME_DATA_REGIONS_OF_INTEREST);
+        if (err < 0) {
             ffmpeg::logAvError("send_frame", err);
             return false;
+        }
+        if (hasRoi && !loggedRoi_) {
+            remoteflash::log::info("encoder: %s submitted desktop ROI side data (%zu regions)\n", name_.c_str(),
+                                   regions.size());
+            loggedRoi_ = true;
         }
         return true;
     }
@@ -482,6 +558,7 @@ public:
 
     int inFlight() const override { return static_cast<int>(pts_ - received_); }
     bool supportsRuntimeBitrate() const override { return kind_ == EncoderKind::Nvenc || kind_ == EncoderKind::X264; }
+    bool runtimeBitrateMayForceKey() const override { return kind_ == EncoderKind::Nvenc; }
 
     bool setBitrate(int64_t bitrate) override {
         if (!ctx_ || !supportsRuntimeBitrate() || bitrate <= 0)
@@ -494,6 +571,19 @@ public:
     const std::string& name() const override { return name_; }
 
 private:
+    static bool attachRoi(AVFrame* frame, std::span<const RegionOfInterest> regions) {
+        auto* data = av_frame_new_side_data(frame, AV_FRAME_DATA_REGIONS_OF_INTEREST,
+                                            regions.size() * sizeof(AVRegionOfInterest));
+        if (!data)
+            return false;
+        auto* out = reinterpret_cast<AVRegionOfInterest*>(data->data);
+        for (const auto& [rect, qpOffset] : regions)
+            *out++ = {sizeof(AVRegionOfInterest), rect.top, rect.bottom, rect.left, rect.right, {qpOffset, 51}};
+        return true;
+    }
+
+    bool roiEnabled_ = false;
+    bool loggedRoi_ = false;
     AVBufferRef* hwDevice_ = nullptr;
     AVBufferRef* hwFrames_ = nullptr;
     AVFrame* hwFrame_ = nullptr;

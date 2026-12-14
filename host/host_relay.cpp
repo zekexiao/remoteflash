@@ -454,7 +454,7 @@ void HostNetwork::forwarderPaired(const uint8_t* token, const uint8_t* mac, cons
                     return;
                 }
                 auto p = weak.lock();
-                if (p && p->tcp == conn)
+                if (p && !p->drop && p->tcp == conn)
                     dropPath(*p, "tcp connection closed");
                 else
                     conn->close();
