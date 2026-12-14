@@ -220,7 +220,7 @@ public sealed class VirtualMouseTests
     });
 
     [Fact]
-    public Task MouseSitsNextToThePointerAndFlipsAtTheEdges() => RunOnUiThread(() =>
+    public Task MouseKeepsItsOffsetFromThePointer() => RunOnUiThread(() =>
     {
         var panel = new VirtualMouseView { HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
         var window = new Window { Width = 800, Height = 400, Content = panel };
@@ -233,21 +233,17 @@ public sealed class VirtualMouseTests
 
         panel.PlaceNear(new Point(100, 100), area);
         Assert.Equal(new Vector(100 + gap, 100 + gap), panel.Offset);
+        panel.PlaceNear(new Point(300, 150), area);
+        Assert.Equal(new Vector(300 + gap, 150 + gap), panel.Offset);
 
+        // Near the edges it stops at the layer instead of flipping sides.
         panel.PlaceNear(new Point(790, 390), area);
-        Assert.True(panel.Offset.X + gap <= 790);
-        Assert.True(panel.Offset.Y + gap <= 390);
-        Assert.True(panel.Offset.X >= 0 && panel.Offset.Y >= 0);
+        Assert.Equal(new Vector(800 - panel.Bounds.Width, 400 - panel.Bounds.Height), panel.Offset);
         Assert.Equal(1, panel.Scale);
 
         panel.PlaceNear(new Point(100, 50), new Size(800, 100));
         Assert.True(panel.Scale < 1);
-        Assert.Equal(0, panel.Offset.Y);
-
-        // Narrow portrait picture with the keyboard open: no side fits at full size.
-        panel.PlaceNear(new Point(175, 75), new Size(360, 150));
-        var width = panel.Bounds.Width * panel.Scale;
-        Assert.True(panel.Offset.X >= 175 || panel.Offset.X + width <= 175);
+        Assert.Equal(new Vector(100 + gap, 0), panel.Offset);
     });
 
     private static async Task RunOnUiThread(Action action)

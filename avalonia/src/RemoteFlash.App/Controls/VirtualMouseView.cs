@@ -15,7 +15,6 @@ namespace RemoteFlash.App.Controls;
 public sealed class VirtualMouseView : UserControl
 {
     internal const double Gap = 14;
-    private const double MinScale = 0.5;
     private const double WheelSlop = 6;
     private static readonly IBrush BodyBrush = new ImmutableSolidColorBrush(Color.Parse("#E62A2C31"));
     private static readonly IBrush KeyBrush = new ImmutableSolidColorBrush(Color.Parse("#26FFFFFF"));
@@ -110,10 +109,9 @@ public sealed class VirtualMouseView : UserControl
 
     internal double Scale => _scale.ScaleX;
 
-    // Puts the card just below and right of the pointer, flipping to the other
-    // side near the right or bottom edge so it never covers the pointer, and
-    // shrinks it when the picture is shorter than it (e.g. landscape with the
-    // full keyboard open) so the wheel stays reachable.
+    // Keeps the card at the same offset below and right of the pointer. The
+    // card may leave the picture; it only stops at the edges of its layer, and
+    // shrinks when the layer is smaller than it.
     public void PlaceNear(Point pointer, Size area)
     {
         _pointer = pointer;
@@ -124,23 +122,13 @@ public sealed class VirtualMouseView : UserControl
     private void Place()
     {
         var size = _body.Bounds.Size is { Width: > 0 } laid ? laid : _body.DesiredSize;
-        var scale = size.Height > 0 && _area.Height > 0 ? Math.Min(1, _area.Height / size.Height) : 1;
-        // When no side of the pointer has room (a narrow picture with the
-        // keyboard open), shrink the card until one does.
-        var roomX = Math.Max(_area.Width - _pointer.X, _pointer.X) - Gap;
-        var roomY = Math.Max(_area.Height - _pointer.Y, _pointer.Y) - Gap;
-        if (size.Width > 0 && size.Width * scale > roomX && size.Height * scale > roomY)
-            scale = Math.Min(scale, Math.Max(MinScale, Math.Max(roomX / size.Width, roomY / size.Height)));
+        var scale = 1.0;
+        if (size.Width > 0 && size.Height > 0 && _area.Width > 0 && _area.Height > 0)
+            scale = Math.Min(1, Math.Min(_area.Width / size.Width, _area.Height / size.Height));
         _scale.ScaleX = _scale.ScaleY = scale;
         size *= scale;
-        var x = _pointer.X + Gap;
-        if (x + size.Width > _area.Width)
-            x = _pointer.X - Gap - size.Width;
-        var y = _pointer.Y + Gap;
-        if (y + size.Height > _area.Height)
-            y = _pointer.Y - Gap - size.Height;
-        _offset.X = Math.Clamp(x, 0, Math.Max(0, _area.Width - size.Width));
-        _offset.Y = Math.Clamp(y, 0, Math.Max(0, _area.Height - size.Height));
+        _offset.X = Math.Clamp(_pointer.X + Gap, 0, Math.Max(0, _area.Width - size.Width));
+        _offset.Y = Math.Clamp(_pointer.Y + Gap, 0, Math.Max(0, _area.Height - size.Height));
     }
 
     // Finger travel is measured in the parent so the card following the

@@ -1446,9 +1446,9 @@ public partial class SessionView : UserControl
         if (PictureRect() is { } picture)
         {
             _virtualMouse.SetPictureSize(picture.Size);
-            VirtualMousePanel.PlaceNear(
-                new Point(picture.X + _virtualMouse.X * picture.Width, picture.Y + _virtualMouse.Y * picture.Height),
-                VideoArea.Bounds.Size);
+            var pointer = new Point(picture.X + _virtualMouse.X * picture.Width, picture.Y + _virtualMouse.Y * picture.Height);
+            VirtualMousePanel.PlaceNear(VideoArea.TranslatePoint(pointer, VirtualMouseLayer) ?? pointer,
+                VirtualMouseLayer.Bounds.Size);
         }
         VirtualCursor.Update(_virtualMouse.X, _virtualMouse.Y, true, vm.RemotePointer?.Shape ?? 0,
             vm.VideoWidth > 0 ? vm.VideoWidth : vm.Session.Stats.VideoWidth,

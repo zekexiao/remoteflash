@@ -107,14 +107,6 @@
                             HorizontalAlignment="Left" VerticalAlignment="Top"
                             Margin="12" />
 
-      <!-- Virtual mouse (phone, toggled in the more menu): a control card
-           that sits next to VirtualCursor; touches on the picture also drive
-           the cursor like a touchpad. -->
-      <!-- The canvas lets the card keep its full size on a short picture, so
-           it can scale itself down instead of being cropped. -->
-      <Canvas Grid.Row="2" ClipToBounds="True">
-        <controls:VirtualMouseView Name="VirtualMousePanel" IsVisible="False" />
-      </Canvas>
 
       <Border Grid.Row="3" Background="{DynamicResource SessionBarBrush}" Padding="14,8"
               IsVisible="{Binding FileProgressText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
@@ -167,6 +159,14 @@
                   HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
         </Grid>
       </Border>
+
+      <!-- Virtual mouse (phone, toggled in the more menu): a control card
+           that keeps a fixed offset from VirtualCursor; touches on the picture
+           also drive the cursor like a touchpad. The layer spans the whole
+           page so the card can leave the picture. -->
+      <Canvas Grid.Row="0" Grid.RowSpan="6" Name="VirtualMouseLayer" ClipToBounds="True">
+        <controls:VirtualMouseView Name="VirtualMousePanel" IsVisible="False" />
+      </Canvas>
 
       <!-- The phone has no separate window, so the file transfer page is a
            full-page overlay of the session page. The session keeps running
