@@ -10,6 +10,7 @@
 
 #include <uv.h>
 
+#include "../session/decode_backlog.h"
 #include "remoteflash/adaptive.h"
 #include "remoteflash/auth_limiter.h"
 #include "remoteflash/clock.h"
@@ -249,6 +250,8 @@ static void testLostVideoRepairGetsAnotherRoundTrip() {
     feed(r, f2[0], out);
     feed(r, f2[2], out);
     feed(r, packetize(3, FrameType::Delta, makeData(100, 3), seq).front(), out);
+    feed(r, packetize(4, FrameType::Delta, makeData(100, 4), seq).front(), out);
+    feed(r, packetize(5, FrameType::Delta, makeData(100, 5), seq).front(), out);
     r.expire(g_now, frameTimeoutUs);
     r.collectNacks(g_now, rttUs, nacks);
     CHECK(nacks.size() == 1 && nacks[0].bitmap == Datagram({0x02}));
@@ -259,11 +262,16 @@ static void testLostVideoRepairGetsAnotherRoundTrip() {
     CHECK(!r.needKeyFrame() && r.lossEvents() == 0);
     g_now += 34'000;
     feed(r, f2[1], out);
-    CHECK(out.size() == 3 && r.lastDelivered() == 3u);
+    CHECK(out.size() == 5 && r.lastDelivered() == 5u);
+    std::deque<CompleteFrame> decodeQueue;
+    const auto repaired = std::span(out).subspan(1);
+    CHECK(detail::queueDecodeBatch(decodeQueue, repaired));
+    CHECK(decodeQueue.size() == 4 && decodeQueue.front().frameId == 2 && decodeQueue.back().frameId == 5);
+    CHECK(!detail::queueDecodeBatch(decodeQueue, repaired) && decodeQueue.empty());
 
-    const auto f4 = packetize(4, FrameType::Delta, makeData(3 * kMaxVideoPayload, 4), seq);
-    feed(r, f4[0], out);
-    feed(r, f4[2], out);
+    const auto f6 = packetize(6, FrameType::Delta, makeData(3 * kMaxVideoPayload, 6), seq);
+    feed(r, f6[0], out);
+    feed(r, f6[2], out);
     r.expire(g_now, frameTimeoutUs);
     nacks.clear();
     r.collectNacks(g_now, rttUs, nacks);
