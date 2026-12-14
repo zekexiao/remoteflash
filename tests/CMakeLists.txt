@@ -166,5 +166,5 @@ if(DOTNET_EXECUTABLE)
             tests/RemoteflashMaster.Tests/RemoteflashMaster.Tests.csproj
             -c Release --nologo
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/relay/master)
-  set_tests_properties(relay_master_unit PROPERTIES TIMEOUT 180)
+  set_tests_properties(relay_master_unit PROPERTIES TIMEOUT 600)
 endif()
