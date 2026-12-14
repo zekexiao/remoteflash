@@ -114,7 +114,8 @@ public:
     virtual std::string captureMethod() const { return {}; }
     // Ask for the current image even if the desktop has not changed.
     virtual void requestRefresh() noexcept {}
-    virtual void setDamageTracking(bool) {}
+    // Returns whether damage metadata will be available for captures.
+    virtual bool setDamageTracking(bool) { return false; }
     virtual std::span<const DamageRect> damageRects() const { return {}; }
 
     // A returned frame remains valid until the next acquire() or release().

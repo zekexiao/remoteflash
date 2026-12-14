@@ -274,6 +274,8 @@ struct HostPipeline {
     DetailRefresh detailRefresh;
     std::vector<RegionOfInterest> lastRoi;
     uint64_t detailRefreshTs = 0;
+    bool roiEnabled = false;
+    bool damageTracked = false;
     uint64_t encoderBitrate = 0;
     int encoderFps = 0;
 
@@ -747,7 +749,8 @@ struct HostPipeline {
         }
         if (!ok)
             return false;
-        capture->setDamageTracking(encoder->supportsRegionOfInterest());
+        roiEnabled = encoder->supportsRegionOfInterest() && !std::getenv("REMOTEFLASH_DISABLE_ROI");
+        damageTracked = capture->setDamageTracking(roiEnabled);
         encoderCfg = cfg;
         encoderBitrate = targetBitrate;
         encoderFps = targetFps;
@@ -1023,16 +1026,19 @@ struct HostPipeline {
                     break;
                 }
                 const bool ok = converter->convert(*desktop, *frame);
-                if (ok && encoder->supportsRegionOfInterest()) {
+                if (ok) {
                     const auto damage = capture->damageRects();
-                    const auto& source = capture->format();
-                    lastRoi = makeDesktopRoi(damage, source.width, source.height, encoderCfg.width, encoderCfg.height);
-                    detailRefresh.captured(ts, !damage.empty());
+                    detailRefresh.captured(ts, !damageTracked || !damage.empty());
+                    if (damageTracked) {
+                        const auto& source = capture->format();
+                        lastRoi =
+                            makeDesktopRoi(damage, source.width, source.height, encoderCfg.width, encoderCfg.height);
+                    }
                 }
                 desktop.reset();
                 capture->release();
                 statConvertUs += nowUs() - ts;
-                if (!ok || !encoder->submitWithRoi(*frame, consumeKeyRequest(ts), ts, lastRoi)) {
+                if (!ok || !submitCaptured(*frame, consumeKeyRequest(ts), ts)) {
                     remoteflash::log::error("convert/encode failed, rebuilding the pipeline\n");
                     pipelineReady = false;
                     break;
@@ -1055,8 +1061,12 @@ struct HostPipeline {
                            lastSentFrame.load() == nextFrameId) {
                     const uint64_t ts = nowUs();
                     if (detailRefresh.take(ts, true)) {
-                        const auto roi = makeStillRoi(lastRoi, encoderCfg.width, encoderCfg.height);
-                        if (encoder->submitWithRoi(*lastFrame, false, ts, roi)) {
+                        const bool submitted =
+                            roiEnabled
+                                ? encoder->submitWithRoi(*lastFrame, false, ts,
+                                                         makeStillRoi(lastRoi, encoderCfg.width, encoderCfg.height))
+                                : encoder->submit(*lastFrame, false, ts);
+                        if (submitted) {
                             nextCaptureUs = ts + frameIntervalUs;
                             detailRefreshTs = ts;
                         } else {
@@ -1072,6 +1082,10 @@ struct HostPipeline {
                 break;
             }
         }
+    }
+
+    bool submitCaptured(Frame& frame, bool forceKey, uint64_t ts) {
+        return roiEnabled ? encoder->submitWithRoi(frame, forceKey, ts, lastRoi) : encoder->submit(frame, forceKey, ts);
     }
 
     void drainEncoder(const std::vector<VideoTarget>& targets) {

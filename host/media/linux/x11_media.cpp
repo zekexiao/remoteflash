@@ -124,7 +124,7 @@ public:
     const CaptureFormat& format() const noexcept override { return format_; }
     std::string captureMethod() const override { return "X11 XShm"; }
     void requestRefresh() noexcept override { dirty_ = true; }
-    void setDamageTracking(bool enabled) override {
+    bool setDamageTracking(bool enabled) override {
         damageRects_.clear();
         if (enabled && damage_ && !damageRegion_) {
             int major = 0, minor = 0;
@@ -134,6 +134,7 @@ public:
             XFixesDestroyRegion(dpy_, damageRegion_);
             damageRegion_ = 0;
         }
+        return damageRegion_ != 0;
     }
     std::span<const DamageRect> damageRects() const override { return damageRects_; }
 

@@ -30,7 +30,7 @@ public:
     bool restart() override;
     const CaptureFormat& format() const noexcept override { return format_; }
     std::string captureMethod() const override { return wgc_ ? "WGC" : "DXGI"; }
-    void setDamageTracking(bool enabled) override { trackDamage_ = enabled; }
+    bool setDamageTracking(bool enabled) override { return trackDamage_ = enabled && dup_.Get() != nullptr; }
     std::span<const DamageRect> damageRects() const override { return damageRects_; }
     CaptureStatus acquire(int timeoutMs, FramePtr& frame) override;
     void release() noexcept override;
