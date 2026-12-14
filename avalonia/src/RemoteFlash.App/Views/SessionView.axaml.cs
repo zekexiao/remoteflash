@@ -37,6 +37,7 @@ public partial class SessionView : UserControl
     private bool _fullScreen;
     private bool _chromeHidden;
     private bool _transparencyApplied;
+    private static readonly IBrush SessionMaskBrush = new Avalonia.Media.Immutable.ImmutableSolidColorBrush(Color.Parse("#0B0B0C"));
     private readonly ClipboardEchoFilter _clipboardEcho = new();
     private readonly AndroidKeyInputFilter _keyInputFilter = new();
     private string _typedSoFar = "";
@@ -384,7 +385,12 @@ public partial class SessionView : UserControl
         UpdateCursor();
         UpdateHud();
     }
-    private void OnVideoAreaLayoutUpdated(object? sender, EventArgs e) => UpdateHud();
+    private void OnVideoAreaLayoutUpdated(object? sender, EventArgs e)
+    {
+        UpdateHud();
+        if (_videoPan != default)
+            UpdateSessionTransparency();
+    }
     private void OnWindowPositionChanged(object? sender, PixelPointEventArgs e)
     {
         UpdateCursor();
@@ -517,7 +523,7 @@ public partial class SessionView : UserControl
         // sets it, and a view only clears what it set itself.
         if (Vm is { InSession: true, IsActiveTab: true })
         {
-            _topLevel.Background = Brushes.Transparent;
+            _topLevel.Background = SessionBackground();
             _topLevel.TransparencyBackgroundFallback = Brushes.Transparent;
             _transparencyApplied = true;
         }
@@ -1474,6 +1480,41 @@ public partial class SessionView : UserControl
             return;
         _videoPan = pan;
         VideoContent.Margin = new Thickness(pan.X, pan.Y, -pan.X, -pan.Y);
+        UpdateSessionTransparency();
+    }
+
+    // The native picture is not clipped by Avalonia, so once it is panned it
+    // also sits behind whatever transparent area surrounds VideoArea (the
+    // system bar insets). Keep the top level clear only over VideoArea then.
+    private IBrush SessionBackground()
+    {
+        if (_videoPan == default || _topLevel is null ||
+            VideoArea.TranslatePoint(default, _topLevel) is not { } origin)
+            return Brushes.Transparent;
+        var hole = new Rect(origin, VideoArea.Bounds.Size);
+        if (_topLevel.Background is DrawingBrush { Drawing: GeometryDrawing { Geometry: GeometryGroup { Children: [RectangleGeometry outer, RectangleGeometry inner] } } } current &&
+            outer.Rect == new Rect(_topLevel.Bounds.Size) &&
+            inner.Rect == hole)
+            return current;
+        return new DrawingBrush
+        {
+            Stretch = Stretch.None,
+            AlignmentX = AlignmentX.Left,
+            AlignmentY = AlignmentY.Top,
+            Drawing = new GeometryDrawing
+            {
+                Brush = SessionMaskBrush,
+                Geometry = new GeometryGroup
+                {
+                    FillRule = FillRule.EvenOdd,
+                    Children =
+                    {
+                        new RectangleGeometry(new Rect(_topLevel.Bounds.Size)),
+                        new RectangleGeometry(hole),
+                    },
+                },
+            },
+        };
     }
 
     private sealed class SessionMouseSink(SessionView view) : IVirtualMouseSink

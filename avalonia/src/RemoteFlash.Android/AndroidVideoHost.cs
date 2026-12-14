@@ -3,7 +3,6 @@ using Android.Views;
 using Avalonia.Android;
 using Avalonia.Controls;
 using Avalonia.Platform;
-using Avalonia.VisualTree;
 using RemoteFlash.Native;
 
 namespace RemoteFlash.Android;
@@ -17,7 +16,6 @@ public sealed class AndroidVideoHost : NativeControlHost, IDisposable
     private readonly SessionController _session;
     private readonly SurfaceCallback _callback;
     private SurfaceView? _view;
-    private Rect? _clip;
     private bool _disposed;
 
     public AndroidVideoHost(SessionController session)
@@ -25,7 +23,6 @@ public sealed class AndroidVideoHost : NativeControlHost, IDisposable
         _session = session;
         _callback = new SurfaceCallback(this);
         Focusable = false;
-        LayoutUpdated += (_, _) => UpdateClip();
     }
 
     protected override IPlatformHandle CreateNativeControlCore(IPlatformHandle parent)
@@ -51,34 +48,6 @@ public sealed class AndroidVideoHost : NativeControlHost, IDisposable
         _view?.Holder?.RemoveCallback(_callback);
         base.DestroyNativeControlCore(control);
         _view = null;
-    }
-
-    // A SurfaceView is not clipped by Avalonia's layout, so when the picture
-    // is panned past its viewport (virtual mouse) clip it to the visible part
-    // of its clipping ancestors instead of letting it show behind the system
-    // bars.
-    private void UpdateClip()
-    {
-        if (_view is null)
-            return;
-        var whole = new Avalonia.Rect(Bounds.Size);
-        var visible = whole;
-        for (var parent = this.GetVisualParent(); parent is not null; parent = parent.GetVisualParent())
-        {
-            if (parent.ClipToBounds && Avalonia.VisualExtensions.TranslatePoint(parent, new Avalonia.Point(), this) is { } origin)
-                visible = visible.Intersect(new Avalonia.Rect(origin, parent.Bounds.Size));
-        }
-        Rect? clip = null;
-        if (visible != whole)
-        {
-            var scale = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1;
-            clip = new Rect((int)Math.Floor(visible.X * scale), (int)Math.Floor(visible.Y * scale),
-                (int)Math.Ceiling(visible.Right * scale), (int)Math.Ceiling(visible.Bottom * scale));
-        }
-        if (Equals(_clip, clip))
-            return;
-        _clip = clip;
-        _view.ClipBounds = clip;
     }
 
     private void Attach(ISurfaceHolder holder)
