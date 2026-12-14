@@ -182,7 +182,7 @@ dotnet publish avalonia/src/RemoteFlash.Desktop/RemoteFlash.Desktop.csproj `
 
 从 `build/win-release/app/` 启动 `remoteflash.exe`。便携分发时保留整个目录，目标机器需安装 x64 Microsoft Visual C++ Redistributable。
 
-## 构建 macOS 控制端
+## 构建 macOS 控制端（仅 Apple 芯片）
 
 macOS 目前只作为控制端连接 Windows 主机，不能共享本机。本机开发安装 .NET 11 SDK、Xcode 命令行工具和 Homebrew 依赖：
 
@@ -195,7 +195,7 @@ dotnet publish avalonia/src/RemoteFlash.Desktop/RemoteFlash.Desktop.csproj \
   -c Release -r osx-arm64 -o build/mac-release/app
 ```
 
-Intel Mac 把 `osx-arm64` 换成 `osx-x64`。开发机直接使用 `build/mac-release/app/remoteflash`；这个 Homebrew 依赖布局只适合本机。CI 用 vcpkg 的 `arm64-osx`/`x64-osx` 静态 triplet 构建可分发依赖，并经 `tools/macos/build_app_bundle.py` 生成 `remoteflash.app` zip。当前包只做 ad-hoc 签名、未公证：首次打开需要在 Finder 中右键选择「打开」，或在「系统设置 → 隐私与安全性」中允许。
+开发机直接使用 `build/mac-release/app/remoteflash`；这个 Homebrew 依赖布局只适合本机。CI 用 vcpkg 的 `arm64-osx` 静态 triplet 构建可分发依赖，并经 `tools/macos/build_app_bundle.py` 生成 `remoteflash.app` zip。当前包只做 ad-hoc 签名、未公证：首次打开需要在 Finder 中右键选择「打开」，或在「系统设置 → 隐私与安全性」中允许。
 
 ## 构建 Linux 端（X11）
 

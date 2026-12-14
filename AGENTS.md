@@ -69,6 +69,6 @@ Windows 首次配置和中继部署见[构建与部署参考](docs/build-and-dep
 | 文件传输（目录列表、下载、上传到指定目录、文件操作、暂停/继续/取消） | `python tests/file_browser_e2e.py build/win-release/bin --port 47960`（真实主机 + FFI 客户端环回，需要桌面；用 `-DREMOTEFLASH_FILE_BROWSER_E2E=ON` 配置后可登记进 CTest）；`ctest --preset win-release` 覆盖协议固定字节与主机状态机；`dotnet test avalonia/tests/RemoteFlash.App.Tests`。 |
 | Linux 主机或控制端 | `cmake --preset linux-release -DREMOTEFLASH_BUILD_MASTER=OFF`、`ctest --preset linux-release`；主机在 `Xvfb :1` 上运行，控制端在另一个显示上连接 `127.0.0.1`，检查画面、点击/键盘、剪贴板双向和窗口缩放。 |
 | Android UI 或 FFI | 先用 `avalonia/native/android` 生成 `libremoteflash_ffi.so`，再 `dotnet workload install android` 构建 `avalonia/src/RemoteFlash.Android`；跨端原生行为做真机联调。 |
-| macOS UI、渲染、FFI | `ctest --preset mac-release --output-on-failure`，再 `dotnet publish ... -r osx-arm64` 或 `osx-x64` 启动客户端；真机连接 Windows 主机核对视频、输入、剪贴板和 Keychain。 |
+| macOS UI、渲染、FFI | `ctest --preset mac-release --output-on-failure`，再 `dotnet publish ... -r osx-arm64` 启动客户端；真机连接 Windows 主机核对视频、输入、剪贴板和 Keychain。 |
 
 更新文档时：当前使用方式写 README，协议细节写 `protocol.h`、`relay_protocol.h` 和固定字节测试，后续工作写 TODO。

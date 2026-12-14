@@ -11,7 +11,7 @@ remoteflash 是一款开源跨平台远程桌面工具。你可以从 Windows、
 | 平台 | 下载哪个文件 |
 | --- | --- |
 | Windows（x64） | `*-setup.exe` |
-| macOS | Apple 芯片选 `*-macos-arm64.zip`，Intel 芯片选 `*-macos-x64.zip` |
+| macOS（仅 Apple 芯片） | `*-macos-arm64.zip` |
 | Linux（X11，x64） | `*-linux-x64.tar.gz` |
 | Android 9.0 或更高版本（ARM64） | `*-arm64.apk` |
 

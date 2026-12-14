@@ -2,13 +2,11 @@
 (() => {
   'use strict';
 
-  const ARCH_TIMEOUT = 2000;
   const RELEASE_TIMEOUT = 5000;
   const releases = 'https://github.com/zekexiao/remoteflash/releases';
   const packages = {
     windows: 'setup.exe',
     'macos-arm64': 'macos-arm64.zip',
-    'macos-x64': 'macos-x64.zip',
     linux: 'linux-x64.tar.gz',
     android: 'arm64.apk',
   };
@@ -27,8 +25,7 @@
     links.set(link.dataset.download, link);
   });
 
-  const platform = detectPlatform();
-  let selected = platform;
+  const selected = detectPlatform();
   let release;
 
   async function latestRelease() {
@@ -63,7 +60,7 @@
     // values stay unknown and are never overridden by the UA string.
     if (dataPlatform) {
       if (dataPlatform === 'windows') return 'windows';
-      if (dataPlatform === 'macos') return 'macos';
+      if (dataPlatform === 'macos') return 'macos-arm64';
       if (dataPlatform === 'linux') return 'linux';
       if (dataPlatform === 'android') return 'android';
       return null;
@@ -83,35 +80,9 @@
     // Android UAs also contain "Linux", so test Android first.
     if (/android/i.test(ua)) return 'android';
     if (/windows/i.test(ua)) return 'windows';
-    if (/macintosh|mac os x/i.test(ua)) return 'macos';
+    if (/macintosh|mac os x/i.test(ua)) return 'macos-arm64';
     if (/linux/i.test(ua)) return 'linux';
     return null;
-  }
-
-  // User-Agent Client Hints are the only reliable architecture source here.
-  // UA strings are never parsed for "Intel" or "ARM"; without an answer macOS
-  // asks the user to choose instead of guessing.
-  function detectMacArchitecture() {
-    const data = navigator.userAgentData;
-    if (!data || typeof data.getHighEntropyValues !== 'function') return Promise.resolve(null);
-
-    let query;
-    try {
-      query = Promise.resolve(data.getHighEntropyValues(['architecture']));
-    } catch {
-      return Promise.resolve(null);
-    }
-
-    query = query
-      .then((values) => {
-        const arch = values && typeof values.architecture === 'string' ? values.architecture : '';
-        if (arch === 'arm' || arch === 'arm64') return 'arm64';
-        if (arch === 'x86' || arch === 'x86_64') return 'x64';
-        return null;
-      })
-      .catch(() => null);
-
-    return withTimeout(query, ARCH_TIMEOUT);
   }
 
   function withTimeout(promise, milliseconds) {
@@ -125,9 +96,7 @@
   function updatePrimary() {
     const link = links.get(selected);
     primary.removeEventListener('click', openMenuWithFocus);
-    if (!release?.downloads.size || (link && !release.downloads.has(selected)) ||
-        (selected === 'macos' && !release.downloads.has('macos-arm64') &&
-         !release.downloads.has('macos-x64'))) {
+    if (!release?.downloads.size || (link && !release.downloads.has(selected))) {
       primary.href = `${releases}/latest`;
       primaryLabel.textContent = english ? 'View latest release' : '查看最新正式版';
       const message = release === undefined
@@ -143,13 +112,8 @@
       return;
     }
 
-    if (platform === 'macos') {
-      primaryLabel.textContent = english ? 'Choose a macOS download' : '选择 macOS 安装包';
-      status.textContent = `${release.tag} · ${english ? 'Choose your Mac’s chip.' : '请选择 Mac 芯片'}`;
-    } else {
-      primaryLabel.textContent = english ? 'Choose a download' : '选择安装包';
-      status.textContent = `${release.tag} · ${english ? 'Choose your platform.' : '请手动选择平台'}`;
-    }
+    primaryLabel.textContent = english ? 'Choose a download' : '选择安装包';
+    status.textContent = `${release.tag} · ${english ? 'Choose your platform.' : '请手动选择平台'}`;
     primary.addEventListener('click', openMenuWithFocus);
   }
 
@@ -189,7 +153,7 @@
     event.preventDefault();
     menu.open = true;
     positionMenu();
-    const target = links.get(platform === 'macos' ? 'macos-arm64' : 'windows');
+    const target = links.get('windows');
     if (target) target.focus();
   }
 
@@ -231,12 +195,4 @@
     updatePrimary();
     if (menu.open) positionMenu();
   });
-  if (platform === 'macos') {
-    detectMacArchitecture().then((arch) => {
-      if (arch) {
-        selected = `macos-${arch}`;
-        updatePrimary();
-      }
-    });
-  }
 })();

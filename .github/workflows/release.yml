@@ -115,7 +115,7 @@ jobs:
         env:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
-          for suffix in setup.exe arm64.apk macos-arm64.zip macos-x64.zip linux-x64.tar.gz; do
+          for suffix in setup.exe arm64.apk macos-arm64.zip linux-x64.tar.gz; do
             asset="remoteflash-${VERSION}-${suffix}"
             test -s "$asset"
             sha256sum -c "$asset.sha256"

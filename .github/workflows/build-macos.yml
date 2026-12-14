@@ -22,19 +22,7 @@ concurrency:
 
 jobs:
   macos-app:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            runner: macos-latest
-            rid: osx-arm64
-            triplet: arm64-osx
-          - arch: x64
-            runner: macos-15-intel
-            rid: osx-x64
-            triplet: x64-osx
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -54,9 +42,7 @@ jobs:
           dotnet-version: '11.0.x'
 
       - name: Install vcpkg build tools
-        run: |
-          brew install autoconf autoconf-archive automake libtool
-          if [ '${{ matrix.arch }}' = x64 ]; then brew install nasm; fi
+        run: brew install autoconf autoconf-archive automake libtool
 
       - name: Setup vcpkg
         shell: bash
@@ -80,9 +66,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: vcpkg_installed
-          key: vcpkg-${{ hashFiles('vcpkg.json') }}-${{ matrix.triplet }}
+          key: vcpkg-${{ hashFiles('vcpkg.json') }}-arm64-osx
 
-      # The osx triplets link dependencies statically, so the published app
+      # The arm64-osx triplet links dependencies statically, so the published app
       # does not depend on Homebrew or vendored FFmpeg/libuv/libsodium dylibs.
       - name: Configure
         shell: bash
@@ -93,7 +79,7 @@ jobs:
             -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 \
             -DVCPKG_OSX_DEPLOYMENT_TARGET=14.0 \
             -DCMAKE_TOOLCHAIN_FILE="$VCPKG_CI_ROOT/scripts/buildsystems/vcpkg.cmake" \
-            -DVCPKG_TARGET_TRIPLET='${{ matrix.triplet }}' \
+            -DVCPKG_TARGET_TRIPLET=arm64-osx \
             -DVCPKG_INSTALLED_DIR="$PWD/vcpkg_installed" \
             -DREMOTEFLASH_BUILD_AVALONIA_FFI=ON
 
@@ -109,7 +95,7 @@ jobs:
           set -euo pipefail
           rm -rf build/mac-release/app
           dotnet publish avalonia/src/RemoteFlash.Desktop/RemoteFlash.Desktop.csproj \
-            -c Release -r '${{ matrix.rid }}' -o build/mac-release/app
+            -c Release -r osx-arm64 -o build/mac-release/app
 
       - name: Verify published client
         shell: bash
@@ -130,7 +116,7 @@ jobs:
         run: |
           set -euo pipefail
           version=$(python3 tools/version.py show)
-          zip="remoteflash-${version}-macos-${{ matrix.arch }}.zip"
+          zip="remoteflash-${version}-macos-arm64.zip"
           python3 tools/macos/build_app_bundle.py \
             build/mac-release/app "$zip" --version "$version"
           echo "ZIP=$PWD/$zip" >> "$GITHUB_ENV"
@@ -138,7 +124,7 @@ jobs:
       - name: Upload app artifact
         uses: actions/upload-artifact@v4
         with:
-          name: remoteflash-macos-${{ matrix.arch }}
+          name: remoteflash-macos-arm64
           path: |
             ${{ env.ZIP }}
             ${{ env.ZIP }}.sha256

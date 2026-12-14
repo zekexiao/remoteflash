@@ -11,7 +11,7 @@ Windows、macOS、Linux（X11）和 Android 控制端共用一套 Avalonia 12 + 
 - 最低支持 Android 9.0（API 28）：vcpkg 的 `arm64-android` triplet 按 API 28 构建 libsodium/libuv，原生库必须用同一 `ANDROID_PLATFORM` 链接，否则报 undefined symbol。
 - Linux 桌面端由 `cmake --preset linux-release` 产出 `libremoteflash_ffi.so` 和 `remoteflash_host`，在 Linux 上构建或用 `-r linux-x64` 发布时 `RemoteFlash.Desktop.csproj` 改为打包这两个文件，FFmpeg 和 X11 使用系统库。`Program` 在 Linux 上装 `LinuxSecretStore`、`LinuxVideoHost`（`NativeControlHost` 里的 X11 子窗口，由 `rf_x11_create_video_window` 创建）和空的光标叠加层，远端光标由原生呈现器画进视频帧。与其他桌面端一样自包含发布、运行时用 JIT，不依赖系统 .NET 运行时。
 - 仓库根目录的 [build.ps1](../build.ps1) 在 Windows 的 CTest 之后发布桌面端，只改 C++ 时加 `-SkipAvalonia`。
-- macOS 本机开发用 Homebrew 依赖（`cmake ninja pkg-config libsodium libuv spdlog fmt ffmpeg`）配置 `mac-release` preset，再 `dotnet publish avalonia/src/RemoteFlash.Desktop/RemoteFlash.Desktop.csproj -c Release -r osx-arm64`（Intel Mac 用 `osx-x64`）。CI 用 vcpkg 的 `arm64-osx`/`x64-osx` 静态 triplet 构建可分发依赖，`tools/macos/build_app_bundle.py` 把自包含发布目录组装为 ad-hoc 签名的 `remoteflash.app` zip；未公证，首次打开仍会有 Gatekeeper 提示。
+- macOS（仅 Apple 芯片）本机开发用 Homebrew 依赖（`cmake ninja pkg-config libsodium libuv spdlog fmt ffmpeg`）配置 `mac-release` preset，再 `dotnet publish avalonia/src/RemoteFlash.Desktop/RemoteFlash.Desktop.csproj -c Release -r osx-arm64`。CI 用 vcpkg 的 `arm64-osx` 静态 triplet 构建可分发依赖，`tools/macos/build_app_bundle.py` 把自包含发布目录组装为 ad-hoc 签名的 `remoteflash.app` zip；未公证，首次打开仍会有 Gatekeeper 提示。
 
 ## Android 发布签名
 
