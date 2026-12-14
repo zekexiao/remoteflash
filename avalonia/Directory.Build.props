@@ -8,16 +8,20 @@
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <InvariantGlobalization>false</InvariantGlobalization>
 
-    <!-- The root CMakeLists.txt is the single source of the release version.
-         Read it here instead of hardcoding x.y.z in each .NET head: $(Version)
-         becomes the assembly version the client shows, and the Android head
-         reuses the same property for its display version. -->
-    <RemoteflashVersion>$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)../CMakeLists.txt')), 'project\(remoteflash VERSION ([0-9]+\.[0-9]+\.[0-9]+)').Groups[1].Value)</RemoteflashVersion>
-    <Version>$(RemoteflashVersion)</Version>
+    <!-- Release CI sets REMOTEFLASH_RELEASE_VERSION; local builds fall back to
+         REMOTEFLASH_FALLBACK_VERSION in the root CMakeLists.txt, the same rule
+         CMake uses. $(Version) becomes the assembly version the client shows,
+         and the Android head reuses it for its display version and versionCode. -->
+    <RemoteflashVersion Condition="'$(REMOTEFLASH_RELEASE_VERSION)' != ''">$(REMOTEFLASH_RELEASE_VERSION.Trim().TrimStart('v'))</RemoteflashVersion>
+    <RemoteflashVersion Condition="'$(RemoteflashVersion)' == ''">$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)../CMakeLists.txt')), 'set\(REMOTEFLASH_FALLBACK_VERSION ([0-9]+\.[0-9]+\.[0-9]+)\)').Groups[1].Value)</RemoteflashVersion>
+    <RemoteflashVersionValid>$([System.Text.RegularExpressions.Regex]::IsMatch('$(RemoteflashVersion)', '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)$'))</RemoteflashVersionValid>
+    <Version Condition="'$(RemoteflashVersionValid)' == 'True'">$(RemoteflashVersion)</Version>
+    <!-- major * 10000 + minor * 100 + patch, matching tools/version.py. -->
+    <RemoteflashAndroidVersionCode Condition="'$(RemoteflashVersionValid)' == 'True'">$([MSBuild]::Add($([MSBuild]::Add($([MSBuild]::Multiply($([System.Version]::Parse('$(RemoteflashVersion)').Major), 10000)), $([MSBuild]::Multiply($([System.Version]::Parse('$(RemoteflashVersion)').Minor), 100)))), $([System.Version]::Parse('$(RemoteflashVersion)').Build)))</RemoteflashAndroidVersionCode>
   </PropertyGroup>
 
   <Target Name="VerifyRemoteflashVersion" BeforeTargets="PrepareForBuild"
-          Condition="'$(RemoteflashVersion)' == ''">
-    <Error Text="Cannot read the project version from CMakeLists.txt; expected 'project(remoteflash VERSION x.y.z)'." />
+          Condition="'$(RemoteflashVersionValid)' != 'True'">
+    <Error Text="Invalid release version '$(RemoteflashVersion)': set REMOTEFLASH_RELEASE_VERSION or REMOTEFLASH_FALLBACK_VERSION in CMakeLists.txt to MAJOR.MINOR.PATCH (minor and patch at most 99)." />
   </Target>
 </Project>

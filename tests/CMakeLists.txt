@@ -57,6 +57,10 @@ if(WIN32)
 endif()
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+  add_test(NAME release_version_test
+    COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/release_version_test.py ${CMAKE_COMMAND})
+endif()
 if(Python3_Interpreter_FOUND AND TARGET remoteflash_forwarder)
   add_test(NAME relay_standalone_e2e
     COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/relay_standalone_e2e.py

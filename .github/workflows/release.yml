@@ -53,8 +53,6 @@ jobs:
             echo "error: GitHub release ${tag} already exists" >&2
             exit 1
           fi
-          python3 tools/version.py bump "$version"
-          python3 tools/version.py check "$tag"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
 
