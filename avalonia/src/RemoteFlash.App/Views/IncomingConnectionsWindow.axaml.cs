@@ -12,12 +12,13 @@ namespace RemoteFlash.App.Views;
 public partial class IncomingConnectionsWindow : Window, IDisposable
 {
     private const double CollapsedWidth = 176;
-    private const double ExpandedWidth = 476;
+    private const double DetailsWidth = 300;
     private const double DragThreshold = 4;
 
     private readonly HostManager? _host;
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly List<(IncomingSession Session, TextBlock Label)> _durations = [];
+    private IncomingConnectionsDetailsWindow? _details;
     private int? _preferredY;
     private IPointer? _dragPointer;
     private int _pressY;
@@ -61,7 +62,7 @@ public partial class IncomingConnectionsWindow : Window, IDisposable
         {
             EndDrag();
             SetExpanded(false);
-            Rows.Children.Clear();
+            _details?.Cards.Clear();
             _durations.Clear();
             Hide();
             return;
@@ -69,8 +70,11 @@ public partial class IncomingConnectionsWindow : Window, IDisposable
 
         Caption.Text = Strings.Format(Strings.IncomingConnectionsCount, sessions.Count);
         AutomationProperties.SetName(ToggleButton, Caption.Text);
-        if (Details.IsVisible)
+        if (_details?.IsVisible == true)
+        {
             PopulateRows(sessions);
+            Dock();
+        }
         if (!IsVisible)
         {
             Show();
@@ -78,7 +82,7 @@ public partial class IncomingConnectionsWindow : Window, IDisposable
         }
     }
 
-    private void TogglePanel(object? sender, RoutedEventArgs e) => SetExpanded(!Details.IsVisible);
+    private void TogglePanel(object? sender, RoutedEventArgs e) => SetExpanded(_details?.IsVisible != true);
 
     private void OnTabPressed(object? sender, PointerPressedEventArgs e)
     {
@@ -131,23 +135,45 @@ public partial class IncomingConnectionsWindow : Window, IDisposable
 
     private void SetExpanded(bool expanded)
     {
-        if (Details.IsVisible == expanded)
+        if ((_details?.IsVisible == true) == expanded)
             return;
-        Details.IsVisible = expanded;
         Chevron.Data = Geometry.Parse(expanded ? "M 0,0 L 5,5 L 0,10" : "M 5,0 L 0,5 L 5,10");
         if (expanded)
         {
+            var details = _details ??= CreateDetailsWindow();
             PopulateRows(_host?.IncomingSessions ?? []);
+            Dock(includeDetails: true);
+            details.Show(this);
+            Dock();
             _timer.Start();
         }
         else
+        {
+            _details?.Hide();
             _timer.Stop();
-        Dock();
+            Dock();
+        }
+    }
+
+    private IncomingConnectionsDetailsWindow CreateDetailsWindow()
+    {
+        var details = new IncomingConnectionsDetailsWindow();
+        details.SizeChanged += (_, _) => Dispatcher.UIThread.Post(Dock);
+        details.Closing += (_, e) =>
+        {
+            if (!_disposed && e.CloseReason == WindowCloseReason.WindowClosing)
+            {
+                e.Cancel = true;
+                SetExpanded(false);
+            }
+        };
+        return details;
     }
 
     private void PopulateRows(IReadOnlyList<IncomingSession> sessions)
     {
-        Rows.Children.Clear();
+        var cards = _details!.Cards;
+        cards.Clear();
         _durations.Clear();
         foreach (var session in sessions)
         {
@@ -185,7 +211,7 @@ public partial class IncomingConnectionsWindow : Window, IDisposable
             };
             card.Bind(Border.BackgroundProperty, card.GetResourceObservable("SurfaceRaisedBrush"));
             card.Bind(Border.CornerRadiusProperty, card.GetResourceObservable("ControlRadius"));
-            Rows.Children.Add(card);
+            cards.Add(card);
         }
         RefreshDurations();
     }
@@ -205,26 +231,40 @@ public partial class IncomingConnectionsWindow : Window, IDisposable
         Dock();
     }
 
-    private void Dock()
+    private void Dock() => Dock(includeDetails: _details?.IsVisible == true);
+
+    private void Dock(bool includeDetails)
     {
         if (_disposed || !IsVisible || (Screens.Primary ?? Screens.All.FirstOrDefault()) is not { } screen)
             return;
         var area = screen.WorkingArea;
         var areaWidth = area.Width / screen.Scaling;
-        ToggleButton.Width = Math.Min(CollapsedWidth - 1, areaWidth - 1);
-        Width = Math.Min(Details.IsVisible ? ExpandedWidth : CollapsedWidth, areaWidth);
-        DetailsScroll.MaxHeight = Math.Clamp(area.Height / screen.Scaling - 2, 0, 370);
-        var width = (int)Math.Round(Width * screen.Scaling);
-        var height = (int)Math.Round(Math.Max(42, ClientSize.Height) * screen.Scaling);
-        var target = DockedPosition(area, width, height, _preferredY);
-        if (Position != target)
-            Position = target;
+        Width = Math.Min(CollapsedWidth, includeDetails ? areaWidth / 2 : areaWidth);
+        var tabWidth = (int)Math.Round(Width * screen.Scaling);
+        var tabHeight = Math.Max(42, ClientSize.Height);
+        var panelWidth = 0;
+        var panelHeight = 0d;
+        if (includeDetails && _details is { } details)
+        {
+            var width = Math.Min(DetailsWidth, areaWidth - Width);
+            panelWidth = (int)Math.Round(width * screen.Scaling);
+            panelHeight = details.MeasureHeight(width, area.Height / screen.Scaling);
+        }
+        var height = (int)Math.Ceiling(Math.Max(tabHeight, panelHeight) * screen.Scaling);
+        var (tab, panel) = DockedPositions(area, tabWidth, panelWidth, height, _preferredY);
+        if (Position != tab)
+            Position = tab;
+        if (includeDetails && _details is { } panelWindow && panelWindow.Position != panel)
+            panelWindow.Position = panel;
     }
 
-    internal static PixelPoint DockedPosition(PixelRect area, int width, int height, int? preferredY)
+    internal static (PixelPoint Tab, PixelPoint Panel) DockedPositions(
+        PixelRect area, int tabWidth, int panelWidth, int height, int? preferredY)
     {
         var bottom = Math.Max(area.Y, area.Bottom - height);
-        return new PixelPoint(area.Right - width, Math.Clamp(preferredY ?? area.Center.Y, area.Y, bottom));
+        var y = Math.Clamp(preferredY ?? area.Center.Y, area.Y, bottom);
+        var x = area.Right - tabWidth;
+        return (new PixelPoint(x, y), new PixelPoint(x - panelWidth, y));
     }
 
     protected override void OnClosing(WindowClosingEventArgs e)
@@ -245,6 +285,7 @@ public partial class IncomingConnectionsWindow : Window, IDisposable
         Screens.Changed -= OnScreensChanged;
         EndDrag();
         _timer.Stop();
+        _details?.Close();
         Close();
     }
 }
