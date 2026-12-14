@@ -243,16 +243,22 @@ def main():
             tx.setblocking(False)
             chunk = memoryview(frame(b"z" * 1200) * 128)
             filled = 0
+            blocked_since = None
             deadline = time.monotonic() + 8
             while time.monotonic() < deadline:
                 if select.select([], [tx], [], 0.2)[1]:
                     try:
                         filled += tx.send(chunk[filled % len(chunk):])
+                        blocked_since = None
                     except BlockingIOError:
                         pass
-                elif filled > 2 * 1024 * 1024:
+                elif blocked_since is None:
+                    blocked_since = time.monotonic()
+                elif time.monotonic() - blocked_since >= 1:
                     break
-            assert filled > 2 * 1024 * 1024, filled
+            else:
+                raise AssertionError(f"sender never stayed blocked after writing {filled} bytes")
+            assert filled > 0
             tx.shutdown(socket.SHUT_WR)
             started = time.monotonic()
             reverse_bytes = 0
