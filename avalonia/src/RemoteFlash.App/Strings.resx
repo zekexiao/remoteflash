@@ -1711,4 +1711,90 @@ RTT {3} ms · {4} · quality {5}/1000 · loss {6:F1}%
   <data name="SessionRestricted" xml:space="preserve"><value>Restricted for this session — {0}</value></data>
   <data name="SessionCeiling" xml:space="preserve"><value>Host limits · {0} · {1}</value></data>
   <data name="PlanLimitReached" xml:space="preserve"><value>Your current plan restricts this action. Check My plan for permissions and remaining usage.</value></data>
+  <data name="PlanFieldMaxDevices" xml:space="preserve"><value>Max devices</value></data>
+  <data name="PlanFieldMaxOnlineDevices" xml:space="preserve"><value>Max online devices</value></data>
+  <data name="PlanFieldMaxLogins" xml:space="preserve"><value>Max logins</value></data>
+  <data name="PlanFieldMaxOutgoing" xml:space="preserve"><value>Max outgoing sessions</value></data>
+  <data name="PlanFieldMaxIncoming" xml:space="preserve"><value>Max incoming sessions</value></data>
+  <data name="PlanFieldMaxPerDevice" xml:space="preserve"><value>Max sessions per device</value></data>
+  <data name="PlanFieldMaxRelaySessions" xml:space="preserve"><value>Max relay sessions</value></data>
+  <data name="PlanFieldMaxDurationSeconds" xml:space="preserve"><value>Max session duration</value></data>
+  <data name="PlanFieldIdleTimeoutSeconds" xml:space="preserve"><value>Idle timeout</value></data>
+  <data name="PlanFieldDailySeconds" xml:space="preserve"><value>Daily session time</value></data>
+  <data name="PlanFieldMonthlySeconds" xml:space="preserve"><value>Monthly session time</value></data>
+  <data name="PlanFieldMaxShares" xml:space="preserve"><value>Max shares</value></data>
+  <data name="PlanFieldSessionKbps" xml:space="preserve"><value>Session bandwidth</value></data>
+  <data name="PlanFieldAccountKbps" xml:space="preserve"><value>Account bandwidth</value></data>
+  <data name="PlanFieldOrganizationKbps" xml:space="preserve"><value>Organization bandwidth</value></data>
+  <data name="PlanFieldDailyRelayBytes" xml:space="preserve"><value>Daily relay traffic</value></data>
+  <data name="PlanFieldMonthlyRelayBytes" xml:space="preserve"><value>Monthly relay traffic</value></data>
+  <data name="PlanFieldPeriodRelayBytes" xml:space="preserve"><value>Relay traffic per billing period</value></data>
+  <data name="PlanFieldResetDay" xml:space="preserve"><value>Reset day</value></data>
+  <data name="PlanFieldNodeGroups" xml:space="preserve"><value>Node groups</value></data>
+  <data name="PlanFieldWeight" xml:space="preserve"><value>Weight</value></data>
+  <data name="PlanFieldOnExhausted" xml:space="preserve"><value>When quota runs out</value></data>
+  <data name="PlanFieldThrottleKbps" xml:space="preserve"><value>Throttle bandwidth</value></data>
+  <data name="PlanFieldMaxFileBytes" xml:space="preserve"><value>Max file size</value></data>
+  <data name="PlanFieldMaxBatchBytes" xml:space="preserve"><value>Max batch size</value></data>
+  <data name="PlanFieldUploadKbps" xml:space="preserve"><value>Upload speed</value></data>
+  <data name="PlanFieldDownloadKbps" xml:space="preserve"><value>Download speed</value></data>
+  <data name="PlanFieldDailyFileBytes" xml:space="preserve"><value>Daily file traffic</value></data>
+  <data name="PlanFieldMonthlyFileBytes" xml:space="preserve"><value>Monthly file traffic</value></data>
+  <data name="PlanFieldControl" xml:space="preserve"><value>Control other devices</value></data>
+  <data name="PlanFieldAccept" xml:space="preserve"><value>Accept connections</value></data>
+  <data name="PlanFieldInput" xml:space="preserve"><value>Input</value></data>
+  <data name="PlanFieldKeyboard" xml:space="preserve"><value>Keyboard</value></data>
+  <data name="PlanFieldMouse" xml:space="preserve"><value>Mouse</value></data>
+  <data name="PlanFieldIme" xml:space="preserve"><value>Input method</value></data>
+  <data name="PlanFieldClipboardRead" xml:space="preserve"><value>Read clipboard</value></data>
+  <data name="PlanFieldClipboardWrite" xml:space="preserve"><value>Write clipboard</value></data>
+  <data name="PlanFieldUpload" xml:space="preserve"><value>Upload</value></data>
+  <data name="PlanFieldDownload" xml:space="preserve"><value>Download</value></data>
+  <data name="PlanFieldBrowse" xml:space="preserve"><value>Browse files</value></data>
+  <data name="PlanFieldDelete" xml:space="preserve"><value>Delete</value></data>
+  <data name="PlanFieldRename" xml:space="preserve"><value>Rename</value></data>
+  <data name="PlanFieldCreateDirectory" xml:space="preserve"><value>Create directory</value></data>
+  <data name="PlanFieldAudio" xml:space="preserve"><value>Audio</value></data>
+  <data name="PlanFieldHevc" xml:space="preserve"><value>HEVC</value></data>
+  <data name="PlanFieldH264" xml:space="preserve"><value>H.264</value></data>
+  <data name="PlanFieldChroma444" xml:space="preserve"><value>4:4:4</value></data>
+  <data name="PlanFieldChroma420" xml:space="preserve"><value>4:2:0</value></data>
+  <data name="PlanFieldOriginalResolution" xml:space="preserve"><value>Original resolution</value></data>
+  <data name="PlanFieldCustomQuality" xml:space="preserve"><value>Custom quality</value></data>
+  <data name="PlanFieldCustomFps" xml:space="preserve"><value>Custom frame rate</value></data>
+  <data name="PlanFieldShare" xml:space="preserve"><value>Share</value></data>
+  <data name="PlanFieldExcessSessions" xml:space="preserve"><value>When sessions exceed the limit</value></data>
+  <data name="PlanFieldExcessDevices" xml:space="preserve"><value>When devices exceed the limit</value></data>
+  <data name="PlanFieldDefault" xml:space="preserve"><value>Default</value></data>
+  <data name="PlanFieldPlan" xml:space="preserve"><value>Plan</value></data>
+  <data name="PlanFieldUser" xml:space="preserve"><value>User</value></data>
+  <data name="PlanFieldDevice" xml:space="preserve"><value>Device</value></data>
+  <data name="PlanFieldOrganization" xml:space="preserve"><value>Organization</value></data>
+  <data name="PlanFieldGlobal" xml:space="preserve"><value>Global</value></data>
+  <data name="PlanFieldBonus" xml:space="preserve"><value>Bonus</value></data>
+  <data name="PlanFieldSessions" xml:space="preserve"><value>Sessions</value></data>
+  <data name="PlanFieldUsage" xml:space="preserve"><value>Usage</value></data>
+  <data name="PlanFieldDeliveries" xml:space="preserve"><value>Policy delivery</value></data>
+  <data name="PlanFieldEnabled" xml:space="preserve"><value>Enabled</value></data>
+  <data name="PlanFieldVideoKbps" xml:space="preserve"><value>Video bitrate</value></data>
+  <data name="PlanFieldFps" xml:space="preserve"><value>Frame rate</value></data>
+  <data name="PlanFieldWidth" xml:space="preserve"><value>Width</value></data>
+  <data name="PlanFieldHeight" xml:space="preserve"><value>Height</value></data>
+  <data name="PlanFieldFileKbps" xml:space="preserve"><value>File speed</value></data>
+  <data name="PlanFieldLan" xml:space="preserve"><value>LAN</value></data>
+  <data name="PlanFieldP2p" xml:space="preserve"><value>P2P</value></data>
+  <data name="PlanFieldRelay" xml:space="preserve"><value>Relay</value></data>
+  <data name="PlanFieldDeny" xml:space="preserve"><value>Deny</value></data>
+  <data name="PlanFieldDisconnect" xml:space="preserve"><value>Disconnect</value></data>
+  <data name="PlanFieldThrottle" xml:space="preserve"><value>Throttle</value></data>
+  <data name="PlanUnlimited" xml:space="preserve"><value>Unlimited</value></data>
+  <data name="PlanAllowed" xml:space="preserve"><value>Allowed</value></data>
+  <data name="PlanDenied" xml:space="preserve"><value>Denied</value></data>
+  <data name="PlanApplied" xml:space="preserve"><value>Applied</value></data>
+  <data name="PlanRejected" xml:space="preserve"><value>Rejected</value></data>
+  <data name="PlanPending" xml:space="preserve"><value>Pending</value></data>
+  <data name="PlanNoExpiry" xml:space="preserve"><value>No expiry</value></data>
+  <data name="PlanSummary" xml:space="preserve"><value>{0} · r{1} · {2}</value></data>
+  <data name="PlanUsagePeriod" xml:space="preserve"><value>{0}  {1:N0} s  ·  {2}  {3:N0} B (UTC)</value></data>
+  <data name="PlanPathField" xml:space="preserve"><value>{0} · {1}</value></data>
 </root>

@@ -91,8 +91,8 @@ def main(host, library, xclip):
     ptr, integer, string, clock = c.c_void_p, c.c_int, c.c_char_p, c.c_uint64
     create = bind(ffi, "create", ptr)
     destroy = bind(ffi, "destroy", None, ptr)
-    start = bind(ffi, "start", integer, ptr, string, integer, string, string, string, string,
-                 ptr, integer, integer, integer, integer, string, integer, integer, ptr)
+    start = bind(ffi, "start_v2", integer, ptr, string, integer, string, string, string, string,
+                 ptr, integer, integer, integer, integer, string, integer, integer, ptr, integer, string)
     set_dir = bind(ffi, "set_state_dir", None, ptr, string)
     prompt = bind(ffi, "host_key_prompt", ptr, ptr)
     respond = bind(ffi, "respond_host_key", None, ptr, integer)
@@ -128,7 +128,7 @@ def main(host, library, xclip):
         assert handle
         stack.callback(destroy, handle)
         set_dir(handle, os.fsencode(client_dir))
-        assert start(handle, b"127.0.0.1", port, b"test42", None, None, None, None, 0, 0, 1, 0, None, 0, 0, None)
+        assert start(handle, b"127.0.0.1", port, b"test42", None, None, None, None, 0, 0, 1, 0, None, 0, 0, None, 1, None)
 
         def read_prompt():
             assert child.poll() is None
