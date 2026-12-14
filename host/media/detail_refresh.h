@@ -105,6 +105,15 @@ inline std::vector<RegionOfInterest> makeStillRoi(std::span<const RegionOfIntere
     return result;
 }
 
+inline bool needsEncoderBitrateReopen(uint64_t target, uint64_t configured) {
+    const uint64_t diff = target > configured ? target - configured : configured - target;
+    return diff > std::max<uint64_t>(250'000, configured / 10);
+}
+
+inline bool canRefreshAtBitrate(uint64_t target, uint64_t configured, uint64_t ceiling) {
+    return configured <= ceiling && !needsEncoderBitrateReopen(target, configured);
+}
+
 class DetailRefresh {
 public:
     static constexpr uint64_t idleUs = 300'000;

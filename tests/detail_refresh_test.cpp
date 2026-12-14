@@ -69,6 +69,13 @@ void testRoi() {
     CHECK(roi.empty() || still.front().rect == roi.front().rect);
 }
 
+void testRefreshBitrate() {
+    CHECK(canRefreshAtBitrate(4'200'000, 4'000'000, 5'000'000));
+    CHECK(canRefreshAtBitrate(3'600'000, 4'000'000, 5'000'000));
+    CHECK(!canRefreshAtBitrate(3'599'999, 4'000'000, 5'000'000));
+    CHECK(!canRefreshAtBitrate(3'900'000, 4'000'000, 3'900'000));
+}
+
 void testMergeAndBudget() {
     const std::array damage{DamageRect{0, 0, 16, 16}, DamageRect{32, 0, 48, 16}, DamageRect{14, 1, 33, 20}};
     const auto merged = makeDesktopRoi(damage, 256, 256, 256, 256);
@@ -90,6 +97,7 @@ void testMergeAndBudget() {
 
 int main() {
     testRefresh();
+    testRefreshBitrate();
     testRoi();
     testMergeAndBudget();
     return failures ? 1 : 0;

@@ -683,11 +683,9 @@ struct HostPipeline {
         // Client requirements are ceilings, never floors: take the tightest
         // ceiling across all active clients so no client is overwhelmed.
         const uint32_t capMbps = aggregatedMedia.capBitrateMbps;
-        const uint64_t bitrateCeiling =
-            capMbps ? std::min<uint64_t>(maxBitrate, static_cast<uint64_t>(capMbps) * 1'000'000) : maxBitrate;
         const int capFps = aggregatedMedia.capFps;
         const int fpsCeiling = capFps > 0 ? std::min(hostMaxFps, capFps) : hostMaxFps;
-        const uint64_t newBitrate = std::min(wantBitrate, bitrateCeiling);
+        const uint64_t newBitrate = std::min(wantBitrate, bitrateCeiling());
         const int newFps = std::min(wantFps, fpsCeiling);
         if (newBitrate != targetBitrate || newFps != targetFps) {
             targetBitrate = newBitrate;
@@ -699,6 +697,12 @@ struct HostPipeline {
                                    static_cast<double>(targetBitrate) / 1e6, targetFps, capMbps, capFps,
                                    targets.size());
         }
+    }
+
+    uint64_t bitrateCeiling() const {
+        const uint32_t capMbps = aggregatedMedia.capBitrateMbps;
+        const uint64_t cap = capMbps ? uint64_t{capMbps} * 1'000'000 : maxBitrate;
+        return std::min({maxBitrate, cap, uint64_t{ceiling.video} * 1000});
     }
 
     bool consumeKeyRequest(uint64_t ts) {
@@ -816,9 +820,8 @@ struct HostPipeline {
                 remoteflash::log::info("encoder bitrate adapted: %.1f Mbps\n",
                                        static_cast<double>(targetBitrate) / 1e6);
             }
-            const uint64_t diff =
-                targetBitrate > encoderBitrate ? targetBitrate - encoderBitrate : encoderBitrate - targetBitrate;
-            const bool significant = targetFps != encoderFps || diff > std::max<uint64_t>(250'000, encoderBitrate / 10);
+            const bool significant =
+                targetFps != encoderFps || needsEncoderBitrateReopen(targetBitrate, encoderBitrate);
             const bool downward = targetBitrate < encoderBitrate;
             const uint64_t sinceReinit = now - lastEncoderReinitUs;
             // Reopening an AMF encoder forces a large keyframe and drops the
@@ -879,7 +882,7 @@ struct HostPipeline {
     // retransmit copy, account the bytes and hand the frame to the sender
     // thread. Never blocks on pacing, so capture/encode stay the only work
     // priced into the frame interval.
-    void sendPacket(std::span<const uint8_t> data, bool key, uint64_t captureTsUs,
+    void sendPacket(std::span<const uint8_t> data, bool key, uint64_t captureTsUs, bool stillRefresh,
                     const std::vector<VideoTarget>& targets) {
         const uint32_t id = nextFrameId++;
         const FrameInfo info{id, key ? FrameType::Key : FrameType::Delta, encoderCfg.codec, captureTsUs};
@@ -926,7 +929,9 @@ struct HostPipeline {
         pf.data = std::move(encoded);
         pf.targets = targets;
         pf.fecGroupSize = fecGroupSize;
-        pf.paceRate = std::min(std::max(targetBitrate, encoderBitrate) * 5 / 4, uint64_t{ceiling.video} * 1000);
+        pf.paceRate = stillRefresh
+                          ? std::min(targetBitrate, bitrateCeiling())
+                          : std::min(std::max(targetBitrate, encoderBitrate) * 5 / 4, uint64_t{ceiling.video} * 1000);
         {
             std::lock_guard lk(sendM);
             sendQueue.push_back(std::move(pf));
@@ -1057,7 +1062,8 @@ struct HostPipeline {
                         if (!encoder->submit(*lastFrame, true, ts))
                             pipelineReady = false;
                     }
-                } else if (lastFrame && !busy && !pendingKey && !dropUntilKey && targetBitrate == encoderBitrate &&
+                } else if (lastFrame && !busy && !pendingKey && !dropUntilKey &&
+                           canRefreshAtBitrate(targetBitrate, encoderBitrate, bitrateCeiling()) &&
                            lastSentFrame.load() == nextFrameId) {
                     const uint64_t ts = nowUs();
                     if (detailRefresh.take(ts, true)) {
@@ -1090,7 +1096,8 @@ struct HostPipeline {
 
     void drainEncoder(const std::vector<VideoTarget>& targets) {
         const auto onPacket = [&](std::span<const uint8_t> data, bool key, uint64_t captureTsUs) {
-            if (detailRefreshTs && captureTsUs == detailRefreshTs) {
+            const bool stillRefresh = detailRefreshTs && captureTsUs == detailRefreshTs;
+            if (stillRefresh) {
                 remoteflash::log::info("encoder: still detail refresh encoded (%s, %zu bytes)\n", key ? "key" : "delta",
                                        data.size());
                 detailRefreshTs = 0;
@@ -1098,7 +1105,7 @@ struct HostPipeline {
             if (key && !data.empty() && policyGeneration) {
                 state.encodedKey(policyGeneration);
             }
-            sendPacket(data, key, captureTsUs, targets);
+            sendPacket(data, key, captureTsUs, stillRefresh, targets);
         };
         if (pipelineReady && !encoder->poll(onPacket))
             pipelineReady = false;
