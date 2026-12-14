@@ -733,6 +733,9 @@
   <data name="ForceRelayWhenSharing" xml:space="preserve">
     <value>本机共享时强制走中继</value>
   </data>
+  <data name="ComboKeys" xml:space="preserve">
+    <value>组合键</value>
+  </data>
   <data name="FullKeyboard" xml:space="preserve">
     <value>全键盘</value>
   </data>
@@ -1192,6 +1195,9 @@
   <data name="SearchByNameDeviceIDAddressOr" xml:space="preserve">
     <value>搜索名称、设备 ID、地址或分组</value>
   </data>
+  <data name="SendCombo" xml:space="preserve">
+    <value>发送</value>
+  </data>
   <data name="SendFiles" xml:space="preserve">
     <value>发送文件</value>
   </data>
@@ -1565,6 +1571,21 @@
   </data>
   <data name="ShowRemoteCursor" xml:space="preserve">
     <value>显示远端鼠标</value>
+  </data>
+  <data name="ViewMode" xml:space="preserve">
+    <value>显示模式</value>
+  </data>
+  <data name="FitToWindow" xml:space="preserve">
+    <value>适应窗口</value>
+  </data>
+  <data name="ActualSize" xml:space="preserve">
+    <value>实际大小（1:1）</value>
+  </data>
+  <data name="ScrollVideoHorizontally" xml:space="preserve">
+    <value>水平滚动画面</value>
+  </data>
+  <data name="ScrollVideoVertically" xml:space="preserve">
+    <value>垂直滚动画面</value>
   </data>
   <data name="SyncClipboard" xml:space="preserve">
     <value>同步剪贴板</value>

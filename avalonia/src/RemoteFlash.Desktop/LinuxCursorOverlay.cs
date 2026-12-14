@@ -9,8 +9,7 @@ namespace RemoteFlash.Desktop;
 // in-tree CursorOverlay (hidden under the native window anyway) switched off.
 public sealed class LinuxCursorOverlay : ICursorOverlay
 {
-    public void Update(double x, double y, bool visible, int shape, int videoWidth, int videoHeight, Rect screenRect,
-                       double scaling)
+    public void Update(Point anchor, int shape, Rect screenRect, double scaling)
     {
     }
 

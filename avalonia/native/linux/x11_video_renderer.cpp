@@ -181,24 +181,16 @@ bool X11VideoRenderer::render(std::shared_ptr<CpuFrame> cpu, const RemoteCursor&
     if (winW_ <= 0 || winH_ <= 0 || !ensureImage(winW_, winH_))
         return false;
 
-    // Letterbox: fit the picture inside the window, centred.
-    int dstW = winW_, dstH = winH_;
-    if (static_cast<int64_t>(f->width) * winH_ > static_cast<int64_t>(winW_) * f->height)
-        dstH = std::max(1, static_cast<int>(static_cast<int64_t>(winW_) * f->height / f->width));
-    else
-        dstW = std::max(1, static_cast<int>(static_cast<int64_t>(winH_) * f->width / f->height));
-    dstW &= ~1;
-    dstH &= ~1;
-    if (dstW <= 0 || dstH <= 0)
-        return false;
-    const int x0 = (winW_ - dstW) / 2, y0 = (winH_ - dstH) / 2;
+    const int dstW = winW_, dstH = winH_;
 
     if (!sws_ || swsSrcW_ != f->width || swsSrcH_ != f->height || swsSrcFmt_ != f->format || swsDstW_ != dstW ||
         swsDstH_ != dstH) {
         sws_freeContext(sws_);
-        const bool same = dstW == f->width && dstH == f->height;
+        const int filter = dstW == f->width && dstH == f->height ? SWS_POINT
+                           : dstW < f->width || dstH < f->height ? SWS_LANCZOS
+                                                                 : SWS_BILINEAR;
         sws_ = sws_getContext(f->width, f->height, static_cast<AVPixelFormat>(f->format), dstW, dstH, AV_PIX_FMT_BGRA,
-                              same ? SWS_POINT : SWS_BILINEAR, nullptr, nullptr, nullptr);
+                              filter, nullptr, nullptr, nullptr);
         if (!sws_)
             return false;
         const int* coeffs = sws_getCoefficients(SWS_CS_ITU709);
@@ -209,13 +201,9 @@ bool X11VideoRenderer::render(std::shared_ptr<CpuFrame> cpu, const RemoteCursor&
         swsSrcFmt_ = f->format;
         swsDstW_ = dstW;
         swsDstH_ = dstH;
-        // A resize leaves stale picture in the new borders.
-        std::memset(image_->data, 0, static_cast<size_t>(image_->bytes_per_line) * imgH_);
     }
-    picture_ = {x0, y0, dstW, dstH};
-    uint8_t* dst[4] = {reinterpret_cast<uint8_t*>(image_->data) + static_cast<ptrdiff_t>(y0) * image_->bytes_per_line +
-                           static_cast<ptrdiff_t>(x0) * 4,
-                       nullptr, nullptr, nullptr};
+    picture_ = {0, 0, dstW, dstH};
+    uint8_t* dst[4] = {reinterpret_cast<uint8_t*>(image_->data), nullptr, nullptr, nullptr};
     const int dstStride[4] = {image_->bytes_per_line, 0, 0, 0};
     sws_scale(sws_, f->data, f->linesize, 0, f->height, dst, dstStride);
     cursorOverlay_.draw(image_->data, image_->bytes_per_line, picture_, cursor);

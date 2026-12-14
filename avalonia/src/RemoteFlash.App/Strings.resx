@@ -733,6 +733,9 @@
   <data name="ForceRelayWhenSharing" xml:space="preserve">
     <value>Force relay when sharing</value>
   </data>
+  <data name="ComboKeys" xml:space="preserve">
+    <value>Combo keys</value>
+  </data>
   <data name="FullKeyboard" xml:space="preserve">
     <value>Full keyboard</value>
   </data>
@@ -1192,6 +1195,9 @@
   <data name="SearchByNameDeviceIDAddressOr" xml:space="preserve">
     <value>Search by name, device ID, address, or group</value>
   </data>
+  <data name="SendCombo" xml:space="preserve">
+    <value>Send</value>
+  </data>
   <data name="SendFiles" xml:space="preserve">
     <value>Send files</value>
   </data>
@@ -1565,6 +1571,21 @@ RTT {3} ms · {4} · quality {5}/1000 · loss {6:F1}%
   </data>
   <data name="ShowRemoteCursor" xml:space="preserve">
     <value>Show remote cursor</value>
+  </data>
+  <data name="ViewMode" xml:space="preserve">
+    <value>View mode</value>
+  </data>
+  <data name="FitToWindow" xml:space="preserve">
+    <value>Fit to window</value>
+  </data>
+  <data name="ActualSize" xml:space="preserve">
+    <value>Actual size (1:1)</value>
+  </data>
+  <data name="ScrollVideoHorizontally" xml:space="preserve">
+    <value>Scroll video horizontally</value>
+  </data>
+  <data name="ScrollVideoVertically" xml:space="preserve">
+    <value>Scroll video vertically</value>
   </data>
   <data name="SyncClipboard" xml:space="preserve">
     <value>Sync clipboard</value>

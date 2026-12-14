@@ -203,6 +203,10 @@ void testCursorPosition() {
     CHECK(center.x == 32784 && center.y == 32797);
     CHECK(center.visible && center.shape == shape);
     const auto edge = cursorPosition({-1, 1079, true, shape}, bounds);
+    CHECK(input_backend::pointerPixel(center.x, 1920) == 960);
+    CHECK(input_backend::pointerPixel(center.y, 1080) == 540);
+    CHECK(input_backend::pointerPixel(edge.x, 1920) == 1919);
+    CHECK(input_backend::pointerPixel(edge.y, 1080) == 1079);
     CHECK(edge.x == 65535 && edge.y == 65535 && edge.visible);
     CHECK(!cursorPosition({0, 1080, true, shape}, bounds).visible);
     CHECK(!cursorPosition({-960, 540, false, shape}, bounds).visible);

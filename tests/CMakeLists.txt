@@ -24,6 +24,13 @@ target_include_directories(remoteflash_detail_refresh_test PRIVATE ../host)
 target_compile_features(remoteflash_detail_refresh_test PRIVATE cxx_std_20)
 add_test(NAME remoteflash_detail_refresh_test COMMAND remoteflash_detail_refresh_test)
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET remoteflash_host)
+  add_executable(remoteflash_host_scale_test host_scale_test.cpp)
+  target_include_directories(remoteflash_host_scale_test PRIVATE ../host/media/linux)
+  target_link_libraries(remoteflash_host_scale_test PRIVATE remoteflash_ffmpeg)
+  add_test(NAME remoteflash_host_scale_test COMMAND remoteflash_host_scale_test)
+endif()
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET remoteflash_avalonia_ffi)
   add_executable(remoteflash_cursor_overlay_test cursor_overlay_test.cpp
     ../avalonia/native/common/cursor_overlay.cpp)
