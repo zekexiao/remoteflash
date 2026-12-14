@@ -216,14 +216,14 @@ public sealed class VirtualMouseView : UserControl
             e.Pointer.Capture(wheel);
             HintVisible = false;
             wheel.Background = KeyPressedBrush;
-            _wheelFrom = e.GetPosition(this);
+            _wheelFrom = e.GetPosition(WheelSpace);
             _wheelTravel = 0;
         };
         wheel.PointerMoved += (_, e) =>
         {
             if (_wheelFrom is not { } from)
                 return;
-            var at = e.GetPosition(this);
+            var at = e.GetPosition(WheelSpace);
             var dy = at.Y - from.Y;
             _wheelFrom = at;
             _wheelTravel += Math.Abs(dy);
@@ -246,6 +246,10 @@ public sealed class VirtualMouseView : UserControl
         wheel.PointerCaptureLost += (_, _) => EndWheel();
         return wheel;
     }
+
+    // Measured in the parent so the panel resizing (the hint collapsing) or
+    // moving under the finger is not read as wheel travel.
+    private Visual WheelSpace => Parent as Visual ?? this;
 
     private void EndWheel()
     {
