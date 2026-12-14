@@ -51,21 +51,21 @@ public sealed record DevicePolicy(bool AllowControl, string Organization);
 
 public sealed class EnterpriseDirectory(Store store)
 {
-    public void BindIdentityProvider(string issuer, string client) => store.EnterpriseTransaction(db =>
+    internal static bool BindIdentityProvider(MasterDbContext db, string issuer, string client)
     {
         if (issuer.Length > 0 && !db.IdentityProviders.Any())
         {
             db.IdentityProviders.Add(new IdentityProviderRow { Singleton = true, Issuer = issuer, Client = client });
-            db.SaveChanges();
-            // A password session must not outlive the switch to the identity provider.
             db.Sessions.ExecuteDelete();
+            db.SessionLeases.ExecuteUpdate(set => set.SetProperty(s => s.Revoked, true));
+            return true;
         }
         if (db.IdentityProviders.Any(row => row.Issuer != issuer || row.Client != client))
         {
             throw new InvalidOperationException("Enterprise identity provider differs from the configured database");
         }
-        return true;
-    });
+        return false;
+    }
 
     private static AccountException Forbidden() => new(403, "forbidden", "No organization access");
     private static AccountException Missing() => new(404, "not_found", "Organization resource not found");
@@ -174,12 +174,11 @@ public sealed class EnterpriseDirectory(Store store)
             .Join(db.Users.AsNoTracking().Where(u => u.Status == "active"), m => m.Member, u => u.Id, (m, u) => m.Member)
             .SingleOrDefault());
 
-    public void SetSubject(string org, string actor, string member, string subject) => store.EnterpriseTransaction(db =>
+    internal static void AssignSubject(MasterDbContext db, string org, string actor, string member, string subject)
     {
         RequireAdmin(db, org, actor);
         SetSubject(db, org, actor, member, subject);
-        return true;
-    });
+    }
 
     private static void SetSubject(MasterDbContext db, string org, string actor, string member, string subject)
     {
@@ -212,7 +211,7 @@ public sealed class EnterpriseDirectory(Store store)
                 .ToList();
         });
 
-    public void SetRole(string org, string actor, string member, string role) => store.EnterpriseTransaction(db =>
+    internal static void SetRole(MasterDbContext db, string org, string actor, string member, string role)
     {
         RequireAdmin(db, org, actor);
         if (role is not ("admin" or "member") || !AccountService.ValidUserId(member) || member == actor)
@@ -227,8 +226,7 @@ public sealed class EnterpriseDirectory(Store store)
         row.Role = role;
         db.SaveChanges();
         Record(db, org, actor, "role_set", member);
-        return true;
-    });
+    }
 
     public void AddMember(string org, string actor, string member, string subject, bool bootstrap = false) =>
         store.EnterpriseTransaction(db => AddMember(db, org, actor, member, subject, bootstrap));

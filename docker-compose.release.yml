@@ -59,6 +59,12 @@ services:
         condition: service_healthy
     environment:
       REMOTEFLASH_POSTGRES: "Host=postgres;Database=remoteflash;Username=remoteflash;Password=${REMOTEFLASH_POSTGRES_PASSWORD:?set REMOTEFLASH_POSTGRES_PASSWORD}"
+      # Optional OIDC provider. Set all four fields together. The client secret is optional.
+      REMOTEFLASH_OIDC_ISSUER: ${REMOTEFLASH_OIDC_ISSUER:-}
+      REMOTEFLASH_OIDC_CLIENT: ${REMOTEFLASH_OIDC_CLIENT:-}
+      REMOTEFLASH_OIDC_REDIRECT: ${REMOTEFLASH_OIDC_REDIRECT:-}
+      REMOTEFLASH_OIDC_ADMIN_ORIGIN: ${REMOTEFLASH_OIDC_ADMIN_ORIGIN:-}
+      REMOTEFLASH_OIDC_SECRET: ${REMOTEFLASH_OIDC_SECRET:-}
     command:
       - remoteflash_master
       - --deployment-id

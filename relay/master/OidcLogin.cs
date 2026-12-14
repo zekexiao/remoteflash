@@ -14,14 +14,16 @@ public sealed record OidcStart(string Url, string Poll, string Confirmation);
 
 public sealed class OidcLogin(Config config) : IDisposable
 {
-    private sealed class Flow(string nonce, string verifier, string pollKey, string confirmation, bool admin)
+    private sealed class Flow(string nonce, string verifier, string pollKey, string confirmation, bool admin,
+        DateTimeOffset expires, Action? finish)
     {
         public string Nonce { get; } = nonce;
         public string Verifier { get; } = verifier;
         public string PollKey { get; } = pollKey;
         public string Confirmation { get; } = confirmation;
         public bool Admin { get; } = admin;
-        public DateTimeOffset Expires { get; } = DateTimeOffset.UtcNow.AddMinutes(4);
+        public DateTimeOffset Expires { get; } = expires;
+        public Action? Finish { get; } = finish;
         public string? Subject { get; set; }
         public bool Approved { get; set; }
     }
@@ -37,6 +39,18 @@ public sealed class OidcLogin(Config config) : IDisposable
     private readonly SemaphoreSlim _publicStartGate = new(1);
     private readonly SemaphoreSlim _adminStartGate = new(1);
     private ConfigurationManager<OpenIdConnectConfiguration>? _metadata;
+    private int _generation;
+
+    internal void Clear()
+    {
+        lock (_poll)
+        {
+            _generation++;
+            foreach (var flow in _poll.Values) Retire(flow);
+            _states.Clear();
+            _approvals.Clear();
+        }
+    }
 
     public static bool SafeUri(string value) =>
         Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Host.Length > 0 && uri.UserInfo.Length == 0 &&
@@ -65,15 +79,24 @@ public sealed class OidcLogin(Config config) : IDisposable
         }
     }
 
-    public async Task<OidcStart> Start(CancellationToken ct, bool admin = false)
+    private bool Retire(Flow flow)
     {
+        if (!_poll.TryRemove(flow.PollKey, out _)) return false;
+        flow.Finish?.Invoke();
+        return true;
+    }
+
+    public async Task<OidcStart> Start(CancellationToken ct, bool admin = false, string? confirmation = null,
+        DateTimeOffset? expires = null, Action? finish = null)
+    {
+        int generation = Volatile.Read(ref _generation);
         var gate = admin ? _adminStartGate : _publicStartGate;
         await gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            foreach (var (key, flow) in _poll)
+            foreach (var flow in _poll.Values)
                 if (flow.Expires <= DateTimeOffset.UtcNow)
-                    _poll.TryRemove(key, out _);
+                    Retire(flow);
             foreach (var (key, flow) in _states)
                 if (flow.Expires <= DateTimeOffset.UtcNow)
                     _states.TryRemove(key, out _);
@@ -84,9 +107,14 @@ public sealed class OidcLogin(Config config) : IDisposable
                 throw new AccountException(429, "rate_limited", "Too many pending sign-ins");
             var metadata = await Metadata(ct).ConfigureAwait(false);
             string state = Random(), poll = Random();
-            var request = new Flow(Random(), Random(), poll, Convert.ToHexString(RandomNumberGenerator.GetBytes(6)), admin);
-            _states[state] = request;
-            _poll[poll] = request;
+            var request = new Flow(Random(), Random(), poll, confirmation ?? Convert.ToHexString(RandomNumberGenerator.GetBytes(6)),
+                admin, expires ?? DateTimeOffset.UtcNow.AddMinutes(4), finish);
+            lock (_poll)
+            {
+                if (generation != _generation || request.Expires <= DateTimeOffset.UtcNow) throw Invalid();
+                _states[state] = request;
+                _poll[poll] = request;
+            }
             string challenge = WebEncoders.Base64UrlEncode(SHA256.HashData(Encoding.ASCII.GetBytes(request.Verifier)));
             string uri = QueryHelpers.AddQueryString(metadata.AuthorizationEndpoint, new Dictionary<string, string?>
             {
@@ -104,9 +132,21 @@ public sealed class OidcLogin(Config config) : IDisposable
 
     public async Task<string> Authorize(string state, string code, CancellationToken ct)
     {
-        if (state.Length != 43 || code.Length is < 1 or > 4096 || !_states.TryRemove(state, out var flow) ||
-            flow.Expires <= DateTimeOffset.UtcNow)
-            throw Invalid();
+        if (state.Length != 43 || !_states.TryRemove(state, out var flow)) throw Invalid();
+        try
+        {
+            if (code.Length is < 1 or > 4096 || flow.Expires <= DateTimeOffset.UtcNow) throw Invalid();
+            return await Exchange(flow, code, ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            Retire(flow);
+            throw;
+        }
+    }
+
+    private async Task<string> Exchange(Flow flow, string code, CancellationToken ct)
+    {
         var meta = await Metadata(ct).ConfigureAwait(false);
         var fields = new Dictionary<string, string>
         {
@@ -144,42 +184,46 @@ public sealed class OidcLogin(Config config) : IDisposable
             lock (flow)
                 flow.Subject = verified.Subject;
             string approval = Random();
-            _approvals[approval] = flow;
+            lock (_poll)
+            {
+                if (flow.Expires <= DateTimeOffset.UtcNow || !_poll.ContainsKey(flow.PollKey)) throw Invalid();
+                _approvals[approval] = flow;
+            }
             return approval;
         }
         catch (Exception error) when (error is HttpRequestException or JsonException or TaskCanceledException)
         {
-            _poll.TryRemove(flow.PollKey, out _);
             throw Invalid();
-        }
-        catch (AccountException)
-        {
-            _poll.TryRemove(flow.PollKey, out _);
-            throw;
         }
     }
 
     public void Approve(string approval, string confirmation)
     {
-        if (approval.Length != 43 || !_approvals.TryRemove(approval, out var flow) ||
-            flow.Expires <= DateTimeOffset.UtcNow ||
+        if (approval.Length != 43 || !_approvals.TryRemove(approval, out var flow)) throw Invalid();
+        if (flow.Expires <= DateTimeOffset.UtcNow ||
             !CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(flow.Confirmation),
                 Encoding.ASCII.GetBytes(confirmation.Trim().ToUpperInvariant())))
+        {
+            Retire(flow);
             throw Invalid();
+        }
         lock (flow)
             flow.Approved = true;
     }
 
     public string? Consume(string poll, bool admin)
     {
-        if (poll.Length != 43 || !_poll.TryGetValue(poll, out var flow) || flow.Admin != admin ||
-            flow.Expires <= DateTimeOffset.UtcNow)
-            throw Invalid();
+        if (poll.Length != 43 || !_poll.TryGetValue(poll, out var flow) || flow.Admin != admin) throw Invalid();
         lock (flow)
         {
+            if (flow.Expires <= DateTimeOffset.UtcNow)
+            {
+                Retire(flow);
+                throw Invalid();
+            }
             if (!flow.Approved || flow.Subject is null)
                 return null;
-            if (!_poll.TryRemove(poll, out _))
+            if (!Retire(flow))
                 throw Invalid();
             return flow.Subject;
         }

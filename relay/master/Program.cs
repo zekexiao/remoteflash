@@ -41,12 +41,11 @@ internal static class Program
                 ? Store.OpenPostgres(config.Postgres, config.DeploymentId)
                 : Store.OpenSqlite(config.Sqlite, config.DeploymentId);
             var organizations = new EnterpriseDirectory(store);
-            organizations.BindIdentityProvider(config.OidcIssuer, config.OidcClient);
 
             // The account signing key lives in --account-dir; the relay data
             // plane verifies device certificates and session grants with the
             // public half, so it is filled in here instead of on the command line.
-            var account = new AccountService(config.AccountDir, store);
+            var account = new AccountService(config.AccountDir, store, config.OidcIssuer, config.OidcClient);
             config.AccountPublicKey = account.PublicKey;
             Console.WriteLine(
                 $"account control plane enabled (public key {Convert.ToBase64String(account.PublicKey)})");
@@ -86,7 +85,7 @@ internal static class Program
 
             using var shutdown = new CancellationTokenSource();
             using var oidc = config.OidcIssuer.Length == 0 ? null : new OidcLogin(config);
-            var password = config.OidcIssuer.Length == 0 ? new PasswordSignIn() : null;
+            var password = new PasswordSignIn();
             var admin = new AdminServer(master, oidc: oidc, password: password);
             var customer = new AdminServer(master, publicListener: true, oidc: oidc, password: password);
             try

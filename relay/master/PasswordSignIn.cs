@@ -14,6 +14,7 @@ public sealed class PasswordSignIn
         public DateTimeOffset Expires { get; } = DateTimeOffset.UtcNow.AddMinutes(4);
         public string? UserId { get; set; }
         public bool Approved { get; set; }
+        public string? ExternalPoll { get; set; }
     }
 
     private readonly object _gate = new();
@@ -48,19 +49,75 @@ public sealed class PasswordSignIn
         if (state.Length != 43 || !_states.TryGetValue(state, out var flow))
             return false;
         lock (flow)
-            return flow.Expires > DateTimeOffset.UtcNow && !flow.Approved;
+            return flow.Expires > DateTimeOffset.UtcNow && !flow.Approved && flow.ExternalPoll is null;
     }
 
-    public void Approve(string state, string confirmation, Func<string> authenticate)
+    internal async Task<string> ChooseOidc(string state, Func<string, DateTimeOffset, Action, Task<OidcStart>> start)
+    {
+        if (!_states.TryGetValue(state, out var flow)) throw Invalid();
+        lock (flow)
+        {
+            if (!Pending(state)) throw Invalid();
+            flow.ExternalPoll = "";
+        }
+        try
+        {
+            var external = await start(flow.Confirmation, flow.Expires, () => _poll.TryRemove(flow.PollKey, out _)).ConfigureAwait(false);
+            lock (flow)
+            {
+                if (!_states.TryRemove(state, out _) || flow.Expires <= DateTimeOffset.UtcNow) throw Invalid();
+                flow.ExternalPoll = external.Poll;
+            }
+            return external.Url;
+        }
+        catch
+        {
+            lock (flow) flow.ExternalPoll = null;
+            throw;
+        }
+    }
+
+    internal string? ExternalPoll(string poll)
+    {
+        if (!_poll.TryGetValue(poll, out var flow)) throw Invalid();
+        if (flow.Expires <= DateTimeOffset.UtcNow)
+        {
+            _poll.TryRemove(poll, out _);
+            throw Invalid();
+        }
+        lock (flow) return flow.ExternalPoll is { Length: > 0 } key ? key : null;
+    }
+
+    internal void Revoke(string id)
+    {
+        foreach (var (key, flow) in _poll)
+            if (flow.UserId == id) _poll.TryRemove(key, out _);
+    }
+
+    internal void Clear()
+    {
+        lock (_gate) { _poll.Clear(); _states.Clear(); }
+    }
+
+    internal void CheckConfirmation(string state, string confirmation)
     {
         if (state.Length != 43 || !_states.TryGetValue(state, out var flow))
             throw Invalid();
         lock (flow)
         {
-            if (flow.Expires <= DateTimeOffset.UtcNow || flow.Approved ||
+            if (!Pending(state) ||
                 !CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(flow.Confirmation),
                     Encoding.ASCII.GetBytes(confirmation.Trim().ToUpperInvariant())))
                 throw Invalid();
+        }
+    }
+
+    public void Approve(string state, string confirmation, Func<string> authenticate)
+    {
+        if (!_states.TryGetValue(state, out var flow)) throw Invalid();
+        lock (flow)
+        {
+            CheckConfirmation(state, confirmation);
             string userId = authenticate();
             flow.UserId = userId;
             flow.Approved = true;

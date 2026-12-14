@@ -17,6 +17,11 @@ public sealed class ConfigTests
         "REMOTEFLASH_ADMIN_KEY",
         "REMOTEFLASH_POSTGRES",
         "REMOTEFLASH_SQLITE",
+        "REMOTEFLASH_OIDC_ISSUER",
+        "REMOTEFLASH_OIDC_CLIENT",
+        "REMOTEFLASH_OIDC_REDIRECT",
+        "REMOTEFLASH_OIDC_ADMIN_ORIGIN",
+        "REMOTEFLASH_OIDC_SECRET",
     ];
 
     /// <summary>The smallest configuration that starts an enterprise master.</summary>
@@ -77,6 +82,24 @@ public sealed class ConfigTests
         string path = Path.Combine(Path.GetTempPath(), "rf-secret-" + Guid.NewGuid().ToString("N"));
         File.WriteAllText(path, content);
         return path;
+    }
+
+    [Fact]
+    public void ComposeOidcIsOptionalAndUsesTheSameValidationAsFlags()
+    {
+        Assert.Empty(Parse(Baseline(), ("REMOTEFLASH_OIDC_ISSUER", "")).OidcIssuer);
+        Assert.Throws<ConfigException>(() => Parse(Baseline(), ("REMOTEFLASH_OIDC_CLIENT", "missing-issuer")));
+        var config = Parse(Baseline("--oidc-client", "cli-client"),
+            ("REMOTEFLASH_OIDC_ISSUER", "https://id.example.org/company"),
+            ("REMOTEFLASH_OIDC_CLIENT", "env-client"),
+            ("REMOTEFLASH_OIDC_REDIRECT", "https://api.example.org/v1/oidc/callback"),
+            ("REMOTEFLASH_OIDC_ADMIN_ORIGIN", "https://admin.example.org/"),
+            ("REMOTEFLASH_OIDC_SECRET", "test-client-secret"));
+        Assert.Equal("cli-client", config.OidcClient);
+        Assert.Equal("https://id.example.org/company", config.OidcIssuer);
+        Assert.Equal("https://api.example.org/v1/oidc/callback", config.OidcRedirect);
+        Assert.Equal("https://admin.example.org", config.OidcAdminOrigin);
+        Assert.Equal("test-client-secret", config.OidcSecret);
     }
 
     [Fact]

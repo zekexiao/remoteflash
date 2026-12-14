@@ -132,6 +132,10 @@ def master_environment(temp, database="REMOTEFLASH_TEST_POSTGRES"):
     env = os.environ.copy()
     env.pop("REMOTEFLASH_POSTGRES", None)
     env.pop("REMOTEFLASH_SQLITE", None)
+    # Never inherit a developer's production IdP or its secret in a fixture.
+    for key in list(env):
+        if key.startswith("REMOTEFLASH_OIDC_"):
+            env.pop(key)
     if postgres := env.get(database):
         env["REMOTEFLASH_POSTGRES"] = postgres
     else:

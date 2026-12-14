@@ -20,6 +20,7 @@ internal sealed class PublicWriteLimits
         new Dictionary<string, PublicWriteLimit>(StringComparer.Ordinal)
         {
             ["/v1/signin"] = new(120, TimeSpan.FromMinutes(1)),
+            ["/v1/oidc/callback"] = new(120, TimeSpan.FromMinutes(1)),
             ["/v1/signin/start"] = new(120, TimeSpan.FromMinutes(1)),
             ["/v1/signin/poll"] = new(120, TimeSpan.FromMinutes(1)),
             ["/v1/join"] = new(120, TimeSpan.FromMinutes(1)),

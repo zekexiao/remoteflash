@@ -21,6 +21,7 @@ namespace Remoteflash.Master;
 
 public sealed class MasterDbContext(DbContextOptions<MasterDbContext> options) : DbContext(options)
 {
+    internal DbSet<AuthEntry> AuthEntries => Set<AuthEntry>();
     public DbSet<DeploymentRow> Deployments => Set<DeploymentRow>();
     public DbSet<HostBindingRow> HostBindings => Set<HostBindingRow>();
     public DbSet<ForwarderDrainRow> ForwarderDrains => Set<ForwarderDrainRow>();
@@ -42,6 +43,14 @@ public sealed class MasterDbContext(DbContextOptions<MasterDbContext> options) :
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
+        builder.Entity<AuthEntry>(entity =>
+        {
+            entity.ToTable("auth_entries");
+            entity.HasKey(row => row.Key);
+            entity.Property(row => row.Key).HasColumnName("entry_key");
+            entity.Property(row => row.Value).HasColumnName("entry_value");
+            entity.Property(row => row.Expires).HasColumnName("expires");
+        });
         builder.Entity<DeploymentRow>(entity =>
         {
             entity.ToTable("remoteflash_deployment", table => table.HasCheckConstraint("deployment_singleton", "singleton"));

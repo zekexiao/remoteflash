@@ -1078,7 +1078,7 @@ public sealed class Master
                 Pairs = _pairs,
                 Bindings = _bindings.Count,
                 AccountConfigured = Account is not null,
-                CreateUsers = _config.OidcIssuer.Length == 0,
+                CreateUsers = Account?.Auth.Settings.Mode != "oidc",
                 HostsUdp = HostStatuses(_hostsUdp, nowMs),
                 HostsTcp = HostStatuses(_hostsTcp, nowMs),
                 ForwardersUdp = ForwarderStatuses(_fwdUdp, nowMs),

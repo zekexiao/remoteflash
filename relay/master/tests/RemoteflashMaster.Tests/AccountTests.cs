@@ -45,6 +45,26 @@ public sealed class AccountTests : IDisposable
     }
 
     [Fact]
+    public void MultipleOrganizationsRequireAnExplicitChoiceForPasswordUsers()
+    {
+        WithAccount((account, organizations, _) =>
+        {
+            AdminServer.ProvisionEnterpriseUser(account, "test-deployment",
+                "first@example.com", "password123", "admin", "", "First");
+            var second = account.ProvisionUser("second@example.com", "password123",
+                (db, user) => EnterpriseDirectory.Bootstrap(db, "Second", user.Id, ""));
+
+            var error = Assert.Throws<AccountException>(() => AdminServer.ProvisionEnterpriseUser(account,
+                "test-deployment", "member@example.com", "password123", "member", "", ""));
+            Assert.Equal("org_required", error.Code);
+
+            var member = AdminServer.ProvisionEnterpriseUser(account, "test-deployment",
+                "member@example.com", "password123", "member", second.Id, "");
+            Assert.Equal(second.Id, organizations.OrganizationFor(member.User.Id)?.Id);
+        });
+    }
+
+    [Fact]
     public void PasswordUsersLiveInAnOrganization()
     {
         WithAccount((account, organizations, _) =>
@@ -228,6 +248,56 @@ public sealed class AccountTests : IDisposable
             Assert.False(account.DeviceCredentialValid(claim.DeviceId, claim.RefreshToken, otherKey));
             Assert.False(account.DeviceCredentialValid(claim.DeviceId, "wrong-token", hostKey));
             Assert.False(account.DeviceCredentialValid("999999999", claim.RefreshToken, hostKey));
+        });
+    }
+
+    [Fact]
+    public void DisablingOwnerRevokesOnlyTheirOrganizationCertificatesAcrossReactivation()
+    {
+        WithAccount((account, organizations, store) =>
+        {
+            var admin = AdminServer.ProvisionEnterpriseUser(account, "test-deployment",
+                "admin@example.org", "password123", "admin", "", "");
+            var member = AdminServer.ProvisionEnterpriseUser(account, "test-deployment",
+                "member@example.org", "password123", "member", admin.Org, "");
+            DeviceCertificate Claim(string id)
+            {
+                var claim = account.ClaimDevice(id, "pc", TestKeys.HostKey(), organizations);
+                return Protocol.DecodeDeviceCert(Convert.FromBase64String(claim.Cert))!;
+            }
+            var first = Claim(member.User.Id);
+            var second = Claim(member.User.Id);
+            var other = Claim(admin.User.Id);
+            Assert.Equal(Convert.FromHexString(admin.Org), first.TenantId);
+            Assert.Equal(first.TenantId, other.TenantId);
+            static bool Revoked(AccountService service, DeviceCertificate cert) =>
+                service.RevokedCert(cert.DeviceId, cert.TenantId, cert.IssuedAt);
+            Assert.False(Revoked(account, first));
+            account.SetStatus(member.User.Id, "disabled");
+            Assert.True(Revoked(account, first));
+            Assert.True(Revoked(account, second));
+            Assert.False(Revoked(account, other));
+            account.SetStatus(member.User.Id, "active");
+            Assert.True(Revoked(account, first));
+            var cutoffs = store.LoadAccount().RevokedDevices;
+            Assert.Contains(first.DeviceId, cutoffs.Keys);
+            Assert.Contains(second.DeviceId, cutoffs.Keys);
+            Assert.DoesNotContain(other.DeviceId, cutoffs.Keys);
+            var reloaded = new AccountService(account.Directory, store);
+            Assert.True(Revoked(reloaded, first));
+            Assert.True(Revoked(reloaded, second));
+            Assert.False(Revoked(reloaded, other));
+            Assert.False(reloaded.RevokedCert(first.DeviceId, first.TenantId, (ulong)cutoffs[first.DeviceId]));
+
+            // A pre-upgrade disable left only the owner's private tenant cutoff.
+            store.EnterpriseTransaction(db =>
+            {
+                db.Revocations.RemoveRange(db.Revocations.Where(row => row.Kind == "device").ToList());
+                return true;
+            });
+            var legacy = new AccountService(account.Directory, store);
+            Assert.True(Revoked(legacy, first));
+            Assert.False(Revoked(legacy, other));
         });
     }
 

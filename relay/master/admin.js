@@ -82,6 +82,7 @@ function setBusy(key, on) {
   if (!key) return;
   state.busy[on ? 'add' : 'delete'](key);
   $$('[data-busy]').forEach(el => { if (el.dataset.busy === key) el.disabled = on; });
+  if (key === 'create-user') updateCreateSubmit();
 }
 
 // ------------------------------------------------------------------- api
@@ -91,7 +92,7 @@ function setBusy(key, on) {
 async function api(path, opts = {}) {
   const headers = {};
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
-  if (state.key) headers.Authorization = 'Bearer ' + state.key;
+  if (state.key) headers['X-Admin-Key'] = state.key;
   const response = await fetch(path, { ...opts, headers });
   let payload = null;
   if ((response.headers.get('content-type') || '').includes('application/json')) {
@@ -135,6 +136,7 @@ function persistKey(key, remember) {
 
 function showLogin(message, focus = true) {
   stopRefresh();
+  clearAuth();
   closeModal();
   $('login').hidden = false;
   $('shell').hidden = true;
@@ -183,6 +185,10 @@ function logout() {
 
 function setTab(name, force) {
   if (!force && state.tab === name) return;
+  if (state.tab === 'auth' && name !== 'auth') {
+    authForm.elements.smtpPassword.value = authForm.elements.smsToken.value = '';
+    $('inviteResult').textContent = '';
+  }
   state.tab = name;
   $$('.tab').forEach(tab => {
     tab.classList.toggle('active', tab.dataset.tab === name);
@@ -197,6 +203,10 @@ function setTab(name, force) {
     }
   }
   if (name === 'relay') loadSessions();
+  if (name === 'auth' && accountsOn() && !state.busy.has('auth')) {
+    if (!state.authMode) loadAuth();
+    else loadAccountOrgs($('authOrgStatus'), authForm.elements.orgId);
+  }
   if (name === 'join') {
     $('joinRows').innerHTML = emptyRow(6, '加载中…');
     loadOrgs();
@@ -359,6 +369,9 @@ function renderStatus() {
   }
   counts.relaySummary = `${counts.hostsUdp + counts.hostsTcp} 台主机 · ${counts.forwarders} 个转发服务`;
   $('createUserBtn').hidden = !data.createUsers;
+  $('importBtn').hidden = !data.createUsers;
+  updateCreateSubmit();
+  if (!data.createUsers && state.modalUser && $('resetPassword')) openUserModal(state.modalUser);
   $$('[data-sessions]').forEach(el => { el.hidden = !sessionsOn(); });
   $$('[data-enterprise]').forEach(el => { el.hidden = !enterpriseOn(); });
   $('joinOriginHint').hidden = !enterpriseOn() || !!data.publicOrigin;
@@ -383,7 +396,7 @@ function accountsView() {
     user, devices: devices.get(user.id) || [],
   })).filter(({ user, devices }) =>
     (!plan || user.plan === plan) && (!status || user.status === status) &&
-    (matches(query, user.email, user.id) || devices.some(d => matches(query, d.device_id, d.name)))
+    (matches(query, user.email, user.id, user.username, user.phone, user.role, roleLabel(user.role)) || devices.some(d => matches(query, d.device_id, d.name)))
   ).sort(sorts[sort] || sorts.created);
 }
 
@@ -395,6 +408,7 @@ function deviceCell(devices) {
     <span class="sub">${lines.join('<br>')}${devices.length > 2 ? '<br>…' : ''}</span>`;
 }
 
+const roleLabel = role => role === 'admin' ? '管理员 / Admin' : role === 'member' ? '成员 / Member' : '—';
 const planPill = user => pill(user.plan, user.plan === 'pro' ? 'account' : '');
 const statusPill = active => pill(active ? '正常' : '停用', active ? 'ok' : 'bad');
 
@@ -404,7 +418,8 @@ function renderAccounts() {
   const page = pager('account', all);
   tbody('accountRows', page.items.map(({ user, devices }) => {
     const active = user.status !== 'disabled';
-    return `<tr><td>${esc(user.email)}<span class="sub mono">${esc(user.id)}</span></td>
+    return `<tr><td>${esc(user.email)} ${pill(roleLabel(user.role))}
+      <span class="sub">${esc([user.username, user.phone].filter(Boolean).join(' · '))}</span><span class="sub mono">${esc(user.id)}</span></td>
       <td>${planPill(user)}</td><td>${statusPill(active)}</td>
       <td>${deviceCell(devices)}</td>
       <td class="actions">${button('详情', { action: 'user-detail', id: user.id })}
@@ -447,6 +462,8 @@ function renderAudit() {
 
 // ------------------------------------------------------------------ modal
 
+const canEditLocal = account => !!(state.status?.createUsers && account && !account.oidc);
+
 function openUserModal(userId) {
   const snapshot = state.accounts || EMPTY;
   const user = snapshot.users.find(u => u.id === userId);
@@ -461,6 +478,10 @@ function openUserModal(userId) {
   $('modalTitle').textContent = user.email;
   $('modalBody').innerHTML = `<dl class="kv">
       <dt>邮箱</dt><dd>${esc(user.email)}</dd><dt>用户 ID</dt><dd class="mono">${esc(user.id)}</dd>
+      <dt>用户名 / Username</dt><dd>${esc(user.username || '—')}</dd><dt>手机号 / Phone</dt><dd>${esc(user.phone || '—')}</dd>
+      <dt>角色 / Role</dt><dd>${roleLabel(user.role)} ${['admin', 'member'].includes(user.role) ?
+        button(user.role === 'admin' ? '设为成员 / Demote' : '设为管理员 / Promote',
+          { action: 'user-role', id: user.id, role: user.role === 'admin' ? 'member' : 'admin', busy: 'role' }) : ''}</dd>
       <dt>套餐</dt><dd>${planPill(user)}</dd><dt>状态</dt><dd>${statusPill(active)}</dd>
       <dt>注册时间</dt><dd>${fmtTime(user.created_at)}</dd></dl>
     ${section('设备', devices, ['设备 ID', '名称', '状态', '最近使用', ''], d => `<tr><td class="mono">${esc(d.device_id)}</td>
@@ -468,19 +489,93 @@ function openUserModal(userId) {
       <td class="muted">${fmtTime(d.last_seen)}</td>
       <td class="actions">${button('删除', { action: 'device-delete', id: d.device_id }, 'danger')}</td></tr>`,
       '该账号还没有绑定设备。')}
+    ${!canEditLocal(user) ? '<p class="muted">OIDC · 请在身份提供商管理登录凭据 / Manage credentials with your identity provider.</p>' : `
+    <h3>本地登录信息 / Local sign-in details</h3>
+    <div class="form-row">
+      <label class="field"><span>用户名 / Username</span><input id="aliasUsername" autocomplete="off" data-busy="aliases" value="${esc(user.username)}"></label>
+      <label class="field"><span>手机号 / Phone (E.164)</span><input id="aliasPhone" type="tel" autocomplete="off" data-busy="aliases" value="${esc(user.phone)}"></label>
+      ${button('保存登录信息 / Save', { action: 'user-aliases', id: user.id, busy: 'aliases' })}
+    </div>
+    <p class="muted">留空删除该项。请先核实手机号归属，变更会撤销该用户的全部会话。 / Leave a field blank to remove it. Verify phone ownership first. Changes revoke all sessions for this user.</p>
     <h3>重置密码</h3>
     <div class="form-row">
       <label class="field"><span>新密码（至少 8 位）</span><input id="resetPassword" type="password" autocomplete="new-password" data-busy="${busyKey}"></label>
       <button class="btn" type="button" data-action="user-password" data-id="${esc(user.id)}" data-busy="${busyKey}">重置密码</button>
     </div>
-    <p class="muted">重置后该账号的所有登录会话立即失效。</p>`;
+    <p class="muted">重置后该账号的所有登录会话立即失效。</p>`}`;
   $('modalFooter').innerHTML = ['free', 'pro'].map(plan =>
     button('设为 ' + plan, { action: 'user-plan', id: user.id, plan }, '', user.plan === plan ? ' disabled' : '')
   ).join('') + button(active ? '停用账号' : '启用账号',
     { action: 'user-status', id: user.id, status: active ? 'disabled' : 'active' }, active ? 'danger' : '');
   $('modal').hidden = false;
   document.body.classList.add('modal-open');
-  setTimeout(() => $('resetPassword').focus(), 0);
+  $('modalClose').focus();
+}
+
+function canCreateUser() {
+  return state.status?.createUsers && !state.busy.has('create-user') && $('createOrg')?.dataset.loaded === 'true';
+}
+
+function updateCreateSubmit() {
+  const submit = $('createSubmit');
+  if (submit) submit.disabled = !canCreateUser();
+}
+
+// Account administration also works in mixed mode, independently of join links.
+async function loadAccountOrgs(status, select) {
+  const session = state, request = Symbol();
+  const creating = select?.id === 'createOrg';
+  if (creating) {
+    delete select.dataset.loaded;
+    select.disabled = true;
+    updateCreateSubmit();
+  }
+  status.orgRequest = request;
+  status.textContent = '正在读取组织 / Loading organizations…';
+  const current = () => session === state && status.isConnected && status.orgRequest === request && !$('shell').hidden;
+  try {
+    const orgs = await api('/api/orgs');
+    if (!current()) return;
+    if (select) {
+      const value = select.value;
+      const options = orgs.map(org => new Option(`${org.name} · ${org.id}`, org.id));
+      if (value && !orgs.some(org => org.id === value)) options.push(new Option(value, value));
+      const required = creating && orgs.length > 1;
+      select.required = required;
+      select.replaceChildren(new Option(required ? '请选择组织 / Select organization' : '未指定 / Unspecified', ''), ...options);
+      select.value = value;
+      if (creating) {
+        select.dataset.loaded = 'true';
+        select.disabled = false;
+        updateCreateSubmit();
+      }
+      status.textContent = orgs.length ? '' : '暂无组织 / No organizations';
+    } else {
+      status.replaceChildren();
+      if (!orgs.length) status.textContent = '暂无组织 / No organizations';
+      for (const org of orgs) {
+        const label = document.createElement('label'), input = document.createElement('input');
+        label.className = 'field';
+        label.textContent = org.name;
+        input.className = 'mono';
+        input.readOnly = true;
+        input.value = org.id;
+        input.addEventListener('focus', () => input.select());
+        input.addEventListener('click', () => input.select());
+        label.append(input);
+        status.append(label);
+      }
+    }
+  } catch (error) {
+    if (!current() || error.silent) return;
+    status.textContent = '读取组织失败 / Could not load organizations ';
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'btn small';
+    retry.textContent = '重试 / Retry';
+    retry.addEventListener('click', () => loadAccountOrgs(status, select));
+    status.append(retry);
+  }
 }
 
 function openCreateUserModal() {
@@ -488,13 +583,18 @@ function openCreateUserModal() {
   $('modalTitle').textContent = '添加账号';
   $('modalBody').innerHTML = `
     <label class="field"><span>邮箱</span><input id="createEmail" type="email" autocomplete="off" data-busy="create-user"></label>
+    <label class="field"><span>用户名（可选） / Username (optional)</span><input id="createUsername" autocomplete="off" data-busy="create-user"></label>
+    <label class="field"><span>手机号（可选） / Phone (E.164)</span><input id="createPhone" type="tel" placeholder="+14155550123" autocomplete="off" data-busy="create-user"></label>
     <label class="field"><span>初始密码（至少 8 位）</span><input id="createPassword" type="password" minlength="8" autocomplete="new-password" data-busy="create-user"></label>
     <label class="field"><span>角色</span><select id="createRole" data-busy="create-user"><option value="member">成员</option><option value="admin">管理员</option></select></label>
-    <p class="muted">账号会加入当前组织；首个账号会自动创建组织并成为管理员。</p>`;
-  $('modalFooter').innerHTML = button('创建账号', { action: 'user-create-submit' }, 'primary', ' data-busy="create-user"');
+    <label class="field"><span>组织 / Organization · Name + ID</span><select id="createOrg" data-busy="create-user"><option value="">未指定 / Unspecified</option></select></label>
+    <p id="createOrgStatus" class="muted" role="status"></p>
+    <p class="muted">多组织时请选择组织。仅有一个时自动加入，无组织时自动创建并授予管理员角色。 / Choose among multiple organizations. A sole organization is used automatically. If none exist, the new user becomes admin of a new organization.</p>`;
+  $('modalFooter').innerHTML = button('创建账号', { action: 'user-create-submit' }, 'primary', ' id="createSubmit" disabled');
+  loadAccountOrgs($('createOrgStatus'), $('createOrg'));
   $('modal').hidden = false;
   document.body.classList.add('modal-open');
-  setTimeout(() => $('createEmail').focus(), 0);
+  $('createEmail').focus();
 }
 
 function closeModal() {
@@ -526,8 +626,185 @@ async function act({ ask, path, method = 'POST', body, ok, busy, after = reloadA
   }
 }
 
+const authForm = $('authForm');
+const methods = ['usernamePassword', 'emailPassword', 'phonePassword', 'emailCode', 'smsCode'];
+const deliveryKeys = ['smtpHost', 'smtpUser', 'smtpFrom', 'smsUrl'];
+const validPhone = phone => !phone || /^\+[1-9]\d{1,14}$/.test(phone);
+const post = (path, data) => api(path, { method: 'POST', body: JSON.stringify(data) });
+
+function clearAuth() {
+  state.authMode = null;
+  state.authMethods = null;
+  authForm.reset();
+  $('authOrgStatus').orgRequest = null;
+  authForm.elements.orgId.replaceChildren(new Option('未指定 / Unspecified', ''));
+  authForm.hidden = true;
+  $('inviteResult').textContent = $('authStatus').textContent = '';
+}
+
+async function loadAuth() {
+  const session = state;
+  setBusy('auth', true);
+  $('authStatus').textContent = '读取中 / Loading…';
+  try {
+    const data = await api('/api/auth-settings');
+    if (session !== state || $('shell').hidden) return;
+    clearAuth();
+    const fields = authForm.elements;
+    for (const option of fields.mode.options) option.disabled = option.value !== 'local' && !data.oidcConfigured;
+    $('oidcState').textContent = data.oidcConfigured ? 'OIDC 已配置 / Configured' : 'OIDC 未配置，仅可使用本地模式 / Not configured. Local only.';
+    for (const name of ['mode', 'registration', 'domains']) fields[name].value = data[name] ?? '';
+    if (data.orgId) fields.orgId.add(new Option(data.orgId, data.orgId, false, true));
+    loadAccountOrgs($('authOrgStatus'), fields.orgId);
+    for (const name of methods) fields[name].checked = data[name];
+    for (const name of deliveryKeys) fields[name].value = data.delivery[name] ?? '';
+    fields.smtpPort.value = data.delivery.smtpPort || 587;
+    for (const name of ['emailReady', 'smsReady']) $(name).textContent = data.delivery[name] ? '已配置 / Ready' : '未就绪 / Not ready';
+    state.authMode = data.mode;
+    state.authMethods = Object.fromEntries(methods.map(name => [name, fields[name].checked]));
+    authForm.hidden = false;
+  } catch (error) {
+    if (!error.silent && session === state) $('authStatus').textContent = '读取失败 / Load failed · ' + error.message;
+  } finally {
+    if (session === state) setBusy('auth', false);
+  }
+}
+
+authForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (!state.authMode || state.busy.has('auth')) return;
+  const fields = authForm.elements;
+  const { mode, registration, domains, orgId, smtpPassword, smsToken } = fields;
+  if (mode.selectedOptions[0]?.disabled || !mode.value) return toast('请先配置 OIDC / Configure OIDC first', true);
+  const modeChange = mode.value !== state.authMode;
+  const revoke = modeChange || methods.some(name => fields[name].checked !== state.authMethods[name]);
+  const warning = revoke
+    ? '更改模式或登录开关将撤销全部账号会话及租约，并清空待完成的登录。确认保存？\nChanging sign-in settings revokes all account sessions and leases and clears pending sign-ins. Save?'
+    : '保存将清空待完成的登录。确认保存？\nSaving clears pending sign-ins. Save?';
+  if (!confirm((modeChange ? `${state.authMode} → ${mode.value}\n` : '') + warning)) return;
+  const delivery = { smtpPort: Number(fields.smtpPort.value), smtpPassword: smtpPassword.value, smsToken: smsToken.value };
+  for (const name of deliveryKeys) delivery[name] = fields[name].value.trim();
+  const data = { mode: mode.value, registration: registration.value, domains: domains.value.trim(), orgId: orgId.value.trim(), delivery };
+  for (const name of methods) data[name] = fields[name].checked;
+  const session = state;
+  setBusy('auth', true);
+  smtpPassword.value = smsToken.value = '';
+  try {
+    await post('/api/auth-settings', data);
+    if (session !== state || $('shell').hidden) return;
+    toast('设置已保存 / Settings saved');
+    clearAuth();
+    await Promise.all([loadAuth(), loadStatus()]);
+  } catch (error) {
+    if (!error.silent) toast('保存失败，请检查配置并重新输入密钥 / Save failed. Check settings and re-enter secrets.', true);
+  } finally {
+    if (session === state) setBusy('auth', false);
+  }
+});
+
+async function generateInvite() {
+  const session = state, orgId = authForm.elements.orgId.value.trim();
+  $('inviteResult').textContent = '';
+  setBusy('invite', true);
+  try {
+    const { code, expiresIn } = await post('/api/auth-invites', { orgId });
+    if (session === state && state.tab === 'auth' && !$('shell').hidden) $('inviteResult').textContent = `${orgId} · ${code} · 有效期 / Valid for ${expiresIn} s`;
+  } catch (error) {
+    if (!error.silent) toast(error.message, true);
+  } finally {
+    if (session === state) setBusy('invite', false);
+  }
+}
+
+function openImport() {
+  state.modalUser = null;
+  $('modalTitle').textContent = '批量导入 / Import users';
+  $('modalBody').innerHTML = `<p>从表格粘贴 1–100 行，无表头，每行一个账号，六列以 Tab 分隔。 / Paste 1–100 rows with six tab-separated columns per row, no header.</p>
+    <p>每批 1–100 条，UTF-8 编码的 JSON 请求体不得超过 64 KiB。 / Import 1–100 accounts per batch. The UTF-8 JSON request body must not exceed 64 KiB.</p>
+    <p class="mono">email → username → phone → password → role → orgId</p>
+    <p>用户名和手机号可留空并保留分隔符。密码至少 8 位。 / Keep empty columns for optional username and phone. Password ≥ 8 characters.</p>
+    <p>phone: E.164 (+14155550123) · role: member / admin</p>
+    <label class="field"><span>粘贴后确认数量，不显示密码 / Paste to confirm count. Passwords stay hidden.</span>
+      <input id="importPaste" type="password" autocomplete="off" placeholder="Ctrl + V / ⌘ + V"></label>
+    <p id="importStatus" role="status"></p>
+    <details><summary>可用组织 · 点击选中 ID 后复制 / Organizations · Select an ID to copy</summary>
+      <div id="importOrgs" class="org-list"></div></details>`;
+  loadAccountOrgs($('importOrgs'));
+  $('modalFooter').innerHTML = '';
+  $('modal').hidden = false;
+  document.body.classList.add('modal-open');
+  $('importPaste').addEventListener('paste', importUsers);
+  $('importPaste').addEventListener('beforeinput', event => event.preventDefault());
+  $('importPaste').focus();
+}
+
+async function importUsers(event) {
+  event.preventDefault();
+  if (state.busy.has('import')) return;
+  const result = $('importStatus'), users = [];
+  const rows = event.clipboardData.getData('text/plain').split(/\r\n?|\n/);
+  const count = rows.filter(row => row.trim()).length;
+  if (!count || count > 100) {
+    result.textContent = '每次仅可导入 1–100 行 / Import 1–100 rows at a time';
+    return;
+  }
+  for (const [index, row] of rows.entries()) {
+    if (!row.trim()) continue;
+    const parts = row.split('\t');
+    const [email, username, phone, password, role, orgId] = parts.map((field, i) => i === 3 ? field : field.trim());
+    if (parts.length !== 6 || !email || !validPhone(phone) || password.length < 8 || !['member', 'admin'].includes(role) || !orgId) {
+      result.textContent = `第 ${index + 1} 行格式错误 / Invalid row ${index + 1}`;
+      return;
+    }
+    users.push({ email, username, phone, password, role, orgId });
+  }
+  const body = JSON.stringify({ users });
+  if (new TextEncoder().encode(body).byteLength > 64 * 1024) {
+    result.textContent = '导入数据超过 64 KiB，请拆分后分批导入。 / Request exceeds 64 KiB. Split the data into smaller batches.';
+    return;
+  }
+  const admins = users.filter(u => u.role === 'admin').length;
+  if (!confirm(`导入 ${users.length} 个账号，含 ${admins} 位管理员？ / Import ${users.length} users including ${admins} admins?`)) return;
+  setBusy('import', true);
+  result.textContent = '导入中 / Importing…';
+  try {
+    const { created } = await api('/api/auth-import', { method: 'POST', body });
+    if (result.isConnected) closeModal();
+    toast(`已创建 / Created ${created}`);
+    await reloadAccountViews();
+  } catch (error) {
+    if (!error.silent) {
+      const row = error.message.match(/(?:row\s*|第\s*)(\d+)/i)?.[1];
+      result.textContent = '导入失败 / Import failed · ' + (row && Number(row) <= users.length ? `行 / Row ${Number(row)}` :
+        `请检查重复账号、组织和字段 / Check duplicates, organizations and fields (${error.status || 'network'})`);
+    }
+  } finally {
+    setBusy('import', false);
+  }
+}
+
 const user = id => '/v1/admin/users/' + enc(id);
 const actions = {
+  'auth-load': loadAuth,
+  'auth-invite': generateInvite,
+  'import-users': openImport,
+  'user-aliases': d => {
+    const account = state.accounts.users.find(u => u.id === d.id);
+    if (!canEditLocal(account) || state.modalUser !== d.id) return;
+    const editor = $('aliasUsername');
+    const username = editor.value.trim(), phone = $('aliasPhone').value.trim();
+    if (!validPhone(phone)) return toast('请输入国际手机号 / Use E.164 (+14155550123)', true);
+    if (username === (account.username || '') && phone === (account.phone || '')) return toast('没有变更 / No changes');
+    const removed = [!username && account.username && '用户名 / Username', !phone && account.phone && '手机号 / Phone'].filter(Boolean);
+    const removal = removed.length ? `删除 / Remove ${removed.join(', ')}\n` : '';
+    act({ ask: removal + '请核实手机号归属。保存会撤销此用户的全部会话。继续？\nVerify phone ownership. Saving revokes all sessions for this user. Continue?',
+      path: '/api/auth-aliases', body: { userId: d.id, username, phone }, busy: 'aliases', ok: '登录信息已更新 / Sign-in details updated',
+      after: async () => {
+        if (await loadAccounts() && editor.isConnected) openUserModal(d.id);
+      } });
+  },
+  'user-role': d => act({ ask: `确认更改角色？ / Change role to ${roleLabel(d.role)}?`, path: user(d.id) + '/role',
+    body: { value: d.role }, busy: 'role', ok: '角色已更新 / Role updated' }),
   'forget-id': d => act({ ask: `解除设备 ${d.id} 的身份绑定？主机下次注册时会重新绑定当前公钥。`,
     path: '/api/forget-id', body: { id: d.id }, ok: '已解除 ' + d.id, after: () => loadStatus(true) }),
   'forwarder-drain': d => act({ ask: `排空转发服务 ${d.endpoint}？现有会话继续转发，新连接不再分配到该节点。`,
@@ -540,6 +817,7 @@ const actions = {
   'user-detail': d => openUserModal(d.id),
   'create-user': () => openCreateUserModal(),
   'user-create-submit': () => {
+    if (!canCreateUser()) return;
     const email = $('createEmail'), password = $('createPassword');
     if (!email.value.trim()) {
       toast('请输入邮箱', true);
@@ -549,8 +827,12 @@ const actions = {
       toast('密码至少 8 位', true);
       return password.focus();
     }
-    act({ path: '/v1/admin/users', body: { email: email.value.trim(), password: password.value, role: $('createRole').value },
-      ok: '账号已创建', busy: 'create-user', after: async () => { closeModal(); await reloadAccountViews(); } });
+    const phone = $('createPhone').value.trim(), username = $('createUsername').value.trim();
+    if (!validPhone(phone)) return toast('请输入国际手机号 / Use E.164 (+14155550123)', true);
+    const org = $('createOrg');
+    if (!org.reportValidity() || (org.required && !org.value)) return;
+    act({ path: '/v1/admin/users', body: { email: email.value.trim(), username, phone, password: password.value, role: $('createRole').value, org: org.value },
+      ok: '账号已创建', busy: 'create-user', after: async () => { if (org.isConnected) closeModal(); await reloadAccountViews(); } });
   },
   'user-plan': d => act({ path: user(d.id) + '/plan', body: { plan: d.plan }, ok: '套餐已更新为 ' + d.plan, busy: 'user' }),
   'user-status': d => {
@@ -558,6 +840,7 @@ const actions = {
     act({ ask: text + '该账号？', path: user(d.id) + '/status', body: { status: d.status }, ok: '账号已' + text });
   },
   'user-password': d => {
+    if (state.modalUser !== d.id || !canEditLocal(state.accounts?.users.find(u => u.id === d.id))) return;
     const input = $('resetPassword');
     if (input.value.length < 8) {
       toast('密码至少 8 位', true);

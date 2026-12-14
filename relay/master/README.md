@@ -17,7 +17,7 @@ master 只有企业模式一种：没有 `--mode` 开关，不开放中继，也
 
 ## 客户 API 与私有控制台
 
-- 客户 API（`--public-addr`）：`GET /v1/meta`（无鉴权能力发现）、`POST /v1/signin/start`、`POST /v1/signin/poll`、`GET|POST /v1/signin`（未配置 OIDC 时的密码登录页）、`/v1/oidc/callback`（仅 IdP 重定向地址）、`GET /join`（说明页）、`POST /v1/join`、`POST /v1/join/claim`、`POST /v1/devices/refresh`、`POST /v1/device/policy`、`GET /v1/devices`、`DELETE /v1/devices/{deviceId}`、`POST /v2/devices/{deviceId}/session-grants`、`POST /v1/logout`、`GET /v1/me`。旧的注册、登录、登记码、领取、地址簿、设备票据和设备共享接口都不再存在，未知路径返回 `404`。
+- 客户 API（`--public-addr`）：`GET /v1/meta`（无鉴权能力发现）、`POST /v1/signin/start`、`POST /v1/signin/poll`、`GET|POST /v1/signin`（本地或混合登录页）、`/v1/oidc/callback`（仅 IdP 重定向地址）、`GET /join`（说明页）、`POST /v1/join`、`POST /v1/join/claim`、`POST /v1/devices/refresh`、`POST /v1/device/policy`、`GET /v1/devices`、`DELETE /v1/devices/{deviceId}`、`POST /v2/devices/{deviceId}/session-grants`、`POST /v1/logout`、`GET /v1/me`。旧的注册、登录、登记码、领取、地址簿、设备票据和设备共享接口都不再存在，未知路径返回 `404`。
 - 私有控制台（`--admin-addr`）：静态控制台页面，`/api/*`（状态、审计、解除绑定、转发服务排空、组织、注册链接、设备控制策略、会话租约）和 `/v1/admin/*`（账号管理）。部署管理员用 `X-Admin-Key` 调用；组织管理员用登录后的 bearer token 调用 `/admin/v1/orgs/*`。
 - `GET /healthz` 在两个监听器上都有，检查数据库、UDP/TCP 发现循环和过期清理循环，任一失败返回 `503` 及失败项，供负载均衡和容器健康检查使用。
 
@@ -39,16 +39,74 @@ curl --fail --retry 10 --retry-connrefused http://127.0.0.1:8080/healthz
 
 [模板](../../docker-compose.enterprise.yml) 启动一个 Master、两个 Forwarder 和 PostgreSQL。登录服务器回环的 `http://127.0.0.1:8081` 确认两个转发地址已登记并创建首个账号；只把 `127.0.0.1:8080` 的客户 API 放到 HTTPS 反向代理后面，并把 `REMOTEFLASH_TRUSTED_PROXY` 设成 master 看到的代理地址。防火墙、增加 Forwarder 和备份见[部署指南](../../docs/build-and-deploy.md#enterprise-部署一个-master多个-forwarder)。
 
+## 企业身份认证
+
+已有 PostgreSQL 多 schema 部署升级前，必须先停掉所有连接该部署的旧版 Master，再启动新版，避免跨版本并行写入。详见[数据库升级与恢复](../../docs/build-and-deploy.md#账号与组织)。
+
+未接入身份提供商时，默认使用邮箱密码登录，关闭自助注册。在私网部署控制台的「账号」页创建首个组织管理员，再到「身份认证」配置登录方式。已有 OIDC 部署默认继续使用纯 OIDC。部署管理员可通过私网 `/deployment` 和管理密钥进入部署控制台。
+
+| 模式 | 客户端打开的浏览器页面 |
+|---|---|
+| 本地 | Master 提供的本地登录页 |
+| OIDC | 身份提供商的授权页 |
+| 混合 | 用户选择本地登录或跳转 OIDC |
+
+接入 OIDC 时，在 Compose 的 `--env-file` 指定的文件中增加以下配置，然后重新创建 master 容器。密钥仅机密客户端需要。直接启动 master 时也可使用这些变量，显式命令行参数优先。
+
+```dotenv
+REMOTEFLASH_OIDC_ISSUER=https://sso.example.com/realms/company
+REMOTEFLASH_OIDC_CLIENT=remoteflash
+REMOTEFLASH_OIDC_REDIRECT=https://api.example.com/v1/oidc/callback
+REMOTEFLASH_OIDC_ADMIN_ORIGIN=https://admin.example.com
+REMOTEFLASH_OIDC_SECRET=
+```
+
+在 IdP 登记相同的回调 URL，配置授权码流程和 PKCE。`REMOTEFLASH_OIDC_ADMIN_ORIGIN` 应为私网管理入口的 HTTPS 源，不带路径。数据库绑定 issuer 和 client ID，切换登录模式时保留这两项及其余提供商配置。混合模式下 OIDC 用户按 `sub` 识别，不按同名邮箱合并本地账号。
+
+**首次绑定 IdP 会切换到纯 OIDC、关闭自助注册、清除账号邀请码，并撤销现有账号会话和租约。** 如果要保留本地登录，先确认部署管理密钥可用，再安排维护窗口接入 IdP。重启后从私网 `/deployment` 打开「身份认证」，选择「混合」并保存。已有本地账号只有在启用对应的登录方式后才能再次登录。
+
+### 本地账号与注册
+
+变更认证模式或登录方式后，已有账号会话及会话租约会撤销，用户需要重新登录。保存设置还会清空尚未完成的登录和验证码。请在维护窗口进行切换。
+
+**备份时务必保留 `--account-dir` 中的 `account.ed25519`、`account.pub` 和对应数据库。** Master 从原始签名密钥派生独立的加密密钥，以 AES-256-GCM 保存认证配置，包括 SMTP 密码和短信令牌。恢复或迁移时请使用同一份原始密钥。无法验证已保存的配置或公私钥不匹配时，Master 会拒绝启动。若旧库既没有已加密的认证设置，又丢失了 `account.pub`，数据库无法验证所提供的私钥是否为原始密钥。请在升级前对照备份核实。OIDC 客户端密钥仍由环境变量提供，环境文件也需妥善保管。
+
+在「账号」页创建账号或批量导入。邮箱作为账号标识，可另填用户名、国际格式手机号（例如 `+8613800138000`）。已有本地账号可在详情中补录或移除登录标识，变更会撤销该账号的会话。启用手机号或邮箱验证码前，先核实管理员录入的联系方式归属，特别是导入的旧账号。客户端显示的确认码用于确认本次登录，和邮件或短信中的一次性验证码分开使用。
+
+停用账号会撤销该账号的登录会话、会话租约和所属设备的旧证书。重新启用后，旧证书仍然无效，设备需要获取新证书。同组织其他账号的设备证书不受影响。
+
+- 批量导入时从表格粘贴无表头的六列，依次为 `email`、`username`、`phone`、`password`、`role`、`orgId`，列间用 Tab 分隔。可选列留空时保留分隔符。角色填 `admin` 或 `member`，组织 ID 填已有组织的 ID。每批最多 100 行，JSON 请求体不超过 64 KiB，任意一行失败整批回滚。
+- 邮件通过支持 STARTTLS 的 SMTP 服务器发送，设置主机、端口（默认 587）、发件地址和认证信息。保存时留空密码或令牌会沿用原值。更换 SMTP 主机、端口、用户名或短信 URL 时需重新输入对应凭据。
+- 短信网关须接受 HTTPS POST，请求体为 `{"phone":"+8613800138000","code":"123456"}`。配置令牌后，网关通过 `Authorization: Bearer <token>` 验证请求。网关应避免在日志中保存验证码和令牌。
+- 验证码登录与密码找回共用邮件或短信开关。六位验证码三分钟内有效，最多尝试五次。对同一收件地址，在同一浏览器登录流程中重新发送相同用途的验证码后，旧码失效。
+- Master 异步投递验证码。为保护账号隐私，网页不显示收件地址是否存在或网关投递结果。队列最多容纳 64 个待发送请求，等待超过一分钟的请求会被丢弃。重启服务会清空队列、验证码和待完成的登录，请从客户端重新发起登录。
+- 自助注册可关闭、开放、限制为持有邀请码的用户或限制邮箱域名。开放前配置 SMTP 并指定加入的组织。注册用户验证邮箱后获得普通成员权限。域名用逗号分隔，按完整域名匹配。账号邀请码有效期 24 小时，仅可使用一次，不能用来登记受管主机。
+
+### 私网认证管理 API
+
+使用部署管理密钥 `X-Admin-Key`。以下写请求须带 `Content-Type: application/json`。请仅通过私网管理入口访问，不要对外代理这些路径。
+
+| 方法和路径 | 用途 |
+|---|---|
+| `GET /api/auth-settings` | 读取认证设置和渠道配置状态，密码和令牌始终返回空串 |
+| `POST /api/auth-settings` | 保存完整设置，可先读取当前值再修改。`oidcConfigured` 由部署配置决定 |
+| `GET /api/orgs` | 获取可选组织的 `id` 和 `name` |
+| `POST /api/auth-invites` | 提交 `orgId`，在邀请注册模式下获取 `code` 和以秒计的 `expiresIn` |
+| `POST /api/auth-aliases` | 提交 `userId`、`username` 和 `phone`，空字符串清除相应标识 |
+| `POST /api/auth-import` | 提交 `users` 数组，每项使用与批量导入列相同的字段名 |
+| `POST /v1/admin/users/{userId}/role` | 将 `value` 设为 `admin` 或 `member` |
+
 ## Enterprise 接入测试
 
-- master 要求 `--deployment-id`、`--public-addr`、`--admin-addr`（端口须与 `--public-addr` 不同）、`--account-dir`、转发密钥（`--forwarder-secret` 或 `--forwarder-secret-file`）、管理密钥（`--admin-key` 或 `--admin-key-file`）及一个数据库环境变量：`REMOTEFLASH_POSTGRES`（Npgsql 连接串）或 `REMOTEFLASH_SQLITE`（数据库文件路径）。不要把连接串或密钥写入命令行或日志。此模式不开放注册和 AccessKey 接入。
+- master 要求 `--deployment-id`、`--public-addr`、`--admin-addr`（端口须与 `--public-addr` 不同）、`--account-dir`、转发密钥（`--forwarder-secret` 或 `--forwarder-secret-file`）、管理密钥（`--admin-key` 或 `--admin-key-file`）及一个数据库环境变量：`REMOTEFLASH_POSTGRES`（Npgsql 连接串）或 `REMOTEFLASH_SQLITE`（数据库文件路径）。不要把连接串或密钥写入命令行或日志。此模式不开放 AccessKey 接入。
 - `--public-addr` 提供客户 API，应经 HTTPS 反向代理发布；`--admin-addr` 必须使用另一个端口，保持在回环或私网，绝不能从客户代理转发。使用单独的数据库；启动会自动建表并写入部署标记，并拒绝其他 deployment ID 或同库上的并行 master（PostgreSQL 用会话级 advisory lock，SQLite 用库文件旁的独占锁文件）。
-- 新客户端从 `POST /v1/signin/start` 开始浏览器登录，并用 `POST /v1/signin/poll` 取回会话。配置 OIDC 时 start 返回 IdP 页面；未配置时返回 master 的 `/v1/signin?state=...` 密码页，用户在浏览器输入邮箱、密码和客户端显示的验证码。Enterprise 不开放旧的 `/v1/login`、`/v1/oidc/start` 或 `/v1/oidc/poll`；`/v1/oidc/callback` 仅是 IdP 重定向地址。新客户端要求 master 提供 `/v1/signin/*`。
-- OIDC 配置：`--oidc-issuer`（发行者 URL）、`--oidc-client`（client ID）、`--oidc-redirect`（客户 HTTPS 入口的 `/v1/oidc/callback`）和 `--oidc-admin-origin`（私网控制台 HTTPS origin）；机密客户端可通过 `REMOTEFLASH_OIDC_SECRET` 配置密钥。回调采用授权码 + PKCE；反向代理不得记录回调查询参数。启用 OIDC 后浏览器登录转向 IdP，且不开放密码登录；数据库绑定 issuer 和 client ID。仅本机测试允许使用 HTTP 回环 URI。
-- 使用 `X-Admin-Key` 向私网 `POST /admin/v1/orgs` 提交 `name`、OIDC `subject`，及已有导入账号的 `member` ID 或新账号的 `email` 来初始化组织。使用 IdP 提供的 subject，不使用邮箱匹配 IdP 身份。组织管理员通过私网 API 添加成员、管理组与设备策略并查看审计；每个账号属于一个组织。未配置 OIDC 时，部署管理员在控制台“账号”页添加账号，或用 `X-Admin-Key` 向 `POST /v1/admin/users` 提交 `email`、`password` 和可选 `role`；第一个账号会创建组织并成为该组织的管理员，之后的账号默认以 member 身份加入唯一的已有组织。密码在同一控制台重置。
+- 新客户端从 `POST /v1/signin/start` 开始浏览器登录，并用 `POST /v1/signin/poll` 取回会话。Enterprise 不开放旧的 `/v1/login`、`/v1/oidc/start` 或 `/v1/oidc/poll`。`/v1/oidc/callback` 仅用作 IdP 重定向地址。
+- OIDC 启动参数为 `--oidc-issuer`、`--oidc-client`、`--oidc-redirect` 和 `--oidc-admin-origin`，分别对应上面的四个非密钥环境变量。反向代理不得记录回调查询参数。仅本机测试允许使用 HTTP 回环 URI。
+- 使用 `X-Admin-Key` 向私网 `POST /admin/v1/orgs` 提交 `name`、OIDC `subject`，及已有导入账号的 `member` ID 或新账号的 `email` 来初始化组织。组织管理员通过私网 API 添加成员、管理组与设备策略并查看审计。每个账号属于一个组织。本地或混合模式下，部署管理员可在控制台「账号」页添加本地账号，或用 `X-Admin-Key` 向 `POST /v1/admin/users` 提交 `email`、`password` 和可选 `role`、`username`、`phone`。首个账号会创建组织并成为组织管理员，之后的账号默认以 member 身份加入唯一的已有组织。
 - Enterprise 发现和受管主机仅接受 v6 会话授权。已登录的客户端使用本次连接的 Ed25519 公钥调用 `POST /v2/devices/{deviceId}/session-grants`，在加密握手中提交授权及私钥持有证明。主机配置 `--server-mode enterprise --deployment-id <id> --issuer-key <key>`，并使用该组织的设备证书；不接受密码连接和旧的会话票据。旧票据即使已签发，也不能用于 Enterprise 发现。
 - 受管会话最长租约为 30 秒。客户端用相同公钥和 `session_id` 续租；主机只在原加密路径上接受续租。管理员可调用 `POST /admin/v1/orgs/{orgId}/sessions/{sessionId}/revoke`，拒绝后续续租及发现。在线主机最迟于最后收到的租约到期时关闭会话；不依赖客户端主动断开。
 - 单元测试和中继端到端测试默认使用临时 SQLite 数据库。设置 `REMOTEFLASH_TEST_POSTGRES` 后，单元测试还会在 PostgreSQL 临时 schema 中运行，非 OIDC 的中继端到端测试则改用指定的 PostgreSQL 数据库。未配置时跳过 PostgreSQL 断线恢复用例。端到端测试使用不同部署 ID，运行时请为每个部署提供独立的空测试库或 schema。
+- `enterprise_admission_e2e` 在有 OpenSSL 的 Linux 上额外启动本地 HTTPS 短信网关，覆盖浏览器发码、确认和客户端领取会话。临时证书仅供测试子进程使用，不修改系统信任库。
 - `enterprise_oidc_e2e` 需要 OpenSSL 和本地端口 47826，Linux 的 `enterprise_session_grant_e2e` 另需 Xvfb 和 xauth。两者默认也使用临时 SQLite 数据库，可通过 `REMOTEFLASH_TEST_POSTGRES_OIDC` 指定专用 PostgreSQL 数据库。
 
 ## 对比 forwarder 转发吞吐

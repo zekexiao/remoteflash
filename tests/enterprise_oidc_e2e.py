@@ -5,6 +5,7 @@ import ctypes
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+from html import unescape
 import os
 from pathlib import Path
 import re
@@ -227,9 +228,10 @@ def main():
             "--port", str(relay), "--public-addr", loopback(public_port), "--admin-addr", loopback(admin_port),
             "--public-origin", customer, "--trusted-proxy", "127.0.0.1/32",
             "--account-dir", str(Path(temp) / "account"), "--forwarder-secret", "test-worker",
-            "--admin-key", "test-admin", "--oidc-issuer", issuer, "--oidc-client", "rf-client",
-            "--oidc-redirect", redirect, "--oidc-admin-origin", private],
-            log=log, env=master_environment(temp, "REMOTEFLASH_TEST_POSTGRES_OIDC"))
+            "--admin-key", "test-admin", "--oidc-client", "rf-client"],
+            log=log, env={**master_environment(temp, "REMOTEFLASH_TEST_POSTGRES_OIDC"),
+                          "REMOTEFLASH_OIDC_ISSUER": issuer, "REMOTEFLASH_OIDC_CLIENT": "overridden-by-cli",
+                          "REMOTEFLASH_OIDC_REDIRECT": redirect, "REMOTEFLASH_OIDC_ADMIN_ORIGIN": private})
         def api(path, method="GET", body=None, token=None, key=False, admin=True, extra=None):
             headers = extra or {}
             if token:
@@ -281,6 +283,18 @@ def main():
                                input=javascript, check=True, timeout=5)
             assert api("/enterprise.js", admin=False)[0] == 404
             assert api("/v1/meta", admin=False)[1]["oidc"] is True
+            settings_path = "/api/auth-settings"
+            status, original = api(settings_path, key=True)
+            assert status == 200 and original["mode"] == "oidc" and original["oidcConfigured"]
+            mixed = {**original, "mode": "mixed", "emailPassword": True}
+            assert api(settings_path, "POST", mixed, key=True)[0] in (200, 204)
+            status, pending = api("/v1/signin/start", "POST", {}, admin=False)
+            assert status == 200 and pending["url"].startswith("/v1/signin?state=")
+            assert len(pending["confirmation"]) == 12 and len(pending["poll"]) == 43
+            with urlopen(customer + pending["url"], timeout=5) as response:
+                assert b'name="password"' in response.read()
+            assert api(settings_path, "POST", original, key=True)[0] in (200, 204)
+            assert api(pending["url"], admin=False)[0] in (401, 403, 404)
             assert api("/v1/login", "POST", {}, admin=False)[0] == 404
             assert api("/v1/oidc/start", "POST", {}, admin=False)[0] == 404
             assert api("/v1/oidc/poll", "POST", {}, admin=False)[0] == 404
@@ -295,6 +309,45 @@ def main():
             assert api("/admin/v1/orgs", "POST",
                        {"name": bob, "email": bob + "@example.com", "subject": alice}, key=True)[0] == 409
             other = org(bob)
+            # The desktop keeps polling its original token while the browser
+            # exchanges the separate IdP state and PKCE verifier.
+            assert api(settings_path, "POST", mixed, key=True)[0] == 200
+            assert api("/api/status", key=True)[1]["createUsers"]
+            local = {"email": "local" + suffix + "@example.com", "password": "local-password", "role": "member"}
+            status, error = api("/v1/admin/users", "POST", local, key=True)
+            assert status == 400 and error["error"] == "org_required"
+            org_id = other.rsplit("/", 1)[1]
+            status, created = api("/v1/admin/users", "POST", {**local, "org": org_id}, key=True)
+            assert status == 201 and created["org"] == org_id
+            status, local_start = api("/v1/signin/start", "POST", {}, admin=False)
+            assert status == 200
+            local_state = parse_qs(urlsplit(local_start["url"]).query)["state"][0]
+            password_form = urlencode({"state": local_state, "action": "password", "email": local["email"],
+                                       "password": local["password"], "confirmation": local_start["confirmation"]})
+            with urlopen(Request(customer + "/v1/signin", data=password_form.encode()), timeout=5) as response:
+                assert b"Sign-in verified" in response.read()
+            status, local_login = api("/v1/signin/poll", "POST", {"poll": local_start["poll"]}, admin=False)
+            assert status == 200 and local_login["user"]["id"] == created["user"]["id"]
+            status, choice = api("/v1/signin/start", "POST", {}, admin=False)
+            assert status == 200
+            state = parse_qs(urlsplit(choice["url"]).query)["state"][0]
+            form = urlencode({"state": state, "action": "oidc"}).encode()
+            with urlopen(Request(customer + "/v1/signin", data=form), timeout=5) as response:
+                target = unescape(re.search(r'href="([^"]+)"', response.read().decode())[1])
+            params = parse_qs(urlsplit(target).query)
+            codes["mixed-login"] = (params, alice, {})
+            approve(choice, params, "mixed-login")
+            poll = {"poll": choice["poll"]}
+            status, external = api("/v1/signin/poll", "POST", poll, admin=False)
+            assert status == 200 and external["user"]["email"] == alice + "@example.com"
+            assert api("/v1/signin/poll", "POST", poll, admin=False)[0] == 401
+            assert api(settings_path, "POST", original, key=True)[0] == 200
+            assert api("/v1/me", token=external["token"], admin=False)[0] == 401
+            assert api("/v1/me", token=local_login["token"], admin=False)[0] == 401
+            assert not api("/api/status", key=True)[1]["createUsers"]
+            reset_path = "/v1/admin/users/" + created["user"]["id"] + "/password"
+            status, _ = api(reset_path, "POST", {"value": "another-password"}, key=True)
+            assert status in (400, 403, 405, 409)
             token = login(alice)
             assert api(mine + "/members", token=token)[0] == 200
             assert api(other + "/members", token=token)[0] == 403

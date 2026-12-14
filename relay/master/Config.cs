@@ -93,6 +93,15 @@ public sealed class Config
             values[name] = value;
         }
 
+        // Compose leaves optional variables empty. Apply the same all-or-nothing
+        // validation as command-line configuration, with explicit flags winning.
+        foreach (var option in new[] { "issuer", "client", "redirect", "admin-origin" })
+        {
+            string variable = "REMOTEFLASH_OIDC_" + option.Replace('-', '_').ToUpperInvariant();
+            if (Environment.GetEnvironmentVariable(variable) is { Length: > 0 } configured)
+                values.TryAdd("oidc-" + option, configured);
+        }
+
         foreach (var (name, value) in values)
         {
             switch (name)
@@ -449,6 +458,10 @@ public static class Usage
           --oidc-client <id>         OpenID Connect client ID
           --oidc-redirect <uri>      registered public /v1/oidc/callback URI
           --oidc-admin-origin <uri>  HTTPS origin serving the private browser console
+                                     OIDC flags override REMOTEFLASH_OIDC_ISSUER,
+                                     REMOTEFLASH_OIDC_CLIENT, REMOTEFLASH_OIDC_REDIRECT
+                                     and REMOTEFLASH_OIDC_ADMIN_ORIGIN respectively
+                                     optional client secret in REMOTEFLASH_OIDC_SECRET
                                      database: REMOTEFLASH_POSTGRES (Npgsql connection string)
                                      or REMOTEFLASH_SQLITE (database file); exactly one
           --port <n>                 UDP and TCP listen port (default 47810)

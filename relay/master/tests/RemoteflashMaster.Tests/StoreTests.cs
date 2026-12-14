@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using Xunit;
 
@@ -37,6 +38,125 @@ public sealed class StoreTests : IDisposable
             key[i] = (byte)(i ^ id[0]);
         }
         return key;
+    }
+
+    [PostgresFact]
+    public void PostgresUsesMarkerSchemaForUpgradePolicyAndLock()
+    {
+        Postgres.WithSchema(front => Postgres.WithSchema(back =>
+        {
+            const string deployment = "multi-schema";
+            string root = NewDirectory().Root;
+            using (var legacy = Store.OpenPostgres(back.ConnectionString, deployment))
+                legacy.EnterpriseTransaction(db => db.Database.ExecuteSqlRaw("DROP TABLE auth_entries"));
+
+            var both = new NpgsqlConnectionStringBuilder(back.ConnectionString)
+            {
+                SearchPath = front.SearchPath + "," + back.SearchPath
+            };
+            using (var upgraded = Store.OpenPostgres(both.ConnectionString, deployment))
+            {
+                Assert.Throws<InvalidOperationException>(() => Store.OpenPostgres(back.ConnectionString, deployment));
+                var account = new AccountService(root, upgraded);
+                account.Auth.Configure(account.Auth.Settings with { UsernamePassword = true, EmailPassword = false });
+            }
+            using var connection = new NpgsqlConnection(front.ConnectionString);
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT pg_catalog.to_regclass('auth_entries') IS NULL";
+            Assert.True(command.ExecuteScalar() is true);
+
+            both.Options = "-c default_transaction_read_only=on";
+            void CheckPolicy()
+            {
+                using var reopened = Store.OpenPostgres(both.ConnectionString, deployment);
+                var settings = new AccountService(root, reopened).Auth.Settings;
+                Assert.True(settings.UsernamePassword);
+                Assert.False(settings.EmailPassword);
+            }
+            CheckPolicy();
+            command.CommandText = "CREATE TABLE auth_entries(entry_key text PRIMARY KEY, entry_value text NOT NULL, expires bigint NOT NULL)";
+            command.ExecuteNonQuery();
+            CheckPolicy();
+        }));
+    }
+
+    [PostgresFact]
+    public void PostgresMultiSchemaLockExcludesLegacyMastersAndRecoversBothKeys()
+    {
+        Postgres.WithSchema(front => Postgres.WithSchema(back =>
+        {
+            const string deployment = "legacy-lock";
+            using (Store.OpenPostgres(back.ConnectionString, deployment)) { }
+            var both = new NpgsqlConnectionStringBuilder(back.ConnectionString)
+            {
+                SearchPath = front.SearchPath + "," + back.SearchPath,
+                Pooling = false
+            };
+            using var legacy = new NpgsqlConnection(both.ConnectionString);
+            using var actual = new NpgsqlConnection(back.ConnectionString);
+            legacy.Open();
+            actual.Open();
+            static bool TryLegacyLock(NpgsqlConnection connection)
+            {
+                using var command = connection.CreateCommand();
+                command.CommandText = "SELECT pg_try_advisory_lock(1380338764, hashtext(current_schema()))";
+                return command.ExecuteScalar() is true;
+            }
+            static void Release(NpgsqlConnection connection)
+            {
+                using var command = connection.CreateCommand();
+                command.CommandText = "SELECT pg_advisory_unlock_all()";
+                command.ExecuteNonQuery();
+            }
+
+            // Exercise both orders so one failure happens after acquiring the first key.
+            foreach (var (holder, free) in new[] { (legacy, actual), (actual, legacy) })
+            {
+                Assert.True(TryLegacyLock(holder));
+                Assert.Throws<InvalidOperationException>(() => Store.OpenPostgres(both.ConnectionString, deployment));
+                Assert.True(TryLegacyLock(free));
+                Release(free);
+                Release(holder);
+            }
+
+            both.ApplicationName = "rf-dual-lock-" + Guid.NewGuid().ToString("N");
+            using (var store = Store.OpenPostgres(both.ConnectionString, deployment))
+            {
+                Assert.False(TryLegacyLock(legacy));
+                Assert.False(TryLegacyLock(actual));
+                using var kill = legacy.CreateCommand();
+                kill.CommandText = "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = @name";
+                kill.Parameters.AddWithValue("name", both.ApplicationName);
+                Assert.True(kill.ExecuteScalar() is true);
+                Assert.NotNull(store.CheckHealth());
+                Assert.True(TryLegacyLock(legacy));
+                Assert.NotNull(store.CheckHealth());
+                Assert.NotNull(store.CheckHealth());
+                Assert.True(TryLegacyLock(actual));
+                Release(actual);
+                Release(legacy);
+                Assert.Null(store.CheckHealth());
+                Assert.False(TryLegacyLock(legacy));
+                Assert.False(TryLegacyLock(actual));
+            }
+            Assert.True(TryLegacyLock(legacy));
+            Assert.True(TryLegacyLock(actual));
+            Release(legacy);
+            Release(actual);
+        }));
+    }
+
+    [PostgresFact]
+    public void ExistingPostgresSchemaReopensInReadOnlyMode()
+    {
+        Postgres.WithSchema(options =>
+        {
+            using (Store.OpenPostgres(options.ConnectionString, "read-only")) { }
+            options.Options = "-c default_transaction_read_only=on";
+            using var readOnly = Store.OpenPostgres(options.ConnectionString, "read-only");
+            Assert.Empty(readOnly.LoadAccount().Users);
+        });
     }
 
     [PostgresFact]
@@ -140,29 +260,104 @@ public sealed class StoreTests : IDisposable
         {
             string root = NewDirectory().Root;
             using Store store = open("oidc-test");
-            var directory = new EnterpriseDirectory(store);
             var account = new AccountService(root, store) { Iterations = 1000 };
             var created = AdminServer.ProvisionEnterpriseUser(account, "oidc-test",
                 "test@example.com", "password123", "member", "", "");
+            account.Auth.Configure(account.Auth.Settings with { UsernamePassword = true });
+            store.EnterpriseTransaction(db =>
+            {
+                db.SessionLeases.Add(new SessionLeaseRow { Id = "lease", Org = created.Org, Actor = created.User.Id });
+                return true;
+            });
             (_, string passwordToken) = account.SignInVerifiedMember(created.User.Id);
             Assert.True(account.UserForToken(passwordToken).Ok);
 
-            directory.BindIdentityProvider("https://id.example", "remote");
-            // The password session is gone once the identity provider is bound.
-            var reloaded = new AccountService(root, store);
+            string wrongRoot = NewDirectory().Root;
+            File.WriteAllBytes(Path.Combine(wrongRoot, AccountService.KeyFilename), new byte[32]);
+            Assert.Throws<InvalidOperationException>(() => new AccountService(wrongRoot, store, "https://id.example", "remote"));
+            Assert.True(store.EnterpriseTransaction(db => !db.IdentityProviders.Any() && db.Sessions.Any() && !db.SessionLeases.Single().Revoked));
+            Assert.True(new AccountService(root, store).UserForToken(passwordToken).Ok);
+            string valid = store.EnterpriseTransaction(db => db.AuthEntries.Find(AuthSettingsCipher.RowKey)!.Value);
+            store.EnterpriseTransaction(db => db.AuthEntries.Find(AuthSettingsCipher.RowKey)!.Value = "invalid");
+            Assert.Throws<InvalidOperationException>(() => new AccountService(root, store, "https://id.example", "remote"));
+            Assert.True(store.EnterpriseTransaction(db => !db.IdentityProviders.Any() && db.Sessions.Any() && !db.SessionLeases.Single().Revoked));
+            store.EnterpriseTransaction(db => db.AuthEntries.Find(AuthSettingsCipher.RowKey)!.Value = valid);
+            var reloaded = new AccountService(root, store, "https://id.example", "remote");
+            Assert.Equal("oidc", reloaded.Auth.Settings.Mode);
+            Assert.True(store.EnterpriseTransaction(db => db.SessionLeases.Single().Revoked));
             Assert.False(reloaded.UserForToken(passwordToken).Ok);
 
             // A session issued afterwards survives.
             (_, string oidcToken) = reloaded.SignInVerifiedMember(created.User.Id);
-            directory.BindIdentityProvider("https://id.example", "remote");
-            Assert.True(new AccountService(root, store).UserForToken(oidcToken).Ok);
+            Assert.True(new AccountService(root, store, "https://id.example", "remote").UserForToken(oidcToken).Ok);
 
             // The identity provider is pinned.
-            Assert.Throws<InvalidOperationException>(() => directory.BindIdentityProvider("", ""));
+            Assert.Throws<InvalidOperationException>(() => new AccountService(root, store));
             Assert.Throws<InvalidOperationException>(() =>
-                directory.BindIdentityProvider("https://other.example", "remote"));
+                new AccountService(root, store, "https://other.example", "remote"));
         });
     }
+
+    [Fact]
+    public void LegacyAccountKeyLossMismatchAndUnwritablePublicKeyPreventBinding() => Databases.Each(open =>
+    {
+        string root = NewDirectory().Root;
+        string keyPath = Path.Combine(root, AccountService.KeyFilename), publicPath = Path.Combine(root, AccountService.PublicFilename);
+        using var store = open("legacy-keys");
+        var original = new AccountService(root, store) { Iterations = 1000 };
+        var admin = AdminServer.ProvisionEnterpriseUser(original, "legacy-keys", "a@example.org", "password", "admin", "", "");
+        string token = original.SignInVerifiedMember(admin.User.Id).Token;
+        Assert.True(store.EnterpriseTransaction(db => !db.AuthEntries.Any()));
+        string empty = NewDirectory().Root;
+        Assert.Throws<InvalidOperationException>(() => new AccountService(empty, store, "https://id.example", "client"));
+        Assert.False(File.Exists(Path.Combine(empty, AccountService.KeyFilename)));
+        byte[] seed = File.ReadAllBytes(keyPath), publicKey = File.ReadAllBytes(publicPath);
+        File.WriteAllBytes(keyPath, new byte[32]);
+        Assert.Throws<InvalidOperationException>(() => new AccountService(root, store, "https://id.example", "client"));
+        Assert.Equal(publicKey, File.ReadAllBytes(publicPath));
+        File.WriteAllBytes(keyPath, seed);
+        File.Delete(publicPath);
+        Directory.CreateDirectory(publicPath);
+        var failure = Record.Exception(() => new AccountService(root, store, "https://id.example", "client"));
+        Assert.True(failure is IOException or UnauthorizedAccessException);
+        Assert.True(store.EnterpriseTransaction(db => !db.IdentityProviders.Any() && !db.AuthEntries.Any() && db.Sessions.Any()));
+        Directory.Delete(publicPath);
+        Assert.True(new AccountService(root, store).UserForToken(token).Ok);
+        Assert.Equal(publicKey, File.ReadAllBytes(publicPath));
+    });
+
+    [Fact]
+    public void ExistingDeviceAlsoRequiresOriginalAccountKey() => Databases.Each(open =>
+    {
+        using var store = open("legacy-device");
+        var data = AccountData.Create();
+        data.Devices["123456789"] = new AccountDevice { DeviceId = "123456789", HostKey = TestKeys.HostKey(), UserId = "missing" };
+        store.SaveAccount(data);
+        string root = NewDirectory().Root;
+        Assert.Throws<InvalidOperationException>(() => new AccountService(root, store));
+        Assert.False(File.Exists(Path.Combine(root, AccountService.KeyFilename)));
+    });
+
+    [Fact]
+    public void VersionOneDatabaseWithoutAuthEntriesUpgradesWithoutLosingMembers() => Databases.Each(open =>
+    {
+        string root = NewDirectory().Root;
+        string id, token;
+        using (var store = open("v1-upgrade"))
+        {
+            var legacy = new AccountService(root, store) { Iterations = 1000 };
+            id = AdminServer.ProvisionEnterpriseUser(legacy, "v1-upgrade", "legacy@example.org", "password", "member", "", "").User.Id;
+            token = legacy.SignInVerifiedMember(id).Token;
+            store.EnterpriseTransaction(db => db.Database.ExecuteSqlRaw("DROP TABLE auth_entries"));
+        }
+        using var upgraded = open("v1-upgrade");
+        var account = new AccountService(root, upgraded);
+        Assert.True(account.UserForToken(token).Ok);
+        Assert.Equal(id, account.VerifyCredentials("legacy@example.org", "password").Id);
+        Assert.Equal("admin", Assert.Single(account.AdminSnapshot().Users).Role);
+        account.Auth.SetAliases(id, "legacy", "", null);
+        Assert.Equal("legacy", Assert.Single(account.AdminSnapshot().Users).Username);
+    });
 
     [Fact]
     public void AdminCreatedPasswordUsersJoinEnterpriseOrganization()

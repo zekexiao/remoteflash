@@ -48,9 +48,9 @@ curl --fail --retry 10 --retry-connrefused http://127.0.0.1:8080/healthz
 - **注册链接：**在控制台「注册链接」页签选组织、填备注、设使用次数和有效天数，生成后把整条链接发给用户。用户在公司电脑上打开「设置 → 加入服务器 → 企业服务」，粘贴整条链接即可：中继端点、账号地址、部署 ID 和 issuer key 全部由服务器下发，不需要再手填中继。**这台电脑能不能远程别的电脑由它自己的设置决定**：主机在登记时把该开关报给服务器，服务器写成这台设备的初始控制策略；组织管理员之后仍可在控制台按设备改写，客户端在会话期间每分钟重读一次，撤销后会结束正在进行的出站会话。链接可随时撤销。
 - **控制台：**服务器回环 `http://127.0.0.1:8081`，远程管理可用 `ssh -L 8081:127.0.0.1:8081 user@relay.example.com`。用 `REMOTEFLASH_ADMIN_KEY` 登录，确认 Forwarder 列表中出现 `<IPv4>:47811` 和 `<IPv4>:47813`（每个节点各有 UDP 和 TCP 登记），再在「账号」页创建首个账号；首个账号成为组织管理员。默认是密码登录，无需 IdP。
 - **增加 Forwarder：**复制模板中的 `forwarder2` 服务并改名，把 `--advertise-port` 和两条端口映射的主机侧端口都改为同一个未占用的端口（例如 47814），容器侧保持 47811。放行该端口的 TCP 和 UDP，再次运行 `up -d --build`。
-- **保留数据：**备份 `postgres-data`（数据库）、`master-data`（签名密钥）和环境文件，保持部署 ID 不变。停止时不要用 `down -v`，它会删除数据卷。
+- **备份和恢复**需同时保留 `postgres-data`（数据库）、`master-data`（含 `/data/account/account.ed25519`）和环境文件，并保持部署 ID 不变。认证配置使用从原始签名密钥派生的密钥加密。只恢复数据库或重新生成签名密钥会导致已保存的配置无法解密，Master 将拒绝启动。请限制备份的访问权限。停止时不要用 `down -v`，它会删除数据卷。
 
-更多接入和 OIDC 说明见 [Master README](../relay/master/README.md#enterprise-接入测试)。
+在部署控制台的「身份认证」页选择登录方式、设置邮件和短信投递渠道及自助注册策略。OIDC 或混合登录需要先在 Master 配置身份提供商，见 [企业身份认证](../relay/master/README.md#企业身份认证)。
 
 ### 管理控制台
 
@@ -84,9 +84,33 @@ http://127.0.0.1:8081/
 
 **持久层换成 EF Core 后表结构与旧版不兼容，master 不迁移旧库**：启动时发现库里已有本 master 没建过的表会直接退出，需要换用空库并从备份恢复数据。升级前先备份数据库。
 
-客户 API（`--public-addr`）提供 `GET /v1/meta`（无鉴权能力发现）、`POST /v1/signin/start`、`POST /v1/signin/poll`、`GET|POST /v1/signin`（未配置 OIDC 时的密码登录页）、`/v1/oidc/callback`（仅 IdP 重定向地址）、`GET /join`、`POST /v1/join`、`POST /v1/join/claim`、`POST /v1/devices/refresh`、`POST /v1/device/policy`、`GET /v1/devices`、`DELETE /v1/devices/{deviceId}`、`POST /v2/devices/{deviceId}/session-grants`、`POST /v1/logout` 和 `GET /v1/me`。旧的注册、登录、登记码、领取、地址簿、设备票据和设备共享接口都已移除。
+已有 EF Core v1 部署升级时会自动补建 `auth_entries` 表。**旧版 Master 不读取新版认证策略**，直接回退镜像可能重新开放已禁用的登录方式。需要回滚时，先停止对外提供服务，恢复与目标版本匹配的数据库、签名密钥和环境配置，核对登录方式及账号权限后再恢复访问。回滚到备份会丢失备份后发生的账号和策略变更。
 
-新客户端从 `POST /v1/signin/start` 开始浏览器登录：配置 OIDC 时跳到 IdP，未配置时打开 master 的密码页，用户在浏览器输入邮箱、密码和客户端显示的验证码，客户端用 `POST /v1/signin/poll` 取回会话。受管主机靠注册链接登记，连接时控制端用本次连接的 Ed25519 公钥调用 `POST /v2/devices/{deviceId}/session-grants` 申请会话授权；授权最长 30 秒，客户端用相同公钥和 `session_id` 续租，主机只在原加密路径上接受续租。删除设备或停用账号后，此前签发的设备证书和会话授权不再可用。
+若 PostgreSQL 的建表和运行账号分开管理，请让数据库管理员在升级前连接到该部署使用的数据库，在 `remoteflash_deployment` 所在的 schema 中补建下表，并按现有账号表的授权方式给 Master 运行角色授予该表的 `SELECT`、`INSERT`、`UPDATE`、`DELETE` 权限。已有此表的部署无需再次建表。
+
+**PostgreSQL 多 schema 部署升级前，必须先停止所有旧版 Master，再启动新版。** 旧版按连接默认的 `current_schema()` 加锁。不同连接的 `search_path` 可能不同，旧进程仍有可能覆盖已撤销的会话。请勿对同一数据库做新旧 Master 重叠运行的滚动升级。
+
+如果 `search_path` 包含多个 schema，Master 会定位 `remoteflash_deployment` 所在的 schema，并使用该 schema 访问部署数据。新版在启动和重连时同时申请默认 schema 和实际部署 schema 的锁。若同一数据库中有多个独立部署，请把各自的部署 schema 放在对应连接的搜索路径首位，避免争用同一把默认锁。可用运行账号执行以下查询，确认部署表所在位置。
+
+```sql
+SELECT n.nspname
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE c.oid = to_regclass('remoteflash_deployment');
+```
+
+建表前请将数据库管理连接的 `search_path` 设为查询返回的 schema，避免同名表遮蔽已有配置。
+
+```sql
+CREATE TABLE auth_entries (
+    entry_key text PRIMARY KEY,
+    entry_value text NOT NULL,
+    expires bigint NOT NULL
+);
+```
+
+客户 API（`--public-addr`）提供 `GET /v1/meta`（无鉴权能力发现）、`POST /v1/signin/start`、`POST /v1/signin/poll`、`GET|POST /v1/signin`（本地或混合登录页）、`/v1/oidc/callback`（仅 IdP 重定向地址）、`GET /join`、`POST /v1/join`、`POST /v1/join/claim`、`POST /v1/devices/refresh`、`POST /v1/device/policy`、`GET /v1/devices`、`DELETE /v1/devices/{deviceId}`、`POST /v2/devices/{deviceId}/session-grants`、`POST /v1/logout` 和 `GET /v1/me`。旧的注册、登录、登记码、领取、地址簿、设备票据和设备共享接口都已移除。
+
+新客户端从 `POST /v1/signin/start` 开始浏览器登录。纯 OIDC 模式直接跳到 IdP，混合模式可在 Master 登录页选择本地认证或 OIDC。完成认证并输入客户端显示的确认码后，客户端用 `POST /v1/signin/poll` 取回会话。受管主机靠注册链接登记，连接时控制端用本次连接的 Ed25519 公钥调用 `POST /v2/devices/{deviceId}/session-grants` 申请会话授权，授权最长 30 秒，客户端用相同公钥和 `session_id` 续租，主机只在原加密路径上接受续租。删除设备或停用账号后，此前签发的设备证书和会话授权不再可用。
 
 控制端在会话期间用设备凭据调 `POST /v1/device/policy` 重读控制策略：启动时一次，会话期间每分钟一次；策略被撤销后结束正在进行的出站会话。账号停用、设备撤销或登录失效时主动断连；网络错误只重试，不会误断正常会话。
 

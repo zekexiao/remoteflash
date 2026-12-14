@@ -58,8 +58,33 @@ public sealed class Store : IDisposable
             Pooling = false,
             IncludeErrorDetail = false,
         };
+        // Resolve the same unqualified marker that EF reads. Pin every subsequent
+        // connection (including the advisory lock) to that schema alone, so an
+        // earlier search_path entry cannot shadow individual deployment tables.
+        string schema;
+        int[] lockKeys;
+        using (var connection = new NpgsqlConnection(builder.ConnectionString))
+        {
+            connection.Open();
+            using var resolve = connection.CreateCommand();
+            resolve.CommandText = """
+                SELECT deployment_schema, pg_catalog.hashtext(deployment_schema), pg_catalog.hashtext(current_schema())
+                FROM (SELECT COALESCE((SELECT n.nspname FROM pg_catalog.pg_class AS c
+                    JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+                    WHERE c.oid = pg_catalog.to_regclass('remoteflash_deployment')), current_schema()) AS deployment_schema) AS resolved
+                """;
+            using var reader = resolve.ExecuteReader();
+            if (!reader.Read() || reader.IsDBNull(0) || reader.IsDBNull(2))
+                throw new InvalidOperationException("No usable PostgreSQL schema");
+            schema = reader.GetString(0);
+            // Older masters locked the first schema on the original search path.
+            // Order and deduplicate actual advisory keys, including hash collisions.
+            lockKeys = new[] { reader.GetInt32(1), reader.GetInt32(2) }.Distinct().Order().ToArray();
+        }
+        using var identifiers = new NpgsqlCommandBuilder();
+        builder.SearchPath = identifiers.QuoteIdentifier(schema);
         var options = new DbContextOptionsBuilder<MasterDbContext>().UseNpgsql(builder.ConnectionString).Options;
-        return Open(options, new PostgresDeploymentLock(builder.ConnectionString), "PostgreSQL", deploymentId);
+        return Open(options, new PostgresDeploymentLock(builder.ConnectionString, schema, lockKeys), "PostgreSQL", deploymentId);
     }
 
     public static Store OpenSqlite(string path, string deploymentId)
@@ -131,6 +156,18 @@ public sealed class Store : IDisposable
                 });
                 context.SaveChanges();
             }
+            // EnsureCreated skips existing v1 deployments. Keep aliases separate from
+            // account_users, which SaveAccount rewrites in its entirety.
+            // PostgreSQL checks CREATE privileges even for CREATE TABLE IF NOT EXISTS.
+            // Only the first upgrade needs DDL, under the deployment lock held here.
+            string probe = context.Database.IsSqlite()
+                ? "SELECT 1 AS \"Value\" FROM main.sqlite_schema WHERE type='table' AND name='auth_entries'"
+                : "SELECT 1 AS \"Value\" FROM pg_catalog.pg_tables WHERE schemaname=current_schema() AND tablename='auth_entries'";
+            if (!context.Database.SqlQueryRaw<int>(probe).Any())
+                context.Database.ExecuteSqlRaw("""
+                    CREATE TABLE auth_entries (
+                        entry_key text PRIMARY KEY, entry_value text NOT NULL, expires bigint NOT NULL)
+                    """);
             return new Store(options, deploymentLock, label);
         }
         catch
@@ -517,20 +554,18 @@ internal interface IDeploymentLock : IDisposable
 
 internal sealed class PostgresDeploymentLock : IDeploymentLock
 {
-    private const string LockSql = "SELECT pg_try_advisory_lock(1380338764, hashtext(current_schema()))";
-
+    private readonly string _schema;
+    private readonly int[] _lockKeys;
     private readonly NpgsqlConnection _connection;
 
-    public PostgresDeploymentLock(string connectionString)
+    public PostgresDeploymentLock(string connectionString, string schema, int[] lockKeys)
     {
+        _schema = schema;
+        _lockKeys = lockKeys;
         _connection = new NpgsqlConnection(connectionString);
         try
         {
-            _connection.Open();
-            if (!TryLock())
-            {
-                throw new InvalidOperationException("another master holds the PostgreSQL deployment lock");
-            }
+            OpenAndLock();
         }
         catch
         {
@@ -539,11 +574,31 @@ internal sealed class PostgresDeploymentLock : IDeploymentLock
         }
     }
 
-    private bool TryLock()
+    private void OpenAndLock()
     {
-        using DbCommand command = _connection.CreateCommand();
-        command.CommandText = LockSql;
-        return command.ExecuteScalar() is true;
+        try
+        {
+            _connection.Open();
+            using var command = _connection.CreateCommand();
+            command.CommandText = "SELECT current_schema()";
+            if (command.ExecuteScalar() as string != _schema)
+                throw new InvalidOperationException("Cannot select the PostgreSQL deployment schema");
+            command.CommandText = "SELECT pg_catalog.pg_try_advisory_lock(1380338764, @key)";
+            var parameter = command.Parameters.Add("key", NpgsqlTypes.NpgsqlDbType.Integer);
+            foreach (int key in _lockKeys)
+            {
+                parameter.Value = key;
+                if (command.ExecuteScalar() is not true)
+                    throw new InvalidOperationException("another master holds the PostgreSQL deployment lock");
+            }
+        }
+        catch
+        {
+            // Both session locks share one unpooled connection. Closing releases
+            // even a partially acquired set and forces the next check to retry.
+            _connection.Close();
+            throw;
+        }
     }
 
     public string? Check()
@@ -553,12 +608,7 @@ internal sealed class PostgresDeploymentLock : IDeploymentLock
             if (_connection.FullState != ConnectionState.Open)
             {
                 _connection.Close();
-                _connection.Open();
-                if (!TryLock())
-                {
-                    _connection.Close();
-                    return "another master holds the PostgreSQL deployment lock";
-                }
+                OpenAndLock();
             }
             using DbCommand command = _connection.CreateCommand();
             command.CommandText = "SELECT 1";

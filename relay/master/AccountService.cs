@@ -43,6 +43,7 @@ public sealed class AccountData
 
 public sealed class AccountUser
 {
+    internal long AuthRevision { get; set; }
     [JsonPropertyName("id")] public string Id { get; set; } = "";
     [JsonPropertyName("email")] public string Email { get; set; } = "";
     [JsonPropertyName("password_salt")] public byte[] PasswordSalt { get; set; } = [];
@@ -109,7 +110,8 @@ public sealed record AccountPublicUser(string Id, string Email, string Plan,
 
 public sealed record AccountAdminUser(string Id, string Email, string Plan, string Status,
     [property: JsonPropertyName("created_at")] long CreatedAt,
-    [property: JsonPropertyName("tenant_id")] string TenantId);
+    [property: JsonPropertyName("tenant_id")] string TenantId, string Username = "", string Phone = "", string Role = "",
+    bool Oidc = false);
 
 public sealed record AccountAdminDevice(
     [property: JsonPropertyName("device_id")] string DeviceId,
@@ -162,8 +164,9 @@ public sealed partial class AccountService
 
     public byte[] PublicKey { get; }
     public string Directory => _dir;
+    internal AccountAuth Auth { get; }
 
-    public AccountService(string dir, Store store)
+    public AccountService(string dir, Store store, string issuer = "", string client = "")
     {
         if (dir.Length == 0)
         {
@@ -172,9 +175,11 @@ public sealed partial class AccountService
         _dir = dir;
         _store = store;
         System.IO.Directory.CreateDirectory(dir);
-        (_private, byte[] publicKey) = LoadAccountKey(dir);
+        (_private, byte[] publicKey) = LoadAccountKey(dir, store);
         PublicKey = publicKey;
 
+        Auth = new AccountAuth(store, this, new AuthSettingsCipher(_private.GetEncoded()), issuer, client);
+        // Load sessions only after the first-provider transaction has committed.
         _data = store.LoadAccount();
         if (PruneLocked())
         {
@@ -206,7 +211,7 @@ public sealed partial class AccountService
         }
     }
 
-    private static (Ed25519PrivateKeyParameters Private, byte[] Public) LoadAccountKey(string dir)
+    private static (Ed25519PrivateKeyParameters Private, byte[] Public) LoadAccountKey(string dir, Store store)
     {
         string seedPath = System.IO.Path.Combine(dir, KeyFilename);
         byte[]? seed = null;
@@ -222,9 +227,14 @@ public sealed partial class AccountService
         }
         if (seed is null)
         {
+            if (File.Exists(System.IO.Path.Combine(dir, PublicFilename)) || store.EnterpriseTransaction(db =>
+                db.AuthEntries.Find(AuthSettingsCipher.RowKey) != null || db.Users.Any() || db.Devices.Any()))
+                throw new InvalidOperationException($"Existing deployment requires the original {seedPath}. Restore it from backup.");
             seed = RandomNumberGenerator.GetBytes(32);
-            File.WriteAllBytes(seedPath, seed);
-            TryRestrict(seedPath, 0x180);
+            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
+            if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            using var stream = new FileStream(seedPath, options);
+            stream.Write(seed);
         }
         else if (seed.Length != 32)
         {
@@ -232,11 +242,29 @@ public sealed partial class AccountService
                 $"account key {seedPath} must be a raw 32-byte ed25519 seed");
         }
         var privateKey = new Ed25519PrivateKeyParameters(seed, 0);
+        CryptographicOperations.ZeroMemory(seed);
         byte[] publicKey = privateKey.GeneratePublicKey().GetEncoded();
-        string publicPath = System.IO.Path.Combine(dir, PublicFilename);
-        File.WriteAllText(publicPath, Convert.ToBase64String(publicKey) + "\n", new UTF8Encoding(false));
-        TryRestrict(publicPath, 0x1A4);
         return (privateKey, publicKey);
+    }
+
+    internal void EnsurePublicKey()
+    {
+        string path = System.IO.Path.Combine(_dir, PublicFilename);
+        string expected = Convert.ToBase64String(PublicKey);
+        if (File.Exists(path))
+        {
+            if (!string.Equals(File.ReadAllText(path).Trim(), expected, StringComparison.Ordinal))
+                throw new InvalidOperationException($"Account public key {path} does not match {KeyFilename}. Restore the original key pair.");
+            return;
+        }
+        string temporary = path + "." + Guid.NewGuid().ToString("N");
+        try
+        {
+            File.WriteAllText(temporary, expected + "\n", new UTF8Encoding(false));
+            TryRestrict(temporary, 0x1A4);
+            File.Move(temporary, path, overwrite: false);
+        }
+        finally { File.Delete(temporary); }
     }
 
     private static void TryRestrict(string path, int mode)
@@ -306,10 +334,21 @@ public sealed partial class AccountService
         return token;
     }
 
-    private AccountUser CreateUser(string email, string password)
+    private readonly SemaphoreSlim _hashSlots = new(Math.Clamp(Environment.ProcessorCount / 2, 2, 8));
+
+    private byte[] HashPassword(string password, byte[] salt, int iterations)
+    {
+        if (!_hashSlots.Wait(0)) throw new AccountException(429, "rate_limited", "Too many password requests");
+        try { return Pbkdf2Sha256(Encoding.UTF8.GetBytes(password), salt, iterations); }
+        finally { _hashSlots.Release(); }
+    }
+
+    internal static bool ValidEmail(string email) => email.Length <= MaxEmailLength && EmailPattern().IsMatch(email);
+
+    internal AccountUser CreateUser(string email, string password)
     {
         email = email.Trim().ToLowerInvariant();
-        if (email.Length > MaxEmailLength || !EmailPattern().IsMatch(email))
+        if (!ValidEmail(email))
         {
             throw new AccountException(400, "invalid_email", "邮箱格式不正确");
         }
@@ -324,7 +363,7 @@ public sealed partial class AccountService
             Id = RandomHex(16),
             Email = email,
             PasswordSalt = salt,
-            PasswordHash = Pbkdf2Sha256(Encoding.UTF8.GetBytes(password), salt, _iterations),
+            PasswordHash = HashPassword(password, salt, _iterations),
             PasswordIterations = _iterations,
             TenantId = RandomNumberGenerator.GetBytes(16),
             Plan = "free",
@@ -335,7 +374,18 @@ public sealed partial class AccountService
 
     internal T ProvisionUser<T>(string email, string password, Func<MasterDbContext, AccountUser, T> provision)
     {
+        var policy = Auth.Settings;
+        if (policy.Mode == "oidc") throw AccountAuth.Bad("Local accounts are disabled");
         var user = CreateUser(email, password);
+        lock (Auth.Gate)
+        {
+            Auth.RequireCurrent(policy);
+            return CommitUser(user, provision);
+        }
+    }
+
+    internal T CommitUser<T>(AccountUser user, Func<MasterDbContext, AccountUser, T> provision)
+    {
         lock (_gate)
         {
             if (FindUserByEmailLocked(user.Email) is not null)
@@ -350,27 +400,27 @@ public sealed partial class AccountService
         }
     }
 
-    internal T ProvisionOidcUser<T>(string email, Func<MasterDbContext, AccountUser, T> provision) =>
-        ProvisionUser(email, Convert.ToHexString(RandomNumberGenerator.GetBytes(24)), provision);
+    internal AccountUser PrepareOidcUser(string email) => CreateUser(email, Convert.ToHexString(RandomNumberGenerator.GetBytes(24)));
 
     public AccountUser VerifyCredentials(string email, string password)
     {
+        var policy = Auth.Settings;
         email = email.Trim().ToLowerInvariant();
         AccountUser? stored;
         lock (_gate)
         {
-            stored = FindUserByEmailLocked(email);
+            stored = Auth.ResolvePassword(email) is string id ? _data.Users.GetValueOrDefault(id) : null;
             stored = stored is null ? null : Clone(stored);
         }
         if (stored is null)
         {
             // Keep the timing shape close to a real check. The HTTP handler
             // throttles repeated failures by email and source address.
-            Pbkdf2Sha256(Encoding.UTF8.GetBytes("xxxxxxxx"), new byte[16], DefaultIterations);
+            HashPassword("xxxxxxxx", new byte[16], DefaultIterations);
             throw new AccountException(401, "bad_credentials", "邮箱或密码错误");
         }
         int iterations = stored.PasswordIterations > 0 ? stored.PasswordIterations : DefaultIterations;
-        byte[] digest = Pbkdf2Sha256(Encoding.UTF8.GetBytes(password), stored.PasswordSalt, iterations);
+        byte[] digest = HashPassword(password, stored.PasswordSalt, iterations);
         if (!CryptographicOperations.FixedTimeEquals(digest, stored.PasswordHash))
         {
             throw new AccountException(401, "bad_credentials", "邮箱或密码错误");
@@ -380,9 +430,20 @@ public sealed partial class AccountService
             throw new AccountException(403, "disabled", "账号已停用");
         }
 
+        lock (Auth.Gate)
+        {
+            Auth.RequireCurrent(policy);
+            return RecheckCredentials(email, stored);
+        }
+    }
+
+    internal AccountUser RecheckCredentials(string email, AccountUser stored)
+    {
         lock (_gate)
         {
-            if (!_data.Users.TryGetValue(stored.Id, out AccountUser? current) || current.Status != "active")
+            if (!_data.Users.TryGetValue(stored.Id, out AccountUser? current) || current.Status != "active" ||
+                current.AuthRevision != stored.AuthRevision || !CryptographicOperations.FixedTimeEquals(current.PasswordHash, stored.PasswordHash) ||
+                Auth.ResolvePassword(email) != current.Id)
             {
                 throw new AccountException(403, "disabled", "账号已停用");
             }
@@ -434,6 +495,7 @@ public sealed partial class AccountService
 
     public void Logout(string token)
     {
+        lock (Auth.Gate)
         lock (_gate)
         {
             string hash = Sha256Hex(token);
@@ -581,7 +643,7 @@ public sealed partial class AccountService
 
     /// <summary>
     /// Reports whether a device certificate was invalidated by deleting the
-    /// device or by disabling the account that owns its tenant.
+    /// device or by disabling the account that owns the device.
     /// </summary>
     public bool RevokedCert(string deviceId, ReadOnlySpan<byte> tenant, ulong issuedAt)
     {
@@ -591,8 +653,13 @@ public sealed partial class AccountService
         }
         lock (_gate)
         {
-            return RevokedBeforeCutoff(_data.RevokedDevices, deviceId, issuedAt) ||
-                   RevokedBeforeCutoff(_data.RevokedTenants, Hex(tenant), issuedAt);
+            if (RevokedBeforeCutoff(_data.RevokedDevices, deviceId, issuedAt) ||
+                RevokedBeforeCutoff(_data.RevokedTenants, Hex(tenant), issuedAt)) return true;
+            // Older deployments recorded only the owner's private tenant cutoff,
+            // even for certificates whose wire tenant was the shared organization.
+            return _data.Devices.TryGetValue(deviceId, out var device) &&
+                   _data.Users.TryGetValue(device.UserId, out var owner) &&
+                   RevokedBeforeCutoff(_data.RevokedTenants, Hex(owner.TenantId), issuedAt);
         }
     }
 
@@ -618,42 +685,59 @@ public sealed partial class AccountService
         }
     }
 
-    public void SetStatus(string userId, string status)
+    public void SetStatus(string userId, string status, PasswordSignIn? signin = null)
     {
         if (status != "active" && status != "disabled")
         {
             throw new AccountException(400, "bad_status", "状态只能是 active 或 disabled");
         }
+        lock (Auth.Gate)
         lock (_gate)
         {
             if (!_data.Users.TryGetValue(userId, out AccountUser? user))
             {
                 throw new AccountException(404, "not_found", "账号不存在");
             }
-            user.Status = status;
-            if (status != "active")
+            bool disable = status == "disabled";
+            string tenant = Hex(user.TenantId);
+            // Wire timestamps have one-second resolution. Cover credentials
+            // issued during the same second without shortening an existing cutoff.
+            long cutoff = Math.Max(Now() + 1, _data.RevokedTenants.GetValueOrDefault(tenant));
+            // DeviceTenant is the organization ID. Revoking it would also block
+            // every other member, so persist one cutoff per owned device instead.
+            var deviceCutoffs = new Dictionary<string, long>(StringComparer.Ordinal);
+            if (disable)
+                foreach (var device in _data.Devices.Values.Where(d => d.UserId == userId))
+                    deviceCutoffs[device.DeviceId] = Math.Max(cutoff, _data.RevokedDevices.GetValueOrDefault(device.DeviceId));
+            ChangeAuth(db =>
             {
-                // The +1 covers credentials issued in the same second as the
-                // change; wire timestamps have one-second resolution.
-                long cutoff = Now() + 1;
-                _data.RevokedTenants[Hex(user.TenantId)] = cutoff;
-                foreach (string hash in _data.Sessions
-                             .Where(entry => entry.Value.UserId == userId)
-                             .Select(entry => entry.Key)
-                             .ToList())
+                db.Users.Single(u => u.Id == userId).Status = status;
+                if (!disable) return;
+                var row = db.Revocations.Find("tenant", tenant);
+                if (row is null) db.Revocations.Add(row = new RevocationRow { Kind = "tenant", Key = tenant });
+                row.Cutoff = cutoff;
+                if (deviceCutoffs.Count == 0) return;
+                var ids = deviceCutoffs.Keys.ToArray();
+                var existing = db.Revocations.Where(r => r.Kind == "device" && ids.Contains(r.Key)).ToDictionary(r => r.Key);
+                foreach (var (id, timestamp) in deviceCutoffs)
                 {
-                    _data.Sessions.Remove(hash);
+                    if (existing.TryGetValue(id, out var entry)) entry.Cutoff = timestamp;
+                    else db.Revocations.Add(new RevocationRow { Kind = "device", Key = id, Cutoff = timestamp });
                 }
+            }, disable, userId);
+            user.Status = status;
+            if (disable)
+            {
+                _data.RevokedTenants[tenant] = cutoff;
+                foreach (var (id, timestamp) in deviceCutoffs) _data.RevokedDevices[id] = timestamp;
+                Auth.Codes.Revoke(userId);
+                signin?.Revoke(userId);
             }
-            SaveLocked();
+            else user.AuthRevision++;
         }
     }
 
-    /// <summary>
-    /// Sets a new password and revokes every session for the account, so a
-    /// stolen token cannot outlive an admin-initiated reset.
-    /// </summary>
-    public void SetPassword(string userId, string password)
+    internal (byte[] Salt, byte[] Digest) PreparePassword(string password)
     {
         int passwordRunes = password.EnumerateRunes().Count();
         if (passwordRunes < MinPasswordLength || passwordRunes > MaxPasswordLength)
@@ -661,24 +745,59 @@ public sealed partial class AccountService
             throw new AccountException(400, "weak_password", "密码至少 8 位");
         }
         byte[] salt = RandomNumberGenerator.GetBytes(16);
-        byte[] digest = Pbkdf2Sha256(Encoding.UTF8.GetBytes(password), salt, _iterations);
+        return (salt, HashPassword(password, salt, _iterations));
+    }
+
+    public void SetPassword(string userId, string password) => PrepareAdminReset(userId, password)();
+
+    internal Action PrepareAdminReset(string userId, string password)
+    {
+        var policy = Auth.Settings;
+        if (policy.Mode == "oidc") throw AccountAuth.Bad("Local password reset is disabled");
+        long revision;
+        lock (_gate)
+        {
+            if (!_data.Users.TryGetValue(userId, out var user)) throw new AccountException(404, "not_found", "Unknown account");
+            revision = user.AuthRevision;
+        }
+        var prepared = PreparePassword(password);
+        return () =>
+        {
+            lock (Auth.Gate)
+            lock (_gate)
+            {
+                Auth.RequireCurrent(policy);
+                if (!_data.Users.TryGetValue(userId, out var user) || user.AuthRevision != revision)
+                    throw new AccountException(409, "account_changed", "Account changed. Please retry.");
+                CommitPassword(userId, prepared);
+            }
+        };
+    }
+
+    internal void CommitPassword(string userId, (byte[] Salt, byte[] Digest) prepared)
+    {
+        var (salt, digest) = prepared;
+        lock (Auth.Gate)
         lock (_gate)
         {
             if (!_data.Users.TryGetValue(userId, out AccountUser? user))
             {
                 throw new AccountException(404, "not_found", "账号不存在");
             }
+            if (Auth.Settings.Mode == "oidc") throw AccountAuth.Bad("Local password reset is disabled");
+            ChangeAuth(db =>
+            {
+                if (!db.Members.Any(m => m.Member == userId && m.OidcSubject == null))
+                    throw new AccountException(403, "external_identity", "Password unavailable for this account");
+                var row = db.Users.Single(u => u.Id == userId);
+                row.PasswordSalt = salt;
+                row.PasswordHash = digest;
+                row.PasswordIterations = _iterations;
+            }, true, userId);
             user.PasswordSalt = salt;
+            Auth.Codes.Revoke(userId);
             user.PasswordHash = digest;
             user.PasswordIterations = _iterations;
-            foreach (string hash in _data.Sessions
-                         .Where(entry => entry.Value.UserId == userId)
-                         .Select(entry => entry.Key)
-                         .ToList())
-            {
-                _data.Sessions.Remove(hash);
-            }
-            SaveLocked();
         }
     }
 
@@ -739,10 +858,13 @@ public sealed partial class AccountService
         lock (_gate)
         {
             var users = new List<AccountAdminUser>(_data.Users.Count);
+            var profiles = Auth.Profiles();
             foreach (AccountUser user in _data.Users.Values)
             {
+                var profile = profiles.GetValueOrDefault(user.Id);
                 users.Add(new AccountAdminUser(user.Id, user.Email, user.Plan, user.Status,
-                    user.CreatedAt, Convert.ToBase64String(user.TenantId)));
+                    user.CreatedAt, Convert.ToBase64String(user.TenantId), profile?.Username ?? "",
+                    profile?.Phone ?? "", profile?.Role ?? "", profile?.Oidc ?? false));
             }
             var devices = new List<AccountAdminDevice>(_data.Devices.Count);
             foreach (AccountDevice device in _data.Devices.Values)
@@ -874,6 +996,7 @@ public sealed partial class AccountService
 
     private static AccountUser Clone(AccountUser user) => new()
     {
+        AuthRevision = user.AuthRevision,
         Id = user.Id,
         Email = user.Email,
         PasswordSalt = (byte[])user.PasswordSalt.Clone(),

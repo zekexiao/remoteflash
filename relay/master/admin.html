@@ -55,6 +55,7 @@
       <button class="tab active" data-tab="overview" role="tab" aria-selected="true">概览</button>
       <button class="tab" data-tab="relay" role="tab" aria-selected="false">中继</button>
       <button class="tab" data-tab="accounts" role="tab" aria-selected="false">账号</button>
+      <button class="tab" data-tab="auth" role="tab" aria-selected="false" data-account hidden>身份认证 / Auth</button>
       <button class="tab" data-tab="join" role="tab" aria-selected="false" data-enterprise hidden>注册链接</button>
       <button class="tab" data-tab="audit" role="tab" aria-selected="false">审计</button>
     </nav>
@@ -94,6 +95,73 @@
         <table><thead><tr><th>组织</th><th>用户</th><th>设备</th><th>权限</th><th>开始</th><th>租约到期</th><th>状态</th><th class="right">操作</th></tr></thead><tbody id="sessionRows"></tbody></table></div>
     </section>
 
+    <section id="view-auth" class="view" role="tabpanel" hidden>
+      <div class="toolbar">
+        <button class="btn" type="button" data-action="auth-load" data-busy="auth">重新读取 / Reload</button>
+        <span id="authStatus" role="status"></span>
+      </div>
+      <form id="authForm" method="post" autocomplete="off" hidden>
+        <fieldset id="authFields" data-busy="auth">
+          <div class="panel">
+            <h2>身份认证 / Authentication</h2>
+            <label class="field"><span>登录模式 / Sign-in mode</span><select name="mode">
+              <option value="local">纯本地 / Local only</option><option value="oidc">纯 OIDC / OIDC only</option><option value="mixed">混合 / Local + OIDC</option>
+            </select></label>
+            <strong id="oidcState"></strong>
+            <p>纯 OIDC 将关闭本地登录，纯本地将关闭单点登录。混合模式允许两者。 / OIDC only disables local sign-in. Local only disables SSO. Mixed allows both.</p>
+            <p class="muted">在 master 启动时配置 / Configure at startup<br>
+              <code>--oidc-issuer</code> 发行者 URL / Issuer URL · <code>--oidc-client</code> 客户端 ID / Client ID<br>
+              <code>--oidc-redirect</code> 公开回调 / Public callback <code>https://example.com/v1/oidc/callback</code><br>
+              <code>--oidc-admin-origin</code> 私网控制台 HTTPS 源 / Private console HTTPS origin<br>
+              <code>REMOTEFLASH_OIDC_SECRET</code> 机密客户端环境变量 / Environment variable for confidential clients</p>
+          </div>
+          <div class="panel">
+            <h2>本地登录 / Local sign-in</h2>
+            <p class="muted">启用邮箱或短信验证码也会开启对应的密码找回方式。 / Email and SMS codes also enable password recovery through the same channel.</p>
+            <div class="auth-grid">
+              <label class="check"><input name="usernamePassword" type="checkbox">用户名密码 / Username + password</label>
+              <label class="check"><input name="emailPassword" type="checkbox">邮箱密码 / Email + password</label>
+              <label class="check"><input name="phonePassword" type="checkbox">手机号密码 / Phone + password</label>
+              <label class="check"><input name="emailCode" type="checkbox">邮箱验证码 / Email code</label>
+              <label class="check"><input name="smsCode" type="checkbox">短信验证码 / SMS code</label>
+            </div>
+            <h2>注册策略 / Registration</h2>
+            <div class="auth-grid">
+              <label class="field"><span>允许注册 / Access</span><select name="registration">
+                <option value="closed">关闭 / Closed</option><option value="open">开放 / Open</option>
+                <option value="invite">邀请码 / Invitation only</option><option value="domain">邮箱域名 / Email domains</option>
+              </select></label>
+              <label class="field"><span>域名，逗号分隔 / Comma-separated domains</span><input name="domains" placeholder="example.com,example.org"></label>
+              <div class="field"><label for="authOrg"><span>注册与邀请组织 / Registration and invitation · Name + ID</span></label>
+                <select id="authOrg" name="orgId"><option value="">未指定 / Unspecified</option></select>
+                <span id="authOrgStatus" role="status"></span>
+              </div>
+            </div>
+            <button class="btn" type="button" data-action="auth-invite" data-busy="invite">生成邀请码 / Generate invite</button>
+            <output id="inviteResult" class="mono"></output>
+          </div>
+          <div class="panel">
+            <h2>邮件 / SMTP STARTTLS <span id="emailReady" class="muted"></span></h2>
+            <div class="auth-grid">
+              <label class="field"><span>服务器 / Host</span><input name="smtpHost"></label>
+              <label class="field"><span>端口 / Port</span><input name="smtpPort" type="number" min="1" max="65535" required></label>
+              <label class="field"><span>用户 / User</span><input name="smtpUser"></label>
+              <label class="field"><span>密码 / Password</span><input name="smtpPassword" type="password" autocomplete="new-password"></label>
+              <label class="field"><span>发件人 / From</span><input name="smtpFrom"></label>
+            </div>
+            <h2>短信 / SMS <span id="smsReady" class="muted"></span></h2>
+            <div class="auth-grid">
+              <label class="field"><span>HTTPS 网关 / Gateway · POST JSON {phone, code}</span><input type="url" pattern="https://.+" name="smsUrl"></label>
+              <label class="field"><span>访问令牌 / Bearer token</span><input name="smsToken" type="password" autocomplete="new-password"></label>
+            </div>
+            <p class="muted">仅端点不变时留空才保留原密钥。更改 SMTP 主机、端口或用户后请重新输入密码，更改短信网关 URL 后请重新输入令牌。 / Blank secrets are retained only for unchanged endpoints. Re-enter the password after changing SMTP host, port or user, and the token after changing the SMS URL.</p>
+          </div>
+          <p>保存会清空待完成的登录。更改模式或登录开关还会撤销全部账号会话及租约。 / Saving clears pending sign-ins. Changing the mode or sign-in methods also revokes all account sessions and leases.</p>
+          <button class="btn primary" type="submit">保存设置 / Save settings</button>
+        </fieldset>
+      </form>
+    </section>
+
     <section id="view-accounts" class="view" role="tabpanel" hidden>
       <div data-account hidden>
         <div class="cards">
@@ -102,7 +170,7 @@
           <div class="card">在线设备<b data-stat="online">—</b></div>
         </div>
         <div class="toolbar">
-          <input data-filter="account.query" type="search" aria-label="搜索账号" placeholder="搜索邮箱、设备 ID 或名称…">
+          <input data-filter="account.query" type="search" aria-label="搜索账号" placeholder="搜索邮箱、用户名、手机号、角色或设备…">
           <select data-filter="account.plan" aria-label="套餐筛选">
             <option value="">全部套餐</option><option value="free">free</option><option value="pro">pro</option>
           </select>
@@ -114,6 +182,7 @@
             <option value="plan">按套餐</option><option value="devices">按设备数</option>
           </select>
           <span class="muted" data-stat="accountSummary">—</span>
+          <button id="importBtn" class="btn" type="button" data-action="import-users" hidden>批量导入 / Import</button>
           <button id="createUserBtn" class="btn primary" type="button" data-action="create-user" hidden>添加账号</button>
         </div>
         <div class="panel">
