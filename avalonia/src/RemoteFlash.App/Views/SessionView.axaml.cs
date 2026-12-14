@@ -38,6 +38,7 @@ public partial class SessionView : UserControl
     private bool _chromeHidden;
     private bool _transparencyApplied;
     private readonly ClipboardEchoFilter _clipboardEcho = new();
+    private readonly AndroidKeyInputFilter _keyInputFilter = new();
     private string _typedSoFar = "";
     private string _pendingImeText = "";
     private bool _suppressIme;
@@ -223,6 +224,7 @@ public partial class SessionView : UserControl
         _transparencyFallback = null;
         ClearVideoHost();
         _heldUsages.Clear();
+        _keyInputFilter.Reset();
         CloseIme();
         base.OnDetachedFromVisualTree(e);
     }
@@ -283,6 +285,7 @@ public partial class SessionView : UserControl
             if (Vm is { WatchMode: true })
             {
                 _heldUsages.Clear();
+                _keyInputFilter.Reset();
                 CloseIme();
                 CloseMenus();
                 KeyboardPanel.IsVisible = false;
@@ -333,6 +336,7 @@ public partial class SessionView : UserControl
                 SetChromeHidden(false);
             }
             _heldUsages.Clear();
+            _keyInputFilter.Reset();
             CloseIme();
             CloseMenus();
             PlatformFeatures.HideSoftKeyboard?.Invoke();
@@ -531,6 +535,7 @@ public partial class SessionView : UserControl
         if (Vm is { } vm && ReferenceEquals(vm.Main.ClipboardOwner, vm))
             vm.Main.ClipboardOwner = null;
         _heldUsages.Clear();
+        _keyInputFilter.Reset();
         SetKeyboardCapture(false);
         Vm?.Session.ReleaseAll();
         UpdateCursor();
@@ -809,23 +814,32 @@ public partial class SessionView : UserControl
 
     private void VideoArea_KeyDown(object? sender, KeyEventArgs e)
     {
-        if (Vm is not { } vm || vm.WatchMode)
+        if (Vm is not { } vm || vm.WatchMode ||
+            _keyInputFilter.ShouldIgnoreVideoKey(_imeOn && ImeBox.IsFocused, ReferenceEquals(e.Source, ImeBox)))
             return;
         var usage = PhysicalKeyMap.ToHidUsage(e.PhysicalKey);
         if (usage == 0)
             return;
         if (_heldUsages.Add(usage))
             vm.Session.KeyHid(PhysicalKeyMap.KeyboardPage, usage, true);
+        if (OperatingSystem.IsAndroid())
+        {
+            var generation = _keyInputFilter.RecordHandledKeyDown(e.KeySymbol);
+            if (generation != 0)
+                Dispatcher.UIThread.Post(() => _keyInputFilter.ClearIfGeneration(generation), DispatcherPriority.Input);
+        }
         e.Handled = true;
     }
 
     private void VideoArea_KeyUp(object? sender, KeyEventArgs e)
     {
-        if (Vm is not { } vm || vm.WatchMode)
+        if (Vm is not { } vm || vm.WatchMode ||
+            _keyInputFilter.ShouldIgnoreVideoKey(_imeOn && ImeBox.IsFocused, ReferenceEquals(e.Source, ImeBox)))
             return;
         var usage = PhysicalKeyMap.ToHidUsage(e.PhysicalKey);
         if (usage == 0)
             return;
+        _keyInputFilter.Reset();
         if (_heldUsages.Remove(usage))
             vm.Session.KeyHid(PhysicalKeyMap.KeyboardPage, usage, false);
         e.Handled = true;
@@ -837,6 +851,11 @@ public partial class SessionView : UserControl
         // this path for platforms whose IME delivers TextInput directly.
         if (!OperatingSystem.IsAndroid() || _imeOn)
             return;
+        if (_keyInputFilter.ConsumeSuppressedText(e.Text))
+        {
+            e.Handled = true;
+            return;
+        }
         if (Vm is { } vm && !vm.WatchMode && !string.IsNullOrEmpty(e.Text))
             vm.Session.PostText(e.Text);
         e.Handled = true;
@@ -845,8 +864,52 @@ public partial class SessionView : UserControl
     private void VideoArea_LostFocus(object? sender, RoutedEventArgs e)
     {
         _heldUsages.Clear();
+        _keyInputFilter.Reset();
         SetKeyboardCapture(false);
         Vm?.Session.ReleaseAll();
+    }
+
+    // Avalonia's Android keyboard helper dispatches both RawKeyEventArgs and
+    // RawTextInputEventArgs for the same printable hardware KeyEvent even when
+    // KeyDown was handled, and ImeBox lives inside VideoArea so its unhandled
+    // keys bubble up. Keep physical HID input and IME text input mutually
+    // exclusive so a hardware key (notably Space while selecting an IME
+    // candidate) is never sent twice.
+    internal sealed class AndroidKeyInputFilter
+    {
+        private string? _suppressedText;
+        private int _generation;
+
+        public bool ShouldIgnoreVideoKey(bool imeFocused, bool fromImeBox) =>
+            imeFocused || fromImeBox;
+
+        public int RecordHandledKeyDown(string? keySymbol)
+        {
+            if (!string.IsNullOrEmpty(keySymbol) && keySymbol[0] >= ' ')
+            {
+                _suppressedText = keySymbol;
+                return ++_generation;
+            }
+            _suppressedText = null;
+            return 0;
+        }
+
+        public bool ConsumeSuppressedText(string? text)
+        {
+            if (_suppressedText is null)
+                return false;
+            var expected = _suppressedText;
+            _suppressedText = null;
+            return string.Equals(text, expected, StringComparison.Ordinal);
+        }
+
+        public void ClearIfGeneration(int generation)
+        {
+            if (_generation == generation)
+                _suppressedText = null;
+        }
+
+        public void Reset() => _suppressedText = null;
     }
 
     // Dragging the detached window's title back onto the main window's tab
@@ -1392,6 +1455,7 @@ public partial class SessionView : UserControl
     private void ReleaseKeys_Click(object? sender, RoutedEventArgs e)
     {
         _heldUsages.Clear();
+        _keyInputFilter.Reset();
         Vm?.Session.ReleaseAll();
         CloseMore();
     }
