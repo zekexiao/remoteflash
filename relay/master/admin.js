@@ -525,13 +525,14 @@ function updateCreateSubmit() {
 async function loadAccountOrgs(status, select) {
   const session = state, request = Symbol();
   const creating = select?.id === 'createOrg';
+  const auth = select?.id === 'authOrg';
   if (creating) {
     delete select.dataset.loaded;
     select.disabled = true;
     updateCreateSubmit();
   }
   status.orgRequest = request;
-  status.textContent = '正在读取组织 / Loading organizations…';
+  status.textContent = creating ? '正在读取组织 / Loading organizations…' : '正在读取组织…';
   const current = () => session === state && status.isConnected && status.orgRequest === request && !$('shell').hidden;
   try {
     const orgs = await api('/api/orgs');
@@ -542,17 +543,18 @@ async function loadAccountOrgs(status, select) {
       if (value && !orgs.some(org => org.id === value)) options.push(new Option(value, value));
       const required = creating && orgs.length > 1;
       select.required = required;
-      select.replaceChildren(new Option(required ? '请选择组织 / Select organization' : '未指定 / Unspecified', ''), ...options);
+      const placeholder = required ? '请选择组织 / Select organization' : '未指定 / Unspecified';
+      select.replaceChildren(new Option(auth ? '未指定' : placeholder, ''), ...options);
       select.value = value;
       if (creating) {
         select.dataset.loaded = 'true';
         select.disabled = false;
         updateCreateSubmit();
       }
-      status.textContent = orgs.length ? '' : '暂无组织 / No organizations';
+      status.textContent = orgs.length ? '' : (auth ? '暂无组织' : '暂无组织 / No organizations');
     } else {
       status.replaceChildren();
-      if (!orgs.length) status.textContent = '暂无组织 / No organizations';
+      if (!orgs.length) status.textContent = '暂无组织';
       for (const org of orgs) {
         const label = document.createElement('label'), input = document.createElement('input');
         label.className = 'field';
@@ -568,11 +570,11 @@ async function loadAccountOrgs(status, select) {
     }
   } catch (error) {
     if (!current() || error.silent) return;
-    status.textContent = '读取组织失败 / Could not load organizations ';
+    status.textContent = creating ? '读取组织失败 / Could not load organizations ' : '读取组织失败 ';
     const retry = document.createElement('button');
     retry.type = 'button';
     retry.className = 'btn small';
-    retry.textContent = '重试 / Retry';
+    retry.textContent = creating ? '重试 / Retry' : '重试';
     retry.addEventListener('click', () => loadAccountOrgs(status, select));
     status.append(retry);
   }
@@ -637,7 +639,7 @@ function clearAuth() {
   state.authMethods = null;
   authForm.reset();
   $('authOrgStatus').orgRequest = null;
-  authForm.elements.orgId.replaceChildren(new Option('未指定 / Unspecified', ''));
+  authForm.elements.orgId.replaceChildren(new Option('未指定', ''));
   authForm.hidden = true;
   $('inviteResult').textContent = $('authStatus').textContent = '';
 }
@@ -645,26 +647,26 @@ function clearAuth() {
 async function loadAuth() {
   const session = state;
   setBusy('auth', true);
-  $('authStatus').textContent = '读取中 / Loading…';
+  $('authStatus').textContent = '读取中…';
   try {
     const data = await api('/api/auth-settings');
     if (session !== state || $('shell').hidden) return;
     clearAuth();
     const fields = authForm.elements;
     for (const option of fields.mode.options) option.disabled = option.value !== 'local' && !data.oidcConfigured;
-    $('oidcState').textContent = data.oidcConfigured ? 'OIDC 已配置 / Configured' : 'OIDC 未配置，仅可使用本地模式 / Not configured. Local only.';
+    $('oidcState').textContent = data.oidcConfigured ? 'OIDC configured' : 'OIDC is not configured. Only local sign-in is available.';
     for (const name of ['mode', 'registration', 'domains']) fields[name].value = data[name] ?? '';
     if (data.orgId) fields.orgId.add(new Option(data.orgId, data.orgId, false, true));
     loadAccountOrgs($('authOrgStatus'), fields.orgId);
     for (const name of methods) fields[name].checked = data[name];
     for (const name of deliveryKeys) fields[name].value = data.delivery[name] ?? '';
     fields.smtpPort.value = data.delivery.smtpPort || 587;
-    for (const name of ['emailReady', 'smsReady']) $(name).textContent = data.delivery[name] ? '已配置 / Ready' : '未就绪 / Not ready';
+    for (const name of ['emailReady', 'smsReady']) $(name).textContent = data.delivery[name] ? 'Ready' : 'Not ready';
     state.authMode = data.mode;
     state.authMethods = Object.fromEntries(methods.map(name => [name, fields[name].checked]));
     authForm.hidden = false;
   } catch (error) {
-    if (!error.silent && session === state) $('authStatus').textContent = '读取失败 / Load failed · ' + error.message;
+    if (!error.silent && session === state) $('authStatus').textContent = '读取失败 · ' + error.message;
   } finally {
     if (session === state) setBusy('auth', false);
   }
@@ -675,13 +677,14 @@ authForm.addEventListener('submit', async event => {
   if (!state.authMode || state.busy.has('auth')) return;
   const fields = authForm.elements;
   const { mode, registration, domains, orgId, smtpPassword, smsToken } = fields;
-  if (mode.selectedOptions[0]?.disabled || !mode.value) return toast('请先配置 OIDC / Configure OIDC first', true);
+  if (mode.selectedOptions[0]?.disabled || !mode.value) return toast('Configure OIDC first.', true);
   const modeChange = mode.value !== state.authMode;
   const revoke = modeChange || methods.some(name => fields[name].checked !== state.authMethods[name]);
   const warning = revoke
-    ? '更改模式或登录开关将撤销全部账号会话及租约，并清空待完成的登录。确认保存？\nChanging sign-in settings revokes all account sessions and leases and clears pending sign-ins. Save?'
-    : '保存将清空待完成的登录。确认保存？\nSaving clears pending sign-ins. Save?';
-  if (!confirm((modeChange ? `${state.authMode} → ${mode.value}\n` : '') + warning)) return;
+    ? '更改登录模式或登录方式将撤销全部账号会话及租约，并取消所有未完成的登录。确认保存？'
+    : '保存将取消所有未完成的登录。确认保存？';
+  const modeLabel = value => Array.from(mode.options).find(option => option.value === value)?.text ?? value;
+  if (!confirm((modeChange ? `${modeLabel(state.authMode)} → ${modeLabel(mode.value)}\n` : '') + warning)) return;
   const delivery = { smtpPort: Number(fields.smtpPort.value), smtpPassword: smtpPassword.value, smsToken: smsToken.value };
   for (const name of deliveryKeys) delivery[name] = fields[name].value.trim();
   const data = { mode: mode.value, registration: registration.value, domains: domains.value.trim(), orgId: orgId.value.trim(), delivery };
@@ -692,11 +695,11 @@ authForm.addEventListener('submit', async event => {
   try {
     await post('/api/auth-settings', data);
     if (session !== state || $('shell').hidden) return;
-    toast('设置已保存 / Settings saved');
+    toast('设置已保存');
     clearAuth();
     await Promise.all([loadAuth(), loadStatus()]);
   } catch (error) {
-    if (!error.silent) toast('保存失败，请检查配置并重新输入密钥 / Save failed. Check settings and re-enter secrets.', true);
+    if (!error.silent) toast('保存失败，请检查配置并重新输入密钥。', true);
   } finally {
     if (session === state) setBusy('auth', false);
   }
@@ -708,7 +711,7 @@ async function generateInvite() {
   setBusy('invite', true);
   try {
     const { code, expiresIn } = await post('/api/auth-invites', { orgId });
-    if (session === state && state.tab === 'auth' && !$('shell').hidden) $('inviteResult').textContent = `${orgId} · ${code} · 有效期 / Valid for ${expiresIn} s`;
+    if (session === state && state.tab === 'auth' && !$('shell').hidden) $('inviteResult').textContent = `${orgId} · ${code} · 有效期 ${expiresIn} 秒`;
   } catch (error) {
     if (!error.silent) toast(error.message, true);
   } finally {
@@ -718,16 +721,16 @@ async function generateInvite() {
 
 function openImport() {
   state.modalUser = null;
-  $('modalTitle').textContent = '批量导入 / Import users';
-  $('modalBody').innerHTML = `<p>从表格粘贴 1–100 行，无表头，每行一个账号，六列以 Tab 分隔。 / Paste 1–100 rows with six tab-separated columns per row, no header.</p>
-    <p>每批 1–100 条，UTF-8 编码的 JSON 请求体不得超过 64 KiB。 / Import 1–100 accounts per batch. The UTF-8 JSON request body must not exceed 64 KiB.</p>
+  $('modalTitle').textContent = '批量导入账号';
+  $('modalBody').innerHTML = `<p>从表格复制 1–100 行，不含表头。每行一个账号，按以下顺序排列六列，用制表符分隔。</p>
     <p class="mono">email → username → phone → password → role → orgId</p>
-    <p>用户名和手机号可留空并保留分隔符。密码至少 8 位。 / Keep empty columns for optional username and phone. Password ≥ 8 characters.</p>
-    <p>phone: E.164 (+14155550123) · role: member / admin</p>
-    <label class="field"><span>粘贴后确认数量，不显示密码 / Paste to confirm count. Passwords stay hidden.</span>
+    <p>用户名和手机号可以留空，但不能删除这两列。密码至少需要 8 个字符。</p>
+    <p class="mono">phone: E.164 (+14155550123) · role: member / admin</p>
+    <p>每批请求体上限为 64 KiB（UTF-8 JSON）。</p>
+    <label class="field"><span>在此粘贴并确认账号数量，密码不会显示</span>
       <input id="importPaste" type="password" autocomplete="off" placeholder="Ctrl + V / ⌘ + V"></label>
     <p id="importStatus" role="status"></p>
-    <details><summary>可用组织 · 点击选中 ID 后复制 / Organizations · Select an ID to copy</summary>
+    <details><summary>可用组织（点击选中组织标识后复制）</summary>
       <div id="importOrgs" class="org-list"></div></details>`;
   loadAccountOrgs($('importOrgs'));
   $('modalFooter').innerHTML = '';
@@ -745,7 +748,7 @@ async function importUsers(event) {
   const rows = event.clipboardData.getData('text/plain').split(/\r\n?|\n/);
   const count = rows.filter(row => row.trim()).length;
   if (!count || count > 100) {
-    result.textContent = '每次仅可导入 1–100 行 / Import 1–100 rows at a time';
+    result.textContent = '每次可导入 1–100 行。';
     return;
   }
   for (const [index, row] of rows.entries()) {
@@ -753,30 +756,30 @@ async function importUsers(event) {
     const parts = row.split('\t');
     const [email, username, phone, password, role, orgId] = parts.map((field, i) => i === 3 ? field : field.trim());
     if (parts.length !== 6 || !email || !validPhone(phone) || password.length < 8 || !['member', 'admin'].includes(role) || !orgId) {
-      result.textContent = `第 ${index + 1} 行格式错误 / Invalid row ${index + 1}`;
+      result.textContent = `第 ${index + 1} 行格式错误。`;
       return;
     }
     users.push({ email, username, phone, password, role, orgId });
   }
   const body = JSON.stringify({ users });
   if (new TextEncoder().encode(body).byteLength > 64 * 1024) {
-    result.textContent = '导入数据超过 64 KiB，请拆分后分批导入。 / Request exceeds 64 KiB. Split the data into smaller batches.';
+    result.textContent = '请求体超过 64 KiB，请分批导入。';
     return;
   }
   const admins = users.filter(u => u.role === 'admin').length;
-  if (!confirm(`导入 ${users.length} 个账号，含 ${admins} 位管理员？ / Import ${users.length} users including ${admins} admins?`)) return;
+  if (!confirm(`确认导入 ${users.length} 个账号，其中包含 ${admins} 个管理员账号？`)) return;
   setBusy('import', true);
-  result.textContent = '导入中 / Importing…';
+  result.textContent = '正在导入…';
   try {
     const { created } = await api('/api/auth-import', { method: 'POST', body });
     if (result.isConnected) closeModal();
-    toast(`已创建 / Created ${created}`);
+    toast(`已创建 ${created} 个账号。`);
     await reloadAccountViews();
   } catch (error) {
     if (!error.silent) {
       const row = error.message.match(/(?:row\s*|第\s*)(\d+)/i)?.[1];
-      result.textContent = '导入失败 / Import failed · ' + (row && Number(row) <= users.length ? `行 / Row ${Number(row)}` :
-        `请检查重复账号、组织和字段 / Check duplicates, organizations and fields (${error.status || 'network'})`);
+      result.textContent = row && Number(row) <= users.length ? `导入失败，请检查第 ${Number(row)} 行。` :
+        `导入失败，请检查账号是否重复、组织是否存在以及字段是否正确（${error.status || '网络错误'}）。`;
     }
   } finally {
     setBusy('import', false);
