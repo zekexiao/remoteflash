@@ -69,6 +69,7 @@ private:
         uint64_t arrivalEmaUs = 0;
         uint16_t highestSeen = 0;
         uint64_t lastNackUs = 0;
+        uint64_t repairUntilUs = 0;
         bool complete() const { return received == meta.fragCount; }
         bool absent(size_t i) const { return (missing[i / 8] & (1u << (i % 8))) != 0; }
         void markReceived(uint16_t i) {

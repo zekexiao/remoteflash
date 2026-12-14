@@ -236,6 +236,45 @@ static void testDeadlineLossAndNacks() {
     CHECK(r.lastDelivered() == 6u);
 }
 
+static void testLostVideoRepairGetsAnotherRoundTrip() {
+    Reassembler r;
+    std::vector<CompleteFrame> out;
+    std::vector<NackRequest> nacks;
+    std::atomic<uint64_t> seq{0};
+    constexpr uint64_t rttUs = 16'000;
+    constexpr uint64_t frameTimeoutUs = rttUs + 15'000;
+    g_now = 2'100'000;
+    feed(r, packetize(1, FrameType::Key, makeData(100, 1), seq).front(), out);
+    const auto f2 = packetize(2, FrameType::Delta, makeData(3 * kMaxVideoPayload, 2), seq);
+    feed(r, f2[0], out);
+    feed(r, f2[2], out);
+    feed(r, packetize(3, FrameType::Delta, makeData(100, 3), seq).front(), out);
+    r.expire(g_now, frameTimeoutUs);
+    r.collectNacks(g_now, rttUs, nacks);
+    CHECK(nacks.size() == 1 && nacks[0].bitmap == Datagram({0x02}));
+    nacks.clear();  // First NACK or repair is lost.
+    r.collectNacks(g_now + 18'000, rttUs, nacks);
+    CHECK(nacks.size() == 1 && nacks[0].bitmap == Datagram({0x02}));
+    r.expire(g_now + 32'000, frameTimeoutUs);
+    CHECK(!r.needKeyFrame() && r.lossEvents() == 0);
+    g_now += 34'000;
+    feed(r, f2[1], out);
+    CHECK(out.size() == 3 && r.lastDelivered() == 3u);
+
+    const auto f4 = packetize(4, FrameType::Delta, makeData(3 * kMaxVideoPayload, 4), seq);
+    feed(r, f4[0], out);
+    feed(r, f4[2], out);
+    r.expire(g_now, frameTimeoutUs);
+    nacks.clear();
+    r.collectNacks(g_now, rttUs, nacks);
+    nacks.clear();
+    r.collectNacks(g_now + 18'000, rttUs, nacks);
+    nacks.clear();
+    r.collectNacks(g_now + 36'000, rttUs, nacks);
+    r.expire(g_now + 40'000, frameTimeoutUs);
+    CHECK(r.needKeyFrame() && r.lossEvents() == 1);
+}
+
 static void testInterleavedFrames() {
     // The tail of frame 2 arrives after the head of frame 3: no loss.
     Reassembler r;
@@ -2944,6 +2983,7 @@ int main() {
     testWaitsForKeyFrame();
     testLossThenRecovery();
     testDeadlineLossAndNacks();
+    testLostVideoRepairGetsAnotherRoundTrip();
     testInterleavedFrames();
     testNacksDoNotRaceSerialization();
     testRejectsMalformed();
