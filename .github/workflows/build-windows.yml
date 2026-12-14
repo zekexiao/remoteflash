@@ -22,19 +22,12 @@ concurrency:
 jobs:
   windows-installer:
     runs-on: windows-latest
+    env:
+      # Release builds pass the version through the environment; CMake, the .NET
+      # build and the packaging scripts fall back to CMakeLists.txt when it is empty.
+      REMOTEFLASH_RELEASE_VERSION: ${{ inputs.version }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: Apply release version
-        if: inputs.version != ''
-        shell: pwsh
-        env:
-          RELEASE_VERSION: ${{ inputs.version }}
-        run: |
-          python tools/version.py bump $env:RELEASE_VERSION
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/version.py check "v$env:RELEASE_VERSION"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Setup MSVC
         uses: ilammy/msvc-dev-cmd@v1
