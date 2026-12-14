@@ -184,6 +184,7 @@ public partial class SessionView : UserControl
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
+        KeyboardPanel.CancelCombo();
         if (_fullScreen)
         {
             _fullScreen = false;
@@ -311,6 +312,7 @@ public partial class SessionView : UserControl
             {
                 CloseMenus();
                 SetVirtualMouse(false);
+                KeyboardPanel.CancelCombo();
                 ClearVideoHost();
             }
             UpdateHud();
@@ -343,6 +345,7 @@ public partial class SessionView : UserControl
             }
             _heldUsages.Clear();
             _keyInputFilter.Reset();
+            KeyboardPanel.CancelCombo();
             CloseIme();
             CloseMenus();
             PlatformFeatures.HideSoftKeyboard?.Invoke();
@@ -1471,13 +1474,16 @@ public partial class SessionView : UserControl
         }
 
         CloseIme();
-        if (Vm is { } vm)
-            KeyboardPanel.Session = vm.Session;
+        KeyboardPanel.SendKeyScan = Vm is { } vm ? vm.Session.KeyScan : null;
         KeyboardPanel.ShowShortcuts = shortcuts;
         KeyboardPanelContainer.IsVisible = true;
     }
 
-    private void HideKeyboardPanel() => KeyboardPanelContainer.IsVisible = false;
+    private void HideKeyboardPanel()
+    {
+        KeyboardPanel.CancelCombo();
+        KeyboardPanelContainer.IsVisible = false;
+    }
 
     private void ImeBox_TextChanged(object? sender, TextChangedEventArgs e)
     {

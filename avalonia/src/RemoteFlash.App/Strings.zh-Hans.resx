@@ -733,6 +733,9 @@
   <data name="ForceRelayWhenSharing" xml:space="preserve">
     <value>本机共享时强制走中继</value>
   </data>
+  <data name="ComboKeys" xml:space="preserve">
+    <value>组合键</value>
+  </data>
   <data name="FullKeyboard" xml:space="preserve">
     <value>全键盘</value>
   </data>
@@ -1191,6 +1194,9 @@
   </data>
   <data name="SearchByNameDeviceIDAddressOr" xml:space="preserve">
     <value>搜索名称、设备 ID、地址或分组</value>
+  </data>
+  <data name="SendCombo" xml:space="preserve">
+    <value>发送</value>
   </data>
   <data name="SendFiles" xml:space="preserve">
     <value>发送文件</value>

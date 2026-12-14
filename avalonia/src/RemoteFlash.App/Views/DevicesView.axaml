@@ -7,17 +7,10 @@
              x:Class="RemoteFlash.App.Views.DevicesView"
              x:DataType="vm:DevicesViewModel">
   <UserControl.Styles>
-    <Style Selector="Button.manage"><Setter Property="Height" Value="36" /><Setter Property="MinHeight" Value="36" /><Setter Property="FontSize" Value="12" /><Setter Property="Padding" Value="12,0" /></Style>
-    <Style Selector="Button.deviceAction"><Setter Property="Height" Value="32" /><Setter Property="MinHeight" Value="32" /><Setter Property="Padding" Value="12,0" /><Setter Property="FontSize" Value="12" /></Style>
-    <Style Selector="Button.segment"><Setter Property="Height" Value="34" /><Setter Property="MinHeight" Value="34" /><Setter Property="Padding" Value="14,0" /><Setter Property="FontSize" Value="12" /></Style>
-    <Style Selector="Button.segment.selected"><Setter Property="Background" Value="{DynamicResource SurfaceBrush}" /><Setter Property="Foreground" Value="{DynamicResource AccentBrush}" /></Style>
     <Style Selector="Button.groupHeader"><Setter Property="Background" Value="Transparent" /><Setter Property="BorderThickness" Value="0" /><Setter Property="Padding" Value="4,0" /></Style>
     <Style Selector="Button.groupHeader /template/ ContentPresenter"><Setter Property="Background" Value="Transparent" /><Setter Property="BorderThickness" Value="0" /></Style>
-    <Style Selector="Button.more"><Setter Property="Width" Value="32" /><Setter Property="Padding" Value="0" /><Setter Property="Background" Value="Transparent" /><Setter Property="BorderThickness" Value="0" /></Style>
+    <Style Selector="Button.more"><Setter Property="Background" Value="Transparent" /><Setter Property="BorderThickness" Value="0" /></Style>
     <Style Selector="Button.more /template/ ContentPresenter"><Setter Property="BorderThickness" Value="0" /></Style>
-    <Style Selector="UserControl.phone Button.manage"><Setter Property="Height" Value="44" /><Setter Property="MinHeight" Value="44" /></Style>
-    <Style Selector="UserControl.phone Button.deviceAction"><Setter Property="Height" Value="44" /><Setter Property="MinHeight" Value="44" /></Style>
-    <Style Selector="UserControl.phone Button.segment"><Setter Property="Height" Value="44" /><Setter Property="MinHeight" Value="44" /></Style>
   </UserControl.Styles>
   <Grid ClipToBounds="True">
     <ScrollViewer x:Name="DeviceScroll">
@@ -26,7 +19,7 @@
         <!-- What the page is for, and the two ways to add a computer. -->
         <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,6">
           <TextBlock Text="{x:Static loc:Strings.HomeManage}" FontSize="21" FontWeight="Normal" VerticalAlignment="Center" />
-          <Button Grid.Column="1" Content="{x:Static loc:Strings.AddDevice}" Classes="primary manage" VerticalAlignment="Center"
+          <Button Grid.Column="1" Content="{x:Static loc:Strings.AddDevice}" Classes="primary" VerticalAlignment="Center"
                   Click="ToggleAddPanel_Click" />
         </Grid>
 
@@ -36,11 +29,11 @@
             <TextBox Text="{Binding GroupName}" IsReadOnly="{Binding DeletingGroup}" />
             <TextBlock Text="{x:Static loc:Strings.DeviceGroupDeleteHint}" IsVisible="{Binding DeletingGroup}" TextWrapping="Wrap" />
             <TextBlock Text="{Binding GroupError}" Classes="error" TextWrapping="Wrap" />
-            <WrapPanel>
+            <StackPanel Orientation="Horizontal" Spacing="8">
               <Button Content="{x:Static loc:Strings.DeviceApply}" Classes="primary" Command="{Binding ApplyGroupCommand}" IsVisible="{Binding !DeletingGroup}" />
               <Button Content="{x:Static loc:Strings.DeviceRemoveGroup}" Classes="danger" Command="{Binding ApplyGroupCommand}" IsVisible="{Binding DeletingGroup}" />
               <Button Content="{x:Static loc:Strings.Cancel}" Classes="ghost" Click="CancelGroup_Click" />
-            </WrapPanel>
+            </StackPanel>
           </StackPanel>
         </Border>
 
@@ -76,7 +69,7 @@
 
         <WrapPanel>
           <Grid x:Name="SearchBoxHost" Width="320" Margin="0,0,8,8">
-            <TextBox Text="{Binding DeviceFilter}" PlaceholderText="{Binding DeviceFilterPlaceholder}" Height="36" MinHeight="36" FontSize="12" Padding="34,6,12,6" />
+            <TextBox Text="{Binding DeviceFilter}" PlaceholderText="{Binding DeviceFilterPlaceholder}" Padding="34,0,12,0" />
             <Panel Width="15" Height="15" IsHitTestVisible="False"
                    HorizontalAlignment="Left" VerticalAlignment="Center" Margin="12,0,0,0">
               <Path Classes="icon" MaxWidth="15" MaxHeight="15" Stretch="Uniform"
@@ -84,20 +77,30 @@
                     Data="M11 11m-6 0a6 6 0 1 0 12 0a6 6 0 1 0-12 0 M16 16l4.5 4.5" />
             </Panel>
           </Grid>
-          <CheckBox Content="{x:Static loc:Strings.DeviceOnlyOnline}" IsChecked="{Binding OnlyOnline}" MinHeight="36" FontSize="12" Margin="4,0,14,8" />
-          <Border Background="{DynamicResource SurfaceRaisedBrush}" CornerRadius="{DynamicResource ControlRadius}" Padding="1" Margin="0,0,8,8">
-            <StackPanel Orientation="Horizontal">
-              <Button Content="{x:Static loc:Strings.HomeDeviceList}" Classes="ghost segment" Classes.selected="{Binding !Cards}" Click="List_Click" />
-              <Button Content="{x:Static loc:Strings.DeviceCardView}" Classes="ghost segment" Classes.selected="{Binding Cards}" Click="Cards_Click" />
+          <CheckBox Content="{x:Static loc:Strings.DeviceOnlyOnline}" IsChecked="{Binding OnlyOnline}" MinHeight="36" FontSize="13" Margin="4,0,14,8" />
+          <Border Classes="segmentGroup" Margin="0,0,8,8">
+            <StackPanel Orientation="Horizontal" Spacing="2">
+              <Button Classes="segment" Classes.active="{Binding !Cards}" Click="List_Click">
+                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                  <ic:FluentIcon Icon="TextBulletList" IconSize="Size16" FontSize="15" VerticalAlignment="Center" />
+                  <TextBlock Text="{x:Static loc:Strings.HomeDeviceList}" VerticalAlignment="Center" />
+                </StackPanel>
+              </Button>
+              <Button Classes="segment" Classes.active="{Binding Cards}" Click="Cards_Click">
+                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                  <ic:FluentIcon Icon="Grid" IconSize="Size16" FontSize="15" VerticalAlignment="Center" />
+                  <TextBlock Text="{x:Static loc:Strings.DeviceCardView}" VerticalAlignment="Center" />
+                </StackPanel>
+              </Button>
             </StackPanel>
           </Border>
-          <Button Content="{x:Static loc:Strings.HomeDeviceGroups}" Classes="ghost manage" Click="ManageGroups_Click" Margin="0,0,0,8" />
+          <Button Content="{x:Static loc:Strings.HomeDeviceGroups}" Classes="ghost" Click="ManageGroups_Click" Margin="0,0,0,8" />
         </WrapPanel>
         <Border x:Name="BatchBar" IsVisible="False" Background="{DynamicResource SurfaceRaisedBrush}" CornerRadius="{DynamicResource ControlRadius}" Padding="10,6">
           <WrapPanel>
-            <Button Content="{x:Static loc:Strings.DeviceSelectVisible}" Classes="ghost manage" Command="{Binding SelectVisibleCommand}" />
-            <ComboBox ItemsSource="{Binding Destinations}" SelectedIndex="{Binding DestinationIndex, Mode=TwoWay}" MinWidth="140" Height="36" Margin="8,0" />
-            <Button Content="{x:Static loc:Strings.DeviceMove}" Classes="ghost manage" Command="{Binding MoveMarkedCommand}" />
+            <Button Content="{x:Static loc:Strings.DeviceSelectVisible}" Classes="ghost" Command="{Binding SelectVisibleCommand}" />
+            <ComboBox ItemsSource="{Binding Destinations}" SelectedIndex="{Binding DestinationIndex, Mode=TwoWay}" MinWidth="160" Margin="8,0" />
+            <Button Content="{x:Static loc:Strings.DeviceMove}" Classes="ghost" Command="{Binding MoveMarkedCommand}" />
           </WrapPanel>
         </Border>
 
@@ -133,7 +136,7 @@
             <DataTemplate x:DataType="vm:DeviceGroup">
               <StackPanel Margin="0,0,0,12" Spacing="5">
                 <Grid ColumnDefinitions="*,Auto">
-                  <Button Classes="manage groupHeader" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="Group_Click">
+                  <Button Classes="groupHeader" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="Group_Click">
                     <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                       <ic:FluentIcon Icon="ChevronDown" IconSize="Size12" FontSize="12" VerticalAlignment="Center"
                                      Foreground="{DynamicResource MutedTextBrush}" IsVisible="{Binding Expanded}" />
@@ -143,7 +146,7 @@
                       <TextBlock Text="{Binding Entries.Count}" Classes="muted" FontSize="12" VerticalAlignment="Center" />
                     </StackPanel>
                   </Button>
-                  <Button Grid.Column="1" Classes="manage more" IsVisible="{Binding Named}" Click="GroupMenu_Click"
+                  <Button Grid.Column="1" Classes="icon more" IsVisible="{Binding Named}" Click="GroupMenu_Click"
                           AutomationProperties.Name="{x:Static loc:Strings.More}">
                     <ic:FluentIcon Icon="MoreHorizontal" IconSize="Size16" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" />
                   </Button>
@@ -166,9 +169,9 @@
                                 <TextBlock Text="{Binding Address}" FontSize="12" Classes="muted" TextTrimming="CharacterEllipsis" />
                               </StackPanel>
                             </Grid>
-                            <Button Grid.Column="2" Content="{x:Static loc:Strings.Connect}" Classes="primary deviceAction" Click="Connect_Click" VerticalAlignment="Center" />
+                            <Button Grid.Column="2" Content="{x:Static loc:Strings.Connect}" Classes="primary sm" Click="Connect_Click" VerticalAlignment="Center" />
                             <Button Grid.Column="3" ToolTip.Tip="{x:Static loc:Strings.Details}" AutomationProperties.Name="{x:Static loc:Strings.Details}"
-                                    Classes="deviceAction more" Click="DeviceMenu_Click" VerticalAlignment="Center">
+                                    Classes="icon more" Click="DeviceMenu_Click" VerticalAlignment="Center">
                               <ic:FluentIcon Icon="MoreHorizontal" IconSize="Size16" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" />
                             </Button>
                           </Grid>
@@ -201,8 +204,8 @@
 
                     <CheckBox Grid.Column="2" Margin="0,8,10,0" IsChecked="{Binding Marked, Mode=TwoWay}" VerticalAlignment="Top" />
                     <Grid Grid.Row="2" Grid.ColumnSpan="3" ColumnDefinitions="*,Auto" ColumnSpacing="8" Margin="14,4,14,14">
-                      <Button Content="{x:Static loc:Strings.Connect}" Classes="primary deviceAction" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Click="Connect_Click" />
-                      <Button Grid.Column="1" Classes="ghost deviceAction" Width="32" Padding="0" Click="DeviceMenu_Click"
+                      <Button Content="{x:Static loc:Strings.Connect}" Classes="primary sm" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Click="Connect_Click" />
+                      <Button Grid.Column="1" Classes="ghost icon" Click="DeviceMenu_Click"
                               ToolTip.Tip="{x:Static loc:Strings.Details}" AutomationProperties.Name="{x:Static loc:Strings.Details}">
                         <ic:FluentIcon Icon="MoreHorizontal" IconSize="Size16" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" />
                       </Button>
@@ -292,7 +295,7 @@
             </StackPanel>
           </Border>
 
-          <Button Content="{x:Static loc:Strings.DeviceEdit}" Classes="ghost" Click="EditDevice_Click" />
+          <Button Content="{x:Static loc:Strings.DeviceEdit}" Classes="ghost" HorizontalAlignment="Left" Click="EditDevice_Click" />
           <TextBlock Text="{x:Static loc:Strings.ConnectionMethod}" Classes="section" Margin="2,4,0,0" />
 
           <Button Classes="actionRow" Click="DetailConnect_Click" IsEnabled="{Binding CanControlOthers}">
