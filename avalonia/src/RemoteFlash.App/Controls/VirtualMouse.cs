@@ -193,7 +193,7 @@ public sealed class VirtualMouse
         _sink.Button(button, down, X, Y);
     }
 
-    // The panel wheel turns like a physical one: dragging down scrolls down.
+    // The mouse's wheel turns like a physical one: dragging down scrolls down.
     public void WheelBy(double dyPixels) => SendWheel(0, -dyPixels);
 
     // Releases held buttons and forgets fingers, e.g. when the mode is turned
@@ -217,12 +217,18 @@ public sealed class VirtualMouse
         _sink.Button(button, false, X, Y);
     }
 
-    private void MoveBy(Point step)
+    private void MoveBy(Point step) => Shift(step.X * Speed, step.Y * Speed);
+
+    // Dragging the on-screen mouse moves the pointer as far as the finger, so
+    // the mouse (which sits next to the pointer) stays under it.
+    public void DragBy(Vector pixels) => Shift(pixels.X, pixels.Y);
+
+    private void Shift(double dxPixels, double dyPixels)
     {
         if (_picture.Width <= 0 || _picture.Height <= 0)
             return;
-        X = Math.Clamp(X + step.X * Speed / _picture.Width, 0, 1);
-        Y = Math.Clamp(Y + step.Y * Speed / _picture.Height, 0, 1);
+        X = Math.Clamp(X + dxPixels / _picture.Width, 0, 1);
+        Y = Math.Clamp(Y + dyPixels / _picture.Height, 0, 1);
         _sink.Move(X, Y);
         PositionChanged?.Invoke();
     }

@@ -7,118 +7,116 @@ using Avalonia.Media;
 
 namespace RemoteFlash.App.Controls;
 
-// Floating mouse for the virtual mouse mode: left and right buttons that stay
-// down while held (so another finger can drag on the picture), a wheel strip
-// that scrolls when dragged and middle-clicks when tapped, and a grip that
-// moves the panel out of the way within its parent.
+// On-screen mouse for the virtual mouse mode, drawn next to the virtual
+// pointer: left and right buttons on top that stay down while held, a middle
+// pad that drags the pointer (and the mouse with it), and a wheel below that
+// scrolls when dragged and middle-clicks when tapped.
 public sealed class VirtualMouseView : UserControl
 {
+    internal const double Gap = 14;
     private const double WheelSlop = 6;
-    private static readonly IBrush PanelBrush = new SolidColorBrush(Color.Parse("#D91C1D21"));
-    private static readonly IBrush KeyBrush = new SolidColorBrush(Color.Parse("#2EFFFFFF"));
+    private static readonly IBrush BodyBrush = new SolidColorBrush(Color.Parse("#E62A2C31"));
+    private static readonly IBrush KeyBrush = new SolidColorBrush(Color.Parse("#26FFFFFF"));
     private static readonly IBrush KeyPressedBrush = new SolidColorBrush(Color.Parse("#990A7AFF"));
     private static readonly IBrush TextBrush = new SolidColorBrush(Color.Parse("#F2FFFFFF"));
-    private static readonly IBrush GripBrush = new SolidColorBrush(Color.Parse("#66FFFFFF"));
+    private static readonly IBrush MarkBrush = new SolidColorBrush(Color.Parse("#80FFFFFF"));
+    private static readonly Geometry MoveGlyph = Geometry.Parse(
+        "M0,-12 L-4,-7 L4,-7 Z M0,12 L-4,7 L4,7 Z M-12,0 L-7,-4 L-7,4 Z M12,0 L7,-4 L7,4 Z " +
+        "M-1,-7 L1,-7 L1,7 L-1,7 Z M-7,-1 L7,-1 L7,1 L-7,1 Z");
 
     private readonly TranslateTransform _offset = new();
+    private readonly Border _body;
     private readonly Border _wheel;
-    private readonly TextBlock _hint;
-    private Point? _gripFrom;
+    private readonly Border _hint;
+    private Point? _moveFrom;
     private Point? _wheelFrom;
     private double _wheelTravel;
+    private Point _pointer;
+    private Size _area;
 
     public VirtualMouseView()
     {
         RenderTransform = _offset;
-        Width = 188;
+        RenderTransformOrigin = RelativePoint.TopLeft;
 
-        var grip = new Border
+        var left = CreateButton("MouseLeftButton", VirtualMouse.Left, new CornerRadius(40, 4, 4, 4));
+        var right = CreateButton("MouseRightButton", VirtualMouse.Right, new CornerRadius(4, 40, 4, 4));
+        var buttons = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), ColumnSpacing = 3, Height = 50 };
+        buttons.Children.Add(left);
+        buttons.Children.Add(right);
+        Grid.SetColumn(right, 1);
+
+        var pad = new Border
         {
-            Name = "MouseGrip",
+            Name = "MouseMovePad",
+            Height = 44,
             Background = Brushes.Transparent,
-            Height = 26,
-            Cursor = new Cursor(StandardCursorType.SizeAll),
-            Child = new Border
+            Child = new Avalonia.Controls.Shapes.Path
             {
-                Width = 44,
-                Height = 5,
-                CornerRadius = new CornerRadius(3),
-                Background = GripBrush,
+                Data = MoveGlyph,
+                Fill = MarkBrush,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
             },
         };
-        grip.PointerPressed += Grip_PointerPressed;
-        grip.PointerMoved += Grip_PointerMoved;
-        grip.PointerReleased += (_, e) => EndGrip(e.Pointer);
-        grip.PointerCaptureLost += (_, _) => _gripFrom = null;
 
-        var close = new Button
-        {
-            Name = "CloseMouseButton",
-            Classes = { "chrome" },
-            Content = Strings.Close,
-            MinHeight = 22,
-            Padding = new Thickness(8, 0),
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        close.Click += (_, e) =>
-        {
-            e.Handled = true;
-            CloseRequested?.Invoke();
-        };
-
-        var header = new Grid();
-        header.Children.Add(grip);
-        header.Children.Add(close);
-
-        var left = CreateButton("MouseLeftButton", Strings.MouseLeft, VirtualMouse.Left,
-            new CornerRadius(12, 4, 4, 12));
-        var right = CreateButton("MouseRightButton", Strings.MouseRight, VirtualMouse.Right,
-            new CornerRadius(4, 12, 12, 4));
         _wheel = CreateWheel();
 
-        var buttons = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("*,44,*"),
-            ColumnSpacing = 4,
-            Height = 76,
-        };
-        buttons.Children.Add(left);
-        buttons.Children.Add(_wheel);
-        buttons.Children.Add(right);
-        Grid.SetColumn(_wheel, 1);
-        Grid.SetColumn(right, 2);
+        var parts = new StackPanel { Spacing = 3 };
+        parts.Children.Add(buttons);
+        parts.Children.Add(pad);
+        parts.Children.Add(_wheel);
 
-        _hint = new TextBlock
+        // The whole body drags the pointer; the buttons and wheel handle their
+        // own presses first.
+        _body = new Border
+        {
+            Name = "MouseBody",
+            Width = 84,
+            Background = BodyBrush,
+            CornerRadius = new CornerRadius(42, 42, 36, 36),
+            Padding = new Thickness(3, 3, 3, 12),
+            BoxShadow = BoxShadows.Parse("0 4 14 0 #66000000"),
+            Cursor = new Cursor(StandardCursorType.SizeAll),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Child = parts,
+        };
+        _body.PointerPressed += Body_PointerPressed;
+        _body.PointerMoved += Body_PointerMoved;
+        _body.PointerReleased += (_, e) =>
+        {
+            _moveFrom = null;
+            e.Pointer.Capture(null);
+        };
+        _body.PointerCaptureLost += (_, _) => _moveFrom = null;
+
+        _hint = new Border
         {
             Name = "VirtualMouseHint",
-            Text = Strings.VirtualMouseHint,
-            FontSize = 11,
-            TextWrapping = TextWrapping.Wrap,
-            Foreground = TextBrush,
-            Margin = new Thickness(2, 2, 2, 0),
+            Background = BodyBrush,
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(8, 5),
+            MaxWidth = 220,
+            HorizontalAlignment = HorizontalAlignment.Left,
             IsVisible = false,
+            Child = new TextBlock
+            {
+                Text = Strings.VirtualMouseHint,
+                FontSize = 11,
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = TextBrush,
+            },
         };
 
-        var root = new StackPanel { Spacing = 4 };
-        root.Children.Add(header);
-        root.Children.Add(buttons);
+        var root = new StackPanel { Spacing = 6 };
+        root.Children.Add(_body);
         root.Children.Add(_hint);
-        Content = new Border
-        {
-            Background = PanelBrush,
-            CornerRadius = new CornerRadius(14),
-            Padding = new Thickness(8, 2, 8, 8),
-            BoxShadow = BoxShadows.Parse("0 4 16 0 #66000000"),
-            Child = root,
-        };
+        Content = root;
+
+        SizeChanged += (_, _) => Place();
     }
 
     public VirtualMouse? Mouse { get; set; }
-
-    public event Action? CloseRequested;
 
     // How-to text shown when the mode turns on, until the mouse is first used.
     public bool HintVisible
@@ -129,43 +127,58 @@ public sealed class VirtualMouseView : UserControl
 
     internal Vector Offset => new(_offset.X, _offset.Y);
 
-    // Brings the panel back to its default corner, e.g. for the next session.
-    public void ResetPosition()
+    // Puts the mouse just below and right of the pointer, flipping to the other
+    // side near the right or bottom edge so it never covers the pointer.
+    public void PlaceNear(Point pointer, Size area)
     {
-        _offset.X = 0;
-        _offset.Y = 0;
+        _pointer = pointer;
+        _area = area;
+        Place();
     }
 
-    internal void MoveBy(Vector delta)
+    private void Place()
     {
-        if (Parent is not Visual parent)
+        var size = _body.Bounds.Size is { Width: > 0 } laid ? laid : _body.DesiredSize;
+        var x = _pointer.X + Gap;
+        if (x + size.Width > _area.Width)
+            x = _pointer.X - Gap - size.Width;
+        var y = _pointer.Y + Gap;
+        if (y + size.Height > _area.Height)
+            y = _pointer.Y - Gap - size.Height;
+        _offset.X = Math.Clamp(x, 0, Math.Max(0, _area.Width - size.Width));
+        _offset.Y = Math.Clamp(y, 0, Math.Max(0, _area.Height - size.Height));
+    }
+
+    // Finger travel is measured in the parent so the mouse following the
+    // pointer (or resizing as the hint collapses) is not read as a drag.
+    private Visual Space => Parent as Visual ?? this;
+
+    private void Body_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        e.Handled = true;
+        e.Pointer.Capture(_body);
+        HintVisible = false;
+        _moveFrom = e.GetPosition(Space);
+    }
+
+    private void Body_PointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (_moveFrom is not { } from)
             return;
-        // Keep the whole panel inside the picture row; Bounds is the laid-out
-        // slot before the drag offset.
-        var area = parent.Bounds.Size;
-        var minX = -Bounds.X;
-        var maxX = area.Width - Bounds.Right;
-        var minY = -Bounds.Y;
-        var maxY = area.Height - Bounds.Bottom;
-        _offset.X = Math.Clamp(_offset.X + delta.X, Math.Min(minX, 0), Math.Max(maxX, 0));
-        _offset.Y = Math.Clamp(_offset.Y + delta.Y, Math.Min(minY, 0), Math.Max(maxY, 0));
+        var at = e.GetPosition(Space);
+        _moveFrom = at;
+        Mouse?.DragBy(at - from);
+        e.Handled = true;
     }
 
-    private Border CreateButton(string name, string label, int button, CornerRadius radius)
+    private Border CreateButton(string name, int button, CornerRadius radius)
     {
         var key = new Border
         {
             Name = name,
             Background = KeyBrush,
             CornerRadius = radius,
-            Child = new TextBlock
-            {
-                Text = label,
-                FontSize = 13,
-                Foreground = TextBrush,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center,
-            },
+            Cursor = new Cursor(StandardCursorType.Arrow),
         };
         key.PointerPressed += (_, e) =>
         {
@@ -194,20 +207,22 @@ public sealed class VirtualMouseView : UserControl
     {
         var ridges = new StackPanel
         {
-            Spacing = 5,
+            Spacing = 4,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        ridges.Children.Add(new TextBlock { Text = "\u25B2", FontSize = 9, Foreground = GripBrush, HorizontalAlignment = HorizontalAlignment.Center });
-        for (var i = 0; i < 4; i++)
-            ridges.Children.Add(new Rectangle { Width = 18, Height = 2, Fill = GripBrush });
-        ridges.Children.Add(new TextBlock { Text = "\u25BC", FontSize = 9, Foreground = GripBrush, HorizontalAlignment = HorizontalAlignment.Center });
+        for (var i = 0; i < 5; i++)
+            ridges.Children.Add(new Rectangle { Width = 12, Height = 2, Fill = MarkBrush });
 
         var wheel = new Border
         {
             Name = "MouseWheelStrip",
+            Width = 26,
+            Height = 46,
             Background = KeyBrush,
-            CornerRadius = new CornerRadius(10),
+            CornerRadius = new CornerRadius(13),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Cursor = new Cursor(StandardCursorType.SizeNorthSouth),
             Child = ridges,
         };
         wheel.PointerPressed += (_, e) =>
@@ -216,14 +231,14 @@ public sealed class VirtualMouseView : UserControl
             e.Pointer.Capture(wheel);
             HintVisible = false;
             wheel.Background = KeyPressedBrush;
-            _wheelFrom = e.GetPosition(WheelSpace);
+            _wheelFrom = e.GetPosition(Space);
             _wheelTravel = 0;
         };
         wheel.PointerMoved += (_, e) =>
         {
             if (_wheelFrom is not { } from)
                 return;
-            var at = e.GetPosition(WheelSpace);
+            var at = e.GetPosition(Space);
             var dy = at.Y - from.Y;
             _wheelFrom = at;
             _wheelTravel += Math.Abs(dy);
@@ -247,36 +262,9 @@ public sealed class VirtualMouseView : UserControl
         return wheel;
     }
 
-    // Measured in the parent so the panel resizing (the hint collapsing) or
-    // moving under the finger is not read as wheel travel.
-    private Visual WheelSpace => Parent as Visual ?? this;
-
     private void EndWheel()
     {
         _wheelFrom = null;
         _wheel.Background = KeyBrush;
-    }
-
-    private void Grip_PointerPressed(object? sender, PointerPressedEventArgs e)
-    {
-        e.Handled = true;
-        e.Pointer.Capture(sender as IInputElement);
-        _gripFrom = Parent is Visual parent ? e.GetPosition(parent) : null;
-    }
-
-    private void Grip_PointerMoved(object? sender, PointerEventArgs e)
-    {
-        if (_gripFrom is not { } from || Parent is not Visual parent)
-            return;
-        var at = e.GetPosition(parent);
-        _gripFrom = at;
-        MoveBy(at - from);
-        e.Handled = true;
-    }
-
-    private void EndGrip(IPointer pointer)
-    {
-        _gripFrom = null;
-        pointer.Capture(null);
     }
 }

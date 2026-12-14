@@ -58,7 +58,6 @@ public partial class SessionView : UserControl
         _virtualMouse = new VirtualMouse(new SessionMouseSink(this));
         _virtualMouse.PositionChanged += UpdateVirtualCursor;
         VirtualMousePanel.Mouse = _virtualMouse;
-        VirtualMousePanel.CloseRequested += () => SetVirtualMouse(false);
         _clipboardTimer.Tick += OnClipboardTick;
         _imeTimer.Tick += (_, _) => FlushIme();
     }
@@ -1195,6 +1194,12 @@ public partial class SessionView : UserControl
             PopulateQualityMenu(qualitySubmenu.Items, vm);
             items.Add(qualitySubmenu);
 
+            items.Add(CreateVirtualMouseMenuItem(_virtualMouseOn, vm.CanUsePointer && !vm.WatchMode, enabled =>
+            {
+                CloseMenus();
+                SetVirtualMouse(enabled);
+            }));
+
             items.Add(new Separator());
 
             var readClip = new MenuItem { Header = Strings.ReadRemoteClipboard, IsEnabled = vm.CanReadClipboard };
@@ -1259,6 +1264,19 @@ public partial class SessionView : UserControl
             IsChecked = visible,
         };
         item.Click += (_, _) => setVisibility(!visible);
+        return item;
+    }
+
+    internal static MenuItem CreateVirtualMouseMenuItem(bool on, bool available, Action<bool> setOn)
+    {
+        var item = new MenuItem
+        {
+            Header = Strings.VirtualMouse,
+            ToggleType = MenuItemToggleType.CheckBox,
+            IsChecked = on,
+            IsEnabled = available,
+        };
+        item.Click += (_, _) => setOn(!on);
         return item;
     }
 
@@ -1398,11 +1416,9 @@ public partial class SessionView : UserControl
         UpdateKeyboardCapture();
     }
 
-    private void VirtualMouse_Click(object? sender, RoutedEventArgs e) => SetVirtualMouse(!_virtualMouseOn);
-
     internal bool VirtualMouseOn => _virtualMouseOn;
 
-    private void SetVirtualMouse(bool enabled)
+    internal void SetVirtualMouse(bool enabled)
     {
         if (enabled && Vm is { WatchMode: true } or { CanUsePointer: false })
             enabled = false;
@@ -1410,13 +1426,9 @@ public partial class SessionView : UserControl
             return;
         _virtualMouseOn = enabled;
         _virtualMouse.Reset();
-        MouseButton.Classes.Set("active", enabled);
-        VirtualMousePanel.IsVisible = enabled;
         VirtualMousePanel.HintVisible = enabled;
-        if (!enabled)
-            VirtualMousePanel.ResetPosition();
         // Start where the host pointer is, so the first drag continues from it.
-        else if (Vm?.RemotePointer is { } pointer)
+        if (enabled && Vm?.RemotePointer is { } pointer)
             _virtualMouse.SetPosition(pointer.X, pointer.Y);
         UpdateCursor();
         VideoArea.Focus();
@@ -1427,8 +1439,16 @@ public partial class SessionView : UserControl
         var vm = Vm;
         var visible = _virtualMouseOn && vm is { SessionConnected: true, IsPresented: true, PromptVisible: false };
         VirtualCursor.IsVisible = visible;
+        VirtualMousePanel.IsVisible = visible;
         if (!visible || vm is null)
             return;
+        if (PictureRect() is { } picture)
+        {
+            _virtualMouse.SetPictureSize(picture.Size);
+            VirtualMousePanel.PlaceNear(
+                new Point(picture.X + _virtualMouse.X * picture.Width, picture.Y + _virtualMouse.Y * picture.Height),
+                VideoArea.Bounds.Size);
+        }
         VirtualCursor.Update(_virtualMouse.X, _virtualMouse.Y, true, vm.RemotePointer?.Shape ?? 0,
             vm.VideoWidth > 0 ? vm.VideoWidth : vm.Session.Stats.VideoWidth,
             vm.VideoHeight > 0 ? vm.VideoHeight : vm.Session.Stats.VideoHeight);

@@ -177,25 +177,65 @@ public sealed class VirtualMouseTests
     }
 
     [Fact]
-    public Task ToolbarButtonTogglesTheVirtualMouse() => RunOnUiThread(() =>
+    public void DraggingTheMouseMovesThePointerWithTheFinger()
+    {
+        var (mouse, sink) = Create();
+        mouse.DragBy(new Vector(100, -50));
+        Assert.Equal(0.6, mouse.X, 6);
+        Assert.Equal(0.4, mouse.Y, 6);
+        Assert.Empty(sink.Buttons);
+        Assert.Equal("move 0.6,0.4", sink.Events[^1]);
+    }
+
+    [Fact]
+    public void MoreMenuItemTogglesTheVirtualMouse()
+    {
+        bool? set = null;
+        var item = SessionView.CreateVirtualMouseMenuItem(false, true, on => set = on);
+        Assert.Equal(Strings.VirtualMouse, item.Header);
+        Assert.False(item.IsChecked);
+        item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        Assert.True(set);
+
+        var off = SessionView.CreateVirtualMouseMenuItem(true, false, _ => { });
+        Assert.True(off.IsChecked);
+        Assert.False(off.IsEnabled);
+    }
+
+    [Fact]
+    public Task VirtualMouseModeShowsTheHintAndBackTurnsItOff() => RunOnUiThread(() =>
     {
         var view = new SessionView();
         var panel = view.FindControl<VirtualMouseView>("VirtualMousePanel")!;
-        var button = view.FindControl<Button>("MouseButton")!;
 
-        Assert.False(panel.IsVisible);
-        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        view.SetVirtualMouse(true);
         Assert.True(view.VirtualMouseOn);
-        Assert.True(panel.IsVisible);
-        Assert.Contains("active", button.Classes);
         Assert.True(panel.HintVisible);
 
         var back = new RoutedEventArgs(TopLevel.BackRequestedEvent);
         view.OnBackRequested(null, back);
         Assert.True(back.Handled);
         Assert.False(view.VirtualMouseOn);
+        Assert.False(panel.HintVisible);
         Assert.False(panel.IsVisible);
-        Assert.DoesNotContain("active", button.Classes);
+    });
+
+    [Fact]
+    public Task MouseSitsNextToThePointerAndFlipsAtTheEdges() => RunOnUiThread(() =>
+    {
+        var panel = new VirtualMouseView();
+        panel.Measure(Size.Infinity);
+        panel.Arrange(new Rect(panel.DesiredSize));
+        var area = new Size(800, 400);
+        var gap = VirtualMouseView.Gap;
+
+        panel.PlaceNear(new Point(100, 100), area);
+        Assert.Equal(new Vector(100 + gap, 100 + gap), panel.Offset);
+
+        panel.PlaceNear(new Point(790, 390), area);
+        Assert.True(panel.Offset.X + gap <= 790);
+        Assert.True(panel.Offset.Y + gap <= 390);
+        Assert.True(panel.Offset.X >= 0 && panel.Offset.Y >= 0);
     });
 
     private static async Task RunOnUiThread(Action action)
