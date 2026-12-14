@@ -14,6 +14,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 from threading import Thread
 from time import monotonic, sleep, time
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -279,8 +280,12 @@ def main():
                 javascript = response.read()
                 assert b"refreshAudit" in javascript
             if shutil.which("node"):
-                subprocess.run(["node", str(Path(__file__).with_name("enterprise_console_test.cjs"))],
-                               input=javascript, check=True, timeout=5)
+                # Avoid waiting on a stdin pipe while Node starts on Windows CI.
+                with tempfile.TemporaryFile() as script:
+                    script.write(javascript)
+                    script.seek(0)
+                    subprocess.run(["node", str(Path(__file__).with_name("enterprise_console_test.cjs"))],
+                                   stdin=script, check=True, timeout=30)
             assert api("/enterprise.js", admin=False)[0] == 404
             assert api("/v1/meta", admin=False)[1]["oidc"] is True
             settings_path = "/api/auth-settings"
