@@ -10,6 +10,7 @@
 
 #include <uv.h>
 
+#include "../session/decode_backlog.h"
 #include "remoteflash/adaptive.h"
 #include "remoteflash/auth_limiter.h"
 #include "remoteflash/clock.h"
@@ -234,6 +235,85 @@ static void testDeadlineLossAndNacks() {
     CHECK(out.size() == 3 && out[1].frameId == 5 && out[2].frameId == 6);
     CHECK(!r.needKeyFrame());
     CHECK(r.lastDelivered() == 6u);
+}
+
+static void testLostVideoRepairGetsAnotherRoundTrip() {
+    Reassembler r;
+    std::vector<CompleteFrame> out;
+    std::vector<NackRequest> nacks;
+    std::atomic<uint64_t> seq{0};
+    constexpr uint64_t rttUs = 16'000;
+    constexpr uint64_t frameTimeoutUs = rttUs + 15'000;
+    g_now = 2'100'000;
+    feed(r, packetize(1, FrameType::Key, makeData(100, 1), seq).front(), out);
+    const auto f2 = packetize(2, FrameType::Delta, makeData(3 * kMaxVideoPayload, 2), seq);
+    feed(r, f2[0], out);
+    feed(r, f2[2], out);
+    feed(r, packetize(3, FrameType::Delta, makeData(100, 3), seq).front(), out);
+    feed(r, packetize(4, FrameType::Delta, makeData(100, 4), seq).front(), out);
+    feed(r, packetize(5, FrameType::Delta, makeData(100, 5), seq).front(), out);
+    r.expire(g_now, frameTimeoutUs);
+    r.collectNacks(g_now, rttUs, nacks);
+    CHECK(nacks.size() == 1 && nacks[0].bitmap == Datagram({0x02}));
+    nacks.clear();  // First NACK or repair is lost.
+    r.collectNacks(g_now + 18'000, rttUs, nacks);
+    CHECK(nacks.size() == 1 && nacks[0].bitmap == Datagram({0x02}));
+    r.expire(g_now + 32'000, frameTimeoutUs);
+    CHECK(!r.needKeyFrame() && r.lossEvents() == 0);
+    g_now += 34'000;
+    feed(r, f2[1], out);
+    CHECK(out.size() == 5 && r.lastDelivered() == 5u);
+    std::deque<CompleteFrame> decodeQueue;
+    const auto repaired = std::span(out).subspan(1);
+    CHECK(detail::queueDecodeBatch(decodeQueue, repaired));
+    CHECK(decodeQueue.size() == 4 && decodeQueue.front().frameId == 2 && decodeQueue.back().frameId == 5);
+    CHECK(!detail::queueDecodeBatch(decodeQueue, repaired) && decodeQueue.empty());
+
+    const auto f6 = packetize(6, FrameType::Delta, makeData(3 * kMaxVideoPayload, 6), seq);
+    feed(r, f6[0], out);
+    feed(r, f6[2], out);
+    r.expire(g_now, frameTimeoutUs);
+    nacks.clear();
+    r.collectNacks(g_now, rttUs, nacks);
+    nacks.clear();
+    r.collectNacks(g_now + 18'000, rttUs, nacks);
+    nacks.clear();
+    r.collectNacks(g_now + 36'000, rttUs, nacks);
+    r.expire(g_now + 40'000, frameTimeoutUs);
+    CHECK(r.needKeyFrame() && r.lossEvents() == 1);
+}
+
+static void testHighFpsVideoKeepsFramesDuringRepair() {
+    Reassembler r;
+    std::vector<CompleteFrame> out;
+    std::vector<NackRequest> nacks;
+    std::atomic<uint64_t> seq{0};
+    constexpr uint64_t rttUs = 75'000;
+    constexpr uint64_t startUs = 2'200'000;
+    g_now = startUs;
+    feed(r, packetize(1, FrameType::Key, makeData(100, 1), seq).front(), out);
+    const auto head = packetize(2, FrameType::Delta, makeData(3 * kMaxVideoPayload, 2), seq);
+    feed(r, head[0], out);
+    feed(r, head[2], out);
+    r.expire(g_now, 80'000);
+    r.collectNacks(g_now, rttUs, nacks);
+    CHECK(nacks.size() == 1 && nacks[0].frameId == 2);
+    for (uint32_t id = 3; id <= 20; ++id) {
+        g_now = startUs + (id - 2) * 1'000'000 / 120;
+        if (id == 12) {
+            nacks.clear();  // First repair was lost.
+            r.collectNacks(startUs + 77'000, rttUs, nacks);
+            CHECK(nacks.size() == 1 && nacks[0].frameId == 2);
+        }
+        const auto packets = packetize(id, FrameType::Delta, makeData(2 * kMaxVideoPayload, 3), seq);
+        feed(r, packets[0], out);
+        feed(r, packets[1], out);
+        r.expire(g_now, 80'000);
+    }
+    CHECK(out.size() == 1 && !r.needKeyFrame() && r.lossEvents() == 0);
+    g_now = startUs + 152'000;
+    feed(r, head[1], out);
+    CHECK(out.size() == 20 && r.lastDelivered() == 20u);
 }
 
 static void testInterleavedFrames() {
@@ -2944,6 +3024,8 @@ int main() {
     testWaitsForKeyFrame();
     testLossThenRecovery();
     testDeadlineLossAndNacks();
+    testLostVideoRepairGetsAnotherRoundTrip();
+    testHighFpsVideoKeepsFramesDuringRepair();
     testInterleavedFrames();
     testNacksDoNotRaceSerialization();
     testRejectsMalformed();

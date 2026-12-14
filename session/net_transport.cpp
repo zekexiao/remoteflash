@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdlib>
 
+#include "decode_backlog.h"
 #include "net_session.h"
 #include "remoteflash/clock.h"
 #include "remoteflash/log.h"
@@ -365,14 +366,9 @@ void StreamClient::NetSession::handleVideoRecord(Candidate& c, const uint8_t* bu
     pathProbe.running = false;  // a frame got through: the path is fine
     {
         std::lock_guard lk(client.queueMutex_);
-        for (auto& f : complete) {
-            if (client.queue_.size() >= kMaxBacklog) {
-                client.queue_.clear();
-                reassembler.reset();
-                ++client.stats.backlogDrops;
-                break;
-            }
-            client.queue_.push_back(std::move(f));
+        if (!detail::queueDecodeBatch(client.queue_, complete)) {
+            reassembler.reset();
+            ++client.stats.backlogDrops;
         }
     }
     complete.clear();

@@ -391,10 +391,6 @@ private:
     class NetSession;
     void netLoop();
 
-    // More than this many frames waiting for the decoder means we are falling
-    // behind: drop them all and resync on a key frame instead of adding delay.
-    static constexpr size_t kMaxBacklog = 3;
-
     UvSocket sock_;
     bool idMode_ = false;
     bool forceRelay_ = false;

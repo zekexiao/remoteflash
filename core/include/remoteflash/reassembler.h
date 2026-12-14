@@ -69,6 +69,7 @@ private:
         uint64_t arrivalEmaUs = 0;
         uint16_t highestSeen = 0;
         uint64_t lastNackUs = 0;
+        uint64_t repairUntilUs = 0;
         bool complete() const { return received == meta.fragCount; }
         bool absent(size_t i) const { return (missing[i / 8] & (1u << (i % 8))) != 0; }
         void markReceived(uint16_t i) {
@@ -84,9 +85,9 @@ private:
     void drain(std::vector<CompleteFrame>& out);
     void declareLoss();
 
-    // Bounded so memory stays small; at 120 fps this is over 100 ms of
-    // frames, enough slack for a retransmit round trip.
-    static constexpr size_t kMaxSlots = 16;
+    // Keep enough frames for the bounded retry window (up to 166 ms) at
+    // 120 fps, with slack for frame pacing and network jitter.
+    static constexpr size_t kMaxSlots = 24;
 
     std::map<uint32_t, Slot> slots_;
     std::optional<uint32_t> lastDelivered_;

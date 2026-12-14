@@ -140,37 +140,30 @@ void Reassembler::expire(uint64_t nowUs, uint64_t frameTimeoutUs) {
     // a key frame at a low bitrate) legitimately takes many milliseconds per
     // fragment to serialize, so the wait budget grows with the remaining
     // fragments instead of declaring loss mid-frame.
-    uint32_t head = 0;
-    bool haveHead = false;
-    uint64_t waitBudgetUs = frameTimeoutUs;
+    auto head = slots_.end();
     if (needKey_) {
-        for (const auto& [id, s] : slots_) {
-            if (!s.complete() && s.meta.type == FrameType::Key) {
-                head = id;
-                haveHead = true;
-                const uint64_t remaining = s.meta.fragCount > s.received ? s.meta.fragCount - s.received : 0;
-                waitBudgetUs += std::min<uint64_t>(s.arrivalEmaUs * remaining, 2'000'000);
-                break;
-            }
-        }
+        head = std::find_if(slots_.begin(), slots_.end(), [](const auto& entry) {
+            return !entry.second.complete() && entry.second.meta.type == FrameType::Key;
+        });
     } else if (lastDelivered_) {
-        if (auto it = slots_.find(*lastDelivered_ + 1); it != slots_.end() && !it->second.complete()) {
-            head = it->first;
-            haveHead = true;
-            const Slot& s = it->second;
-            const uint64_t remaining = s.meta.fragCount > s.received ? s.meta.fragCount - s.received : 0;
-            waitBudgetUs += std::min<uint64_t>(s.arrivalEmaUs * remaining, 2'000'000);
-        }
+        const auto next = slots_.find(*lastDelivered_ + 1);
+        if (next != slots_.end() && !next->second.complete())
+            head = next;
     }
 
-    if (!haveHead) {
+    if (head == slots_.end()) {
         headSinceUs_ = 0;
-    } else if (!headSinceUs_ || headId_ != head) {
-        headId_ = head;
+    } else if (!headSinceUs_ || headId_ != head->first) {
+        headId_ = head->first;
         headSinceUs_ = nowUs;
-    } else if (nowUs - headSinceUs_ > waitBudgetUs) {
-        declareLoss();
-        return;
+    } else {
+        const auto& s = head->second;
+        const uint64_t remaining = s.meta.fragCount - s.received;
+        const uint64_t waitBudgetUs = frameTimeoutUs + std::min<uint64_t>(s.arrivalEmaUs * remaining, 2'000'000);
+        if (nowUs - headSinceUs_ > waitBudgetUs && nowUs > s.repairUntilUs) {
+            declareLoss();
+            return;
+        }
     }
 
     // All fragments of the next frame lost: it can neither complete nor be
@@ -213,6 +206,10 @@ void Reassembler::collectNacks(uint64_t nowUs, uint64_t rttUs, std::vector<NackR
             req.bitmap[byte] &= static_cast<uint8_t>((1u << (s.highestSeen % 8)) - 1);
             std::fill(req.bitmap.begin() + byte + 1, req.bitmap.end(), 0);
         }
+        // Budget one retry if the first request or response is lost, without
+        // moving the deadline indefinitely as further NACKs are sent.
+        if (s.lastNackUs == 0)
+            s.repairUntilUs = nowUs + 2 * std::min<uint64_t>(interval, 82'000) + 2'000;
         s.lastNackUs = nowUs;
         out.push_back(std::move(req));
     }
