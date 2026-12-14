@@ -130,7 +130,14 @@
             <TextBlock Text="{x:Static loc:Strings.VirtualDisplayHint}" TextWrapping="Wrap" FontSize="12" />
           </StackPanel>
         </Border>
-        <controls:VirtualKeyboardView Name="KeyboardPanel" IsVisible="False" />
+        <Border Name="KeyboardPanelContainer" IsVisible="False" Background="{DynamicResource SessionBarBrush}"
+                BorderBrush="{DynamicResource SessionHairlineBrush}" BorderThickness="0,1,0,0" Padding="6">
+          <StackPanel>
+            <Button Name="CloseKeyboardPanelButton" Classes="chrome" Content="{x:Static loc:Strings.Close}"
+                    HorizontalAlignment="Right" Click="CloseKeyboardPanel_Click" />
+            <controls:VirtualKeyboardView Name="KeyboardPanel" />
+          </StackPanel>
+        </Border>
       </StackPanel>
 
       <!-- Phone toolbar: the actions a thumb needs while watching the picture.
@@ -140,9 +147,9 @@
         <Grid ColumnDefinitions="*,*,*,*,*">
           <Button Grid.Column="0" Classes="chrome" Content="{x:Static loc:Strings.Keyboard}" Click="Keyboard_Click" IsEnabled="{Binding CanUseIme}"
                   HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
-          <Button Grid.Column="1" Classes="chrome" Content="{x:Static loc:Strings.FullKeyboard}" Click="FullKeyboard_Click" IsEnabled="{Binding CanUseKeyboard}"
+          <Button Grid.Column="1" Name="FullKeyboardButton" Classes="chrome" Content="{x:Static loc:Strings.FullKeyboard}" Click="FullKeyboard_Click" IsEnabled="{Binding CanUseKeyboard}"
                   HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
-          <Button Grid.Column="2" Classes="chrome" Content="{x:Static loc:Strings.Shortcuts}" Click="Shortcuts_Click" IsEnabled="{Binding CanUseKeyboard}"
+          <Button Grid.Column="2" Name="ShortcutsButton" Classes="chrome" Content="{x:Static loc:Strings.Shortcuts}" Click="Shortcuts_Click" IsEnabled="{Binding CanUseKeyboard}"
                   HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
           <Button Grid.Column="3" Classes="chrome" Content="{x:Static loc:Strings.Clipboard}" Click="More_Click"
                   HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />

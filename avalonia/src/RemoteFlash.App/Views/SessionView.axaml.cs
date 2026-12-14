@@ -70,8 +70,6 @@ public partial class SessionView : UserControl
         if (OperatingSystem.IsAndroid() && TopLevel.GetTopLevel(this) is { } topLevel)
         {
             _topLevel = topLevel;
-            // The phone has no separate window, so the system back button
-            // closes the file transfer page first.
             topLevel.BackRequested += OnBackRequested;
             _transparencyFallback = topLevel.GetVisualDescendants().OfType<Border>()
                 .FirstOrDefault(border => border.Name == "PART_TransparencyFallback");
@@ -252,7 +250,7 @@ public partial class SessionView : UserControl
         {
             CloseMenus();
             UpdateKeyboardCapture();
-            if (Vm is { CanUseKeyboard: false }) KeyboardPanel.IsVisible = false;
+            if (Vm is { CanUseKeyboard: false }) HideKeyboardPanel();
         }
         if (e.PropertyName is nameof(SessionViewModel.SessionConnected) or nameof(SessionViewModel.PromptVisible))
         {
@@ -285,7 +283,7 @@ public partial class SessionView : UserControl
                 _heldUsages.Clear();
                 CloseIme();
                 CloseMenus();
-                KeyboardPanel.IsVisible = false;
+                HideKeyboardPanel();
                 SetKeyboardCapture(false);
             }
             else
@@ -1233,13 +1231,17 @@ public partial class SessionView : UserControl
 
     private void FullKeyboard_Click(object? sender, RoutedEventArgs e)
     {
-        ShowKeyboardPanel(shortcuts: false);
-        VideoArea.Focus();
+        ToggleKeyboardPanel(shortcuts: false);
     }
 
     private void Shortcuts_Click(object? sender, RoutedEventArgs e)
     {
-        ShowKeyboardPanel(shortcuts: true);
+        ToggleKeyboardPanel(shortcuts: true);
+    }
+
+    private void CloseKeyboardPanel_Click(object? sender, RoutedEventArgs e)
+    {
+        HideKeyboardPanel();
         VideoArea.Focus();
     }
 
@@ -1253,7 +1255,7 @@ public partial class SessionView : UserControl
         _suppressIme = true;
         ImeBox.Text = "";
         _suppressIme = false;
-        KeyboardPanel.IsVisible = false;
+        HideKeyboardPanel();
         SetKeyboardCapture(false);
         // Requesting focus from the UI thread after the click is what actually
         // raises the Android IME.
@@ -1282,14 +1284,23 @@ public partial class SessionView : UserControl
         UpdateKeyboardCapture();
     }
 
-    private void ShowKeyboardPanel(bool shortcuts)
+    private void ToggleKeyboardPanel(bool shortcuts)
     {
+        if (KeyboardPanelContainer.IsVisible && KeyboardPanel.ShowShortcuts == shortcuts)
+        {
+            HideKeyboardPanel();
+            VideoArea.Focus();
+            return;
+        }
+
         CloseIme();
         if (Vm is { } vm)
             KeyboardPanel.Session = vm.Session;
         KeyboardPanel.ShowShortcuts = shortcuts;
-        KeyboardPanel.IsVisible = true;
+        KeyboardPanelContainer.IsVisible = true;
     }
+
+    private void HideKeyboardPanel() => KeyboardPanelContainer.IsVisible = false;
 
     private void ImeBox_TextChanged(object? sender, TextChangedEventArgs e)
     {
@@ -1344,13 +1355,23 @@ public partial class SessionView : UserControl
 
     private void CloseFileTransfer_Click(object? sender, RoutedEventArgs e) => Vm?.CloseFileTransfer();
 
-    // The phone has no separate window, so the system back button closes the
-    // file transfer page before it leaves the app.
-    private void OnBackRequested(object? sender, RoutedEventArgs e)
+    internal void OnBackRequested(object? sender, RoutedEventArgs e)
     {
-        if (Vm is not { FileTransferVisible: true } vm)
+        if (e.Handled || !IsEffectivelyVisible)
             return;
-        vm.CloseFileTransfer();
+        if (Vm is { FileTransferVisible: true } vm)
+        {
+            vm.CloseFileTransfer();
+        }
+        else if (KeyboardPanelContainer.IsVisible)
+        {
+            HideKeyboardPanel();
+            VideoArea.Focus();
+        }
+        else
+        {
+            return;
+        }
         e.Handled = true;
     }
 
