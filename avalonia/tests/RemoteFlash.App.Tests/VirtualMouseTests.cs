@@ -225,7 +225,8 @@ public sealed class VirtualMouseTests
         var panel = new VirtualMouseView { HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
         var window = new Window { Width = 800, Height = 400, Content = panel };
         window.Show();
-        window.UpdateLayout();
+        panel.Measure(Size.Infinity);
+        panel.Arrange(new Rect(panel.DesiredSize));
         Assert.True(panel.Bounds.Height > 100);
         var area = new Size(800, 400);
         var gap = VirtualMouseView.Gap;

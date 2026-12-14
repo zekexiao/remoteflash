@@ -23,8 +23,8 @@ public sealed class VirtualMouseView : UserControl
     private static readonly IBrush TextBrush = new SolidColorBrush(Color.Parse("#F2FFFFFF"));
     private static readonly IBrush MarkBrush = new SolidColorBrush(Color.Parse("#80FFFFFF"));
     private static readonly Geometry MoveGlyph = Geometry.Parse(
-        "M0,-12 L-4,-7 L4,-7 Z M0,12 L-4,7 L4,7 Z M-12,0 L-7,-4 L-7,4 Z M12,0 L7,-4 L7,4 Z " +
-        "M-1,-7 L1,-7 L1,7 L-1,7 Z M-7,-1 L7,-1 L7,1 L-7,1 Z");
+        "M12,0 L8,5 L16,5 Z M12,24 L8,19 L16,19 Z M0,12 L5,8 L5,16 Z M24,12 L19,8 L19,16 Z " +
+        "M11,5 L13,5 L13,19 L11,19 Z M5,11 L19,11 L19,13 L5,13 Z");
 
     private readonly ScaleTransform _scale = new();
     private readonly TranslateTransform _offset = new();
@@ -61,8 +61,8 @@ public sealed class VirtualMouseView : UserControl
 
         var grid = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("52,56,52"),
-            RowDefinitions = new RowDefinitions("50,50"),
+            ColumnDefinitions = new ColumnDefinitions("40,104,40"),
+            RowDefinitions = new RowDefinitions("68,32"),
             ColumnSpacing = 4,
             RowSpacing = 4,
         };
@@ -176,7 +176,7 @@ public sealed class VirtualMouseView : UserControl
             Child = new TextBlock
             {
                 Text = label,
-                FontSize = 13,
+                FontSize = 12,
                 Foreground = TextBrush,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
@@ -212,7 +212,7 @@ public sealed class VirtualMouseView : UserControl
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        for (var i = 0; i < 5; i++)
+        for (var i = 0; i < 3; i++)
             ridges.Children.Add(new Rectangle { Width = 12, Height = 2, Fill = MarkBrush });
 
         var wheel = new Border
