@@ -110,7 +110,7 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Verify release assets
+      - name: Verify release assets and create stable download names
         working-directory: dist
         env:
           VERSION: ${{ needs.verify.outputs.version }}
@@ -119,6 +119,9 @@ jobs:
             asset="remoteflash-${VERSION}-${suffix}"
             test -s "$asset"
             sha256sum -c "$asset.sha256"
+            stable="remoteflash-${suffix}"
+            cp "$asset" "$stable"
+            sha256sum "$stable" > "$stable.sha256"
           done
 
       - name: Publish GitHub release
