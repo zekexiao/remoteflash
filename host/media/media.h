@@ -163,6 +163,7 @@ public:
     virtual bool poll(const Output& output) = 0;
     virtual int inFlight() const = 0;
     virtual bool supportsRuntimeBitrate() const = 0;
+    virtual bool runtimeBitrateMayForceKey() const { return false; }
     virtual bool setBitrate(int64_t bitrate) = 0;
     virtual const std::string& name() const = 0;
 };

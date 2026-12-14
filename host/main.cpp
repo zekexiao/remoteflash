@@ -722,7 +722,7 @@ struct HostPipeline {
     void resetEncoder() {
         lastFrame.reset();
         lastRoi.clear();
-        detailRefresh.reset();
+        detailRefresh.encoderReopened();
         detailRefreshTs = 0;
         encoder->close();
         converter->reset();
@@ -815,6 +815,8 @@ struct HostPipeline {
             if (targetBitrate != encoderBitrate && encoder->setBitrate(static_cast<int64_t>(targetBitrate))) {
                 // NVENC reconfigures in place (and emits IDR itself), avoiding
                 // the keyframe churn of a full encoder reopen.
+                if (encoder->runtimeBitrateMayForceKey())
+                    detailRefresh.bitrateChangeMayForceKey(now);
                 encoderBitrate = targetBitrate;
                 lastEncoderReinitUs = now;
                 remoteflash::log::info("encoder bitrate adapted: %.1f Mbps\n",
@@ -1102,8 +1104,10 @@ struct HostPipeline {
                                        data.size());
                 detailRefreshTs = 0;
             }
-            if (key && !data.empty() && policyGeneration) {
-                state.encodedKey(policyGeneration);
+            if (key && !data.empty()) {
+                detailRefresh.encodedKey(captureTsUs);
+                if (policyGeneration)
+                    state.encodedKey(policyGeneration);
             }
             sendPacket(data, key, captureTsUs, stillRefresh, targets);
         };

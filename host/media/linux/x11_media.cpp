@@ -558,6 +558,7 @@ public:
 
     int inFlight() const override { return static_cast<int>(pts_ - received_); }
     bool supportsRuntimeBitrate() const override { return kind_ == EncoderKind::Nvenc || kind_ == EncoderKind::X264; }
+    bool runtimeBitrateMayForceKey() const override { return kind_ == EncoderKind::Nvenc; }
 
     bool setBitrate(int64_t bitrate) override {
         if (!ctx_ || !supportsRuntimeBitrate() || bitrate <= 0)

@@ -130,8 +130,21 @@ public:
         armed_ = false;
     }
 
+    void bitrateChangeMayForceKey(uint64_t now) { pendingBitrateKeyUs_ = now; }
+
+    void encodedKey(uint64_t captureTsUs) {
+        if (captureTsUs > pendingBitrateKeyUs_)
+            pendingBitrateKeyUs_ = 0;
+    }
+
+    void encoderReopened() {
+        reset();
+        pendingBitrateKeyUs_ = 0;
+    }
+
     bool take(uint64_t now, bool ready) {
-        if (!ready || !armed_ || now - lastChange_ < idleUs || (lastRefresh_ && now - lastRefresh_ < cooldownUs))
+        if (!ready || pendingBitrateKeyUs_ || !armed_ || now - lastChange_ < idleUs ||
+            (lastRefresh_ && now - lastRefresh_ < cooldownUs))
             return false;
         reset();
         lastRefresh_ = now;
@@ -141,6 +154,7 @@ public:
 private:
     uint64_t lastChange_ = 0;
     uint64_t lastRefresh_ = 0;
+    uint64_t pendingBitrateKeyUs_ = 0;
     bool armed_ = false;
 };
 

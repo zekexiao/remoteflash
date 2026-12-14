@@ -30,6 +30,7 @@ public:
     bool poll(const Output& output) override;
     int inFlight() const override { return static_cast<int>(timestampCount_); }
     bool supportsRuntimeBitrate() const override;
+    bool runtimeBitrateMayForceKey() const override { return supportsRuntimeBitrate(); }
     bool setBitrate(int64_t bitrate) override;
     const std::string& name() const override { return name_; }
 

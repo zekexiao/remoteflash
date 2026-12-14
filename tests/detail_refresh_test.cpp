@@ -76,6 +76,24 @@ void testRefreshBitrate() {
     CHECK(!canRefreshAtBitrate(3'900'000, 4'000'000, 3'900'000));
 }
 
+void testDeferredBitrateKey() {
+    DetailRefresh refresh;
+    refresh.captured(100'000, true);
+    refresh.captured(200'000, true);
+    refresh.bitrateChangeMayForceKey(250'000);
+    CHECK(!refresh.take(500'000, true));
+    refresh.encodedKey(200'000);
+    CHECK(!refresh.take(500'000, true));
+    refresh.encodedKey(260'000);
+    CHECK(refresh.take(500'000, true));
+
+    refresh.bitrateChangeMayForceKey(1'000'000);
+    refresh.encoderReopened();
+    refresh.captured(2'500'000, true);
+    refresh.captured(2'600'000, true);
+    CHECK(refresh.take(2'900'000, true));
+}
+
 void testMergeAndBudget() {
     const std::array damage{DamageRect{0, 0, 16, 16}, DamageRect{32, 0, 48, 16}, DamageRect{14, 1, 33, 20}};
     const auto merged = makeDesktopRoi(damage, 256, 256, 256, 256);
@@ -98,6 +116,7 @@ void testMergeAndBudget() {
 int main() {
     testRefresh();
     testRefreshBitrate();
+    testDeferredBitrateKey();
     testRoi();
     testMergeAndBudget();
     return failures ? 1 : 0;
