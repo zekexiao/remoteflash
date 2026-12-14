@@ -563,7 +563,7 @@ void FileBrowser::pumpDownloads(uint64_t sessionId, FileBrowserTransport& tx) {
         // A transfer that the client neither confirms nor cancels is dropped
         // after a minute, so a vanished client does not keep a handle open.
         const bool waiting = !entry->second.paused && !tx.readyForData(1);
-        const bool stale = transferExpired(entry->second.paused,entry->second.lastTouchedUs,now,waiting);
+        const bool stale = transferExpired(entry->second.paused, entry->second.lastTouchedUs, now, waiting);
         if (entry->second.failed || stale) {
             if (stale)
                 remoteflash::log::warn("file browser: download of %s timed out\n", entry->second.displayName.c_str());

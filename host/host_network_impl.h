@@ -147,7 +147,8 @@ public:
                (usage.ready(session.route, false, nowUs()) && usage.permits(policy, session.batchBytes, bytes));
     }
     bool queueMessage(std::span<const uint8_t> msg) override {
-        if (session.activePath->ch.rtx.inFlight() >= 8) return false;
+        if (session.activePath->ch.rtx.inFlight() >= 8)
+            return false;
         if (session.grant && msg.front() == static_cast<uint8_t>(ReliableApp::FileData)) {
             const auto bytes = msg.size() - 1 - kFileDataHeaderSize;
             session.activityUs = nowUs();

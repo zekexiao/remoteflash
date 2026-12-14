@@ -299,8 +299,8 @@ void StreamClient::NetSession::pumpManagedLease() {
     const auto ticket = client.sessionGrantSnapshot();
     SessionGrant previous, next;
     if (!parseSessionGrant(ticket, next) || !parseSessionGrant(managedGrant, previous) || previous.jti != next.jti ||
-        previous.actor != next.actor || previous.controller != next.controller || previous.permissions != next.permissions ||
-        next.expires <= previous.expires)
+        previous.actor != next.actor || previous.controller != next.controller ||
+        previous.permissions != next.permissions || next.expires <= previous.expires)
         return;
     SessionGrantBytes bytes{};
     std::copy(ticket.begin(), ticket.end(), bytes.begin());

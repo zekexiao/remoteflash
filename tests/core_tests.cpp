@@ -1533,8 +1533,9 @@ static void testV3AppMessages() {
 
     // MediaInfo fixes the host's ceilings and chroma bits.
     const uint8_t expectMedia[] = {11, 3, 7, 144, 0, 35, 0, 0xac, 0x8a, 0, 0, 5};
-    MediaInfoMsg info{kCodecCapH264 | kCodecCapHevc, kChromaCapYuv420 | kChromaCapYuv444 | kChromaCapGray, 144, 35,
-                      35500, kMediaOriginal | kMediaCustomFps};
+    MediaInfoMsg info{
+        kCodecCapH264 | kCodecCapHevc,   kChromaCapYuv420 | kChromaCapYuv444 | kChromaCapGray, 144, 35, 35500,
+        kMediaOriginal | kMediaCustomFps};
     CHECK(MediaInfoMsg{}.policyOptions == 7 && MediaInfoMsg{}.maxVideoKbps == 0);
     CHECK(!buildMediaInfo({msg, 11}, info));
     n = buildMediaInfo(msg, info);
@@ -2804,13 +2805,16 @@ static void testResourcePolicyWire() {
     CHECK(!p.install(bytes, wrong, 110));
     CHECK(p.install(bytes, binding, 110) && p.install(bytes, binding, 111));
     int applications = 0;
-    auto apply = [&](const ResourcePolicy&) { ++applications; return true; };
-    CHECK(p.applyAuthenticated(bytes,binding,111,0,apply) == true);
+    auto apply = [&](const ResourcePolicy&) {
+        ++applications;
+        return true;
+    };
+    CHECK(p.applyAuthenticated(bytes, binding, 111, 0, apply) == true);
     auto forged = bytes;
     forged.back() ^= 1;
-    CHECK(!p.applyAuthenticated(forged,binding,111,0,apply).has_value());
+    CHECK(!p.applyAuthenticated(forged, binding, 111, 0, apply).has_value());
     CHECK(applications == 1);
-    CHECK(p.applyAuthenticated(bytes,binding,111,0,[](const auto&) { return false; }) == false);
+    CHECK(p.applyAuthenticated(bytes, binding, 111, 0, [](const auto&) { return false; }) == false);
     CHECK(p.serial == 91 && p.paths[2].video == 750 && p.paths[2].fps == 24);
     auto ack = ResourcePolicy::acknowledgement(bytes, host.sk, true);
     CHECK(std::memcmp(ack.data(),

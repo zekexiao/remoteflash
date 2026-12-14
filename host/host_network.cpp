@@ -41,7 +41,7 @@ bool HostNetwork::policyAllows(const HostSession& s, uint64_t now) const {
         return true;
     const auto caps = s.activePath->hello.codecCaps;
     if (fileBudget.failed || failedSerial == policy.serial || !policy.live(relay::authNowSec()) ||
-        !policy.has(P::Accept) || !policy.videoEnabled(s.route) || !policy.clientCompatible(mediaInfo,s.route,caps) ||
+        !policy.has(P::Accept) || !policy.videoEnabled(s.route) || !policy.clientCompatible(mediaInfo, s.route, caps) ||
         (now - s.openedUs) / 1'000'000 >= policy.limits[P::Duration] ||
         (now - s.activityUs) / 1'000'000 >= policy.limits[P::Idle])
         return false;
@@ -511,20 +511,25 @@ void HostNetwork::housekeeping() {
 
     // The file browser advances its listings and downloads here: the work
     // per tick is bounded, so the network loop keeps its latency.
-    visitSessionsSafely(sessions, [&](HostSession& value) {
-        auto* s = &value;
-        if (!s->activePath || s->activePath->drop) return;
-        if (!s->uploads.empty() && fileBudget.ready(s->route, true, now) && s->activePath->ch.rtx.inFlight() < 8) {
-            auto item = std::move(s->uploads.front());
-            s->uploads.pop_front();
-            sendTo(*s->activePath, item.ack, true);
-            handleFileMessage(*s, item.message, false);
-        }
-    }, [&](HostSession& s) {
-        if (!s.activePath || s.activePath->drop) return;
-        SessionFileTransport tx(s, policy, fileBudget);
-        browser.pump(s.id, tx);
-    });
+    visitSessionsSafely(
+        sessions,
+        [&](HostSession& value) {
+            auto* s = &value;
+            if (!s->activePath || s->activePath->drop)
+                return;
+            if (!s->uploads.empty() && fileBudget.ready(s->route, true, now) && s->activePath->ch.rtx.inFlight() < 8) {
+                auto item = std::move(s->uploads.front());
+                s->uploads.pop_front();
+                sendTo(*s->activePath, item.ack, true);
+                handleFileMessage(*s, item.message, false);
+            }
+        },
+        [&](HostSession& s) {
+            if (!s.activePath || s.activePath->drop)
+                return;
+            SessionFileTransport tx(s, policy, fileBudget);
+            browser.pump(s.id, tx);
+        });
 
     {
         uint64_t currentHostInfoRev = 0;
@@ -550,9 +555,11 @@ void HostNetwork::housekeeping() {
             const uint64_t ttl = it->second.retiredAtUs != 0 ? kRetiredFileTtlUs : kLiveFileTtlUs;
             bool budgetWaiting = false;
             for (const auto& s : sessions)
-                if (!it->second.retiredAtUs && uploadOwner(s->nonce,s->id) == it->second.owner &&
-                    !fileBudget.ready(s->route,true,now)) budgetWaiting = true;
-            if (budgetWaiting && !it->second.retiredAtUs) it->second.lastTouchedUs = now;
+                if (!it->second.retiredAtUs && uploadOwner(s->nonce, s->id) == it->second.owner &&
+                    !fileBudget.ready(s->route, true, now))
+                    budgetWaiting = true;
+            if (budgetWaiting && !it->second.retiredAtUs)
+                it->second.lastTouchedUs = now;
             if (!budgetWaiting && now - it->second.lastTouchedUs > ttl) {
                 if (it->second.received == it->second.chunkCount)
                     remoteflash::log::debug("file transfer: %s completion record expired\n",

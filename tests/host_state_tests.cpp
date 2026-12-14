@@ -862,21 +862,23 @@ void testVideoRetransmitHistory() {
     auto budget = std::make_shared<VideoBudget>();
     budget->rate = 8;
     budget->next = UINT64_MAX;
-    CHECK(store.retransmit(127,9,mask,{},socket,1,seq,{},b,budget) == 0);
+    CHECK(store.retransmit(127, 9, mask, {}, socket, 1, seq, {}, b, budget) == 0);
     budget->next = 0;
-    CHECK(store.retransmit(127,9,mask,{},socket,1,seq,{},b,budget) == 1);
-    CHECK(!budget->reserve(100,nowUs()));
+    CHECK(store.retransmit(127, 9, mask, {}, socket, 1, seq, {}, b, budget) == 1);
+    CHECK(!budget->reserve(100, nowUs()));
     budget->next = 0;
     uint64_t logicalTime = 1;
     unsigned packets = 0;
-    CHECK(packetizeFrame({128},data,1,seq,[&](std::span<uint8_t> packet) {
-        logicalTime = std::max(logicalTime,budget->next);
-        CHECK(budget->reserve(packet.size()+kAeadTagSize,logicalTime));
-        CHECK(!budget->reserve(1,logicalTime));
-        ++packets;
-    },4));
+    CHECK(packetizeFrame(
+        {128}, data, 1, seq,
+        [&](std::span<uint8_t> packet) {
+            logicalTime = std::max(logicalTime, budget->next);
+            CHECK(budget->reserve(packet.size() + kAeadTagSize, logicalTime));
+            CHECK(!budget->reserve(1, logicalTime));
+            ++packets;
+        },
+        4));
     CHECK(packets > 9); // data plus FEC, every packet consumed the same budget
-
 }
 
 void testFileBrowserHeldBack() {
@@ -992,47 +994,56 @@ static void testResourceLimits() {
 int main() {
     testResourceLimits();
     uint64_t touched = 1;
-    CHECK(!transferExpired(false,touched,459'000'000,true));
+    CHECK(!transferExpired(false, touched, 459'000'000, true));
     CHECK(touched == 459'000'000);
-    CHECK(!transferExpired(false,touched,459'000'001,false));
-    CHECK(transferExpired(false,touched,520'000'001,false));
-    struct TestSession { uint64_t id; };
+    CHECK(!transferExpired(false, touched, 459'000'001, false));
+    CHECK(transferExpired(false, touched, 520'000'001, false));
+    struct TestSession {
+        uint64_t id;
+    };
     std::vector<std::unique_ptr<TestSession>> staging;
     staging.push_back(std::make_unique<TestSession>(TestSession{1}));
     staging.push_back(std::make_unique<TestSession>(TestSession{2}));
     int after = 0;
-    visitSessionsSafely(staging,[&](auto& s) {
-        if (s.id == 1) staging.erase(staging.begin());
-    },[&](auto& s) { CHECK(s.id == 2); ++after; });
+    visitSessionsSafely(
+        staging,
+        [&](auto& s) {
+            if (s.id == 1)
+                staging.erase(staging.begin());
+        },
+        [&](auto& s) {
+            CHECK(s.id == 2);
+            ++after;
+        });
     CHECK(after == 1);
     ResourcePolicy isolated;
     isolated.flags &= ~(1u << ResourcePolicy::H264);
-    MediaInfoMsg hostInfo{kCodecCapH264 | kCodecCapHevc,kChromaCapYuv420,60,0};
-    CHECK(!isolated.clientCompatible(hostInfo,0,kCodecCapH264));
-    CHECK(isolated.clientCompatible(hostInfo,0,kCodecCapHevc));
+    MediaInfoMsg hostInfo{kCodecCapH264 | kCodecCapHevc, kChromaCapYuv420, 60, 0};
+    CHECK(!isolated.clientCompatible(hostInfo, 0, kCodecCapH264));
+    CHECK(isolated.clientCompatible(hostInfo, 0, kCodecCapHevc));
     ClientState recovery;
     recovery.policyGeneration = 4;
     recovery.mediaFailedGeneration = 4;
     recovery.captureLost(100);
-    CHECK(!recovery.mediaResultAt(true,true,10'000'099).has_value());
-    CHECK(recovery.mediaResultAt(true,false,10'000'100) == false);
+    CHECK(!recovery.mediaResultAt(true, true, 10'000'099).has_value());
+    CHECK(recovery.mediaResultAt(true, false, 10'000'100) == false);
     recovery.encodedKey(3);
     CHECK(recovery.mediaFailedGeneration == 4);
     recovery.encodedKey(4);
-    CHECK(recovery.mediaResultAt(true,false,10'000'101) == true);
+    CHECK(recovery.mediaResultAt(true, false, 10'000'101) == true);
     CHECK(recovery.mediaFailedGeneration == 0);
-    CHECK(!downloadStale(true,0,30ull*60*1'000'000));
-    CHECK(downloadStale(true,0,30ull*60*1'000'000+1));
-    CHECK(!downloadStale(false,0,459'000'000,true));
-    CHECK(downloadStale(false,0,459'000'000,false));
+    CHECK(!downloadStale(true, 0, 30ull * 60 * 1'000'000));
+    CHECK(downloadStale(true, 0, 30ull * 60 * 1'000'000 + 1));
+    CHECK(!downloadStale(false, 0, 459'000'000, true));
+    CHECK(downloadStale(false, 0, 459'000'000, false));
     VideoBudget sharedBudget;
     sharedBudget.rate = 8000;
-    CHECK(sharedBudget.reserve(1000,1000));
-    CHECK(!sharedBudget.reserve(1000,1001));
-    CHECK(!sharedBudget.reserve(1000,1000999));
-    CHECK(sharedBudget.reserve(1000,1001000));
+    CHECK(sharedBudget.reserve(1000, 1000));
+    CHECK(!sharedBudget.reserve(1000, 1001));
+    CHECK(!sharedBudget.reserve(1000, 1000999));
+    CHECK(sharedBudget.reserve(1000, 1001000));
     sharedBudget.rate = 0;
-    CHECK(!sharedBudget.reserve(1,2000000));
+    CHECK(!sharedBudget.reserve(1, 2000000));
     EndedGrants ledger, restarted;
     const auto path = (makeTempDir() / "ended").string();
     relay::Jti a{}, b{};

@@ -216,13 +216,13 @@ void serviceCredits(uv_timer_t* timer) {
                 for (int direction : {0, 1}) {
                     auto& target = *targets[direction];
                     auto& progress = pair.progress[direction];
-                    if (!target.inflightBytes) progress.stalled = {};
+                    if (!target.inflightBytes)
+                        progress.stalled = {};
                     else if (progress.stalled == Clock::time_point{} ||
                              progress.completed != target.completedWriteBytes)
                         progress.stalled = now;
                     progress.completed = target.completedWriteBytes;
-                    if (progress.stalled != Clock::time_point{} &&
-                        now - progress.stalled >= std::chrono::seconds(15))
+                    if (progress.stalled != Clock::time_point{} && now - progress.stalled >= std::chrono::seconds(15))
                         relayd::tcpClose(*pair.first);
                 }
                 if (credit.blocked != Clock::time_point{} && now - credit.blocked >= std::chrono::seconds(10))

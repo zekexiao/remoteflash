@@ -842,7 +842,8 @@ struct HostPipeline {
             cfg.vendorId = captureFormat.vendorId;
             if (!openEncoder(cfg)) {
                 remoteflash::log::error("failed to set up the encode pipeline, retrying\n");
-                if (policyGeneration && !state.captureRecoveryUntilUs.load()) state.mediaFailedGeneration.store(policyGeneration);
+                if (policyGeneration && !state.captureRecoveryUntilUs.load())
+                    state.mediaFailedGeneration.store(policyGeneration);
                 sleepMs(1000);
                 return false;
             }
@@ -952,8 +953,9 @@ struct HostPipeline {
                 for (const auto& t : pf.targets) {
                     if (t.media.codecCaps != 0 && !(t.media.codecCaps & codecBit))
                         continue;
-                    while (!t.budget->reserve(d.size() + kAeadTagSize,nowUs())) {
-                        if (sendStop.load() || pf.policyGeneration != state.policyGeneration.load()) return;
+                    while (!t.budget->reserve(d.size() + kAeadTagSize, nowUs())) {
+                        if (sendStop.load() || pf.policyGeneration != state.policyGeneration.load())
+                            return;
                         sleepMs(1);
                     }
                     const uint64_t seq = t.videoSeq->fetch_add(1, std::memory_order_relaxed);
