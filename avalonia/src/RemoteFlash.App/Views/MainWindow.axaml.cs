@@ -13,15 +13,22 @@ public partial class MainWindow : Window
 
     protected override void OnClosing(WindowClosingEventArgs e)
     {
-        if (!_exitRequested && OperatingSystem.IsWindows())
+        if (HidesToTray(e.CloseReason, _exitRequested, OperatingSystem.IsWindows()))
         {
-            // Close keeps the share/session alive; the tray owns the real exit.
             e.Cancel = true;
             Hide();
             return;
         }
         base.OnClosing(e);
     }
+
+    // The close button keeps the share/session alive and the tray owns the real
+    // exit. Shutdown requests (logoff, or Restart Manager closing the app for an
+    // installer or uninstaller) must go through, or Windows reports the client
+    // as refusing to close.
+    internal static bool HidesToTray(WindowCloseReason reason, bool exitRequested, bool isWindows) =>
+        isWindows && !exitRequested &&
+        reason is not (WindowCloseReason.ApplicationShutdown or WindowCloseReason.OSShutdown);
 
     public void ShowFromTray()
     {

@@ -85,6 +85,66 @@ Filename: "{app}\remoteflash.exe"; Description: "{cm:LaunchProgram,{#AppName}}";
 Filename: "{app}\remoteflash_service.exe"; Parameters: "--uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveRemoteFlashService"
 
 [Code]
+const
+  SYNCHRONIZE = $00100000;
+  EVENT_MODIFY_STATE = $0002;
+  // Named objects owned by the running client (RemoteFlash.Desktop/SingleInstance.cs).
+  ClientMutexName = 'Local\remoteflash-avalonia';
+  ClientQuitEventName = 'Local\remoteflash-avalonia-quit';
+
+function RfOpenEvent(DesiredAccess: DWORD; InheritHandle: BOOL; Name: String): THandle;
+  external 'OpenEventW@kernel32.dll stdcall';
+function RfOpenMutex(DesiredAccess: DWORD; InheritHandle: BOOL; Name: String): THandle;
+  external 'OpenMutexW@kernel32.dll stdcall';
+function RfSetEvent(Event: THandle): BOOL;
+  external 'SetEvent@kernel32.dll stdcall';
+function RfCloseHandle(Handle: THandle): BOOL;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+function ClientRunning(): Boolean;
+var
+  Mutex: THandle;
+begin
+  Mutex := RfOpenMutex(SYNCHRONIZE, False, ClientMutexName);
+  Result := Mutex <> 0;
+  if Result then
+    RfCloseHandle(Mutex);
+end;
+
+// Asks this user's running client to exit the same way the tray's Quit does,
+// so the share and sessions shut down cleanly before files are removed. The
+// uninstaller has no Restart Manager support, so this is its only way to close
+// the client; Setup also falls back to CloseApplications.
+procedure CloseRunningClient();
+var
+  QuitEvent: THandle;
+  Waited: Integer;
+begin
+  QuitEvent := RfOpenEvent(EVENT_MODIFY_STATE, False, ClientQuitEventName);
+  if QuitEvent = 0 then
+    Exit;
+  RfSetEvent(QuitEvent);
+  RfCloseHandle(QuitEvent);
+  Waited := 0;
+  while ClientRunning() and (Waited < 10000) do
+  begin
+    Sleep(200);
+    Waited := Waited + 200;
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  CloseRunningClient();
+  Result := '';
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+    CloseRunningClient();
+end;
+
 procedure StopServiceBeforeInstall();
 var
   ResultCode: Integer;
