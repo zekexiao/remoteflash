@@ -80,8 +80,8 @@
       <Setter Property="Background" Value="Transparent" />
     </Style>
     <Style Selector="Grid.phone Button, Grid.phone ComboBox, Grid.phone TextBox, Grid.phone ToggleSwitch">
-      <Setter Property="MinHeight" Value="40" />
-      <Setter Property="Height" Value="40" />
+      <Setter Property="MinHeight" Value="44" />
+      <Setter Property="Height" Value="44" />
     </Style>
     <Style Selector="WrapPanel > Button">
       <Setter Property="Margin" Value="0,0,8,8" />
@@ -173,7 +173,7 @@
                   <TextBlock Text="{x:Static loc:Strings.LanguageRestartRequired}" Classes="secondary"
                              TextWrapping="Wrap" IsVisible="{Binding LanguageRestartRequired}" />
                 </StackPanel>
-                <ComboBox Grid.Column="1" MinWidth="150" VerticalAlignment="Center"
+                <ComboBox Grid.Column="1" VerticalAlignment="Center"
                           ItemsSource="{Binding LanguageOptions}" SelectedIndex="{Binding SelectedLanguage, Mode=TwoWay}" />
               </Grid>
             </Border>
@@ -189,7 +189,7 @@
               <StackPanel Spacing="12">
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="14">
                   <TextBlock Text="{x:Static loc:Strings.DefaultQuality}" Classes="subtitle" VerticalAlignment="Center" />
-                  <ComboBox Grid.Column="1" MinWidth="150" VerticalAlignment="Center"
+                  <ComboBox Grid.Column="1" VerticalAlignment="Center"
                             ItemsSource="{Binding Main.RemoteSession.QualityOptions}" SelectedIndex="{Binding DefaultQuality, Mode=TwoWay}" />
                 </Grid>
 
@@ -278,9 +278,9 @@
                   <TextBlock Text="{Binding AccountServer}" Classes="secondary" TextTrimming="CharacterEllipsis" />
                 </StackPanel>
                 <StackPanel Grid.Column="2" Spacing="6" VerticalAlignment="Center">
-                  <Button Content="{x:Static loc:Strings.RefreshDevices}" Classes="ghost sm" Command="{Binding RefreshAccountDevicesCommand}"
+                  <Button Content="{x:Static loc:Strings.RefreshDevices}" Classes="ghost sm" HorizontalAlignment="Stretch" Command="{Binding RefreshAccountDevicesCommand}"
                           IsEnabled="{Binding !AccountBusy}" />
-                  <Button Content="{x:Static loc:Strings.SignOut}" Classes="danger sm" Command="{Binding LogoutAccountCommand}"
+                  <Button Content="{x:Static loc:Strings.SignOut}" Classes="danger sm" HorizontalAlignment="Stretch" Command="{Binding LogoutAccountCommand}"
                           IsEnabled="{Binding !AccountBusy}" />
                 </StackPanel>
               </Grid>
@@ -360,17 +360,20 @@
                             Margin="0,0,-12,0" IsChecked="{Binding UseServer}"
                             AutomationProperties.Name="{x:Static loc:Strings.UseServerForDeviceId}" />
             </Grid>
-            <ComboBox IsVisible="{Binding UseServer}" SelectedIndex="{Binding ServerTypeSelection}"
-                      PlaceholderText="{x:Static loc:Strings.ServerType}">
-              <ComboBoxItem Content="{x:Static loc:Strings.ConnectionModeForward}" />
-              <ComboBoxItem Content="{x:Static loc:Strings.ConnectionModeEnterprise}" />
-            </ComboBox>
+            <Grid ColumnDefinitions="*,Auto" MinHeight="56" IsVisible="{Binding UseServer}">
+              <TextBlock Text="{x:Static loc:Strings.ServerType}" Classes="section" />
+              <ComboBox Grid.Column="1" SelectedIndex="{Binding ServerTypeSelection}"
+                        PlaceholderText="{x:Static loc:Strings.ServerType}">
+                <ComboBoxItem Content="{x:Static loc:Strings.ConnectionModeForward}" />
+                <ComboBoxItem Content="{x:Static loc:Strings.ConnectionModeEnterprise}" />
+              </ComboBox>
+            </Grid>
             <TextBlock IsVisible="{Binding UseServer}" Text="{Binding CapabilityText}" Classes="secondary" TextWrapping="Wrap" />
 
             <StackPanel Spacing="6" IsVisible="{Binding ShowRelayLinkInput}">
               <TextBlock Text="{x:Static loc:Strings.RelayConnectionStringHelp}" Classes="section" />
               <WrapPanel>
-                <TextBox Margin="0,0,8,8" Text="{Binding RelayLinkInput}" PasswordChar="●"
+                <TextBox Margin="0,0,8,8" HorizontalAlignment="Left" Text="{Binding RelayLinkInput}" PasswordChar="●"
                          PlaceholderText="{x:Static loc:Strings.RelayConnectionStringExample}" />
                 <Button Content="{x:Static loc:Strings.Paste}" Click="PasteRelayLink_Click" />
                 <Button Content="{x:Static loc:Strings.FillIn}" Command="{Binding ApplyRelayLinkFromInputCommand}" />
@@ -385,16 +388,16 @@
               <TextBlock Text="{x:Static loc:Strings.RegistrationLink}" Classes="section" />
               <TextBlock Text="{x:Static loc:Strings.RegistrationLinkHelp}" Classes="muted" TextWrapping="Wrap" />
               <WrapPanel>
-                <TextBox Margin="0,0,8,8" Text="{Binding JoinLinkInput}" PasswordChar="●"
+                <TextBox Margin="0,0,8,8" HorizontalAlignment="Left" Text="{Binding JoinLinkInput}" PasswordChar="●"
                          PlaceholderText="{x:Static loc:Strings.RegistrationLinkExample}" />
                 <Button Content="{x:Static loc:Strings.JoinServer}" Classes="primary"
                          Command="{Binding JoinServerCommand}" IsEnabled="{Binding !JoinBusy}" />
               </WrapPanel>
               <TextBlock Text="{Binding JoinStatus}" Classes="muted" TextWrapping="Wrap" />
-              <StackPanel Spacing="6">
+              <Grid ColumnDefinitions="*,Auto" MinHeight="56">
                 <TextBlock Text="{x:Static loc:Strings.Name}" Classes="section" />
-                <TextBox Text="{Binding AccountHostName}" PlaceholderText="{x:Static loc:Strings.ExampleComputer}" />
-              </StackPanel>
+                <TextBox Grid.Column="1" Text="{Binding AccountHostName}" PlaceholderText="{x:Static loc:Strings.ExampleComputer}" />
+              </Grid>
               <TextBlock Text="{Binding ControlPolicyText}" Classes="muted" TextWrapping="Wrap" />
             </StackPanel>
 
@@ -542,7 +545,7 @@
             <CheckBox Content="{x:Static loc:Strings.UseProxyForApp}" IsChecked="{Binding Main.Proxy.UseAppProxy}" />
             <CheckBox Content="{x:Static loc:Strings.UseProxyForUpdates}" IsChecked="{Binding Main.Proxy.UseUpdateProxy}" />
             <StackPanel Spacing="6" IsVisible="{Binding Main.Proxy.ProxyEnabled}">
-            <TextBox PlaceholderText="{x:Static loc:Strings.ProxyAddressPlaceholder}"
+            <TextBox HorizontalAlignment="Left" PlaceholderText="{x:Static loc:Strings.ProxyAddressPlaceholder}"
                      Text="{Binding Main.Proxy.ProxyAddress, UpdateSourceTrigger=LostFocus}"
                      IsEnabled="{Binding Main.Proxy.ProxyEnabled}" />
             <TextBlock Text="{x:Static loc:Strings.ProxyAddressHelp}"
