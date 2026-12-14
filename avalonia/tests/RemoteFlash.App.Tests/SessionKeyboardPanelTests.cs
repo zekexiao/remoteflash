@@ -117,27 +117,48 @@ public sealed class SessionKeyboardPanelTests
     });
 
     [Fact]
+    public Task FullKeyboardUsesStandardRowsWithNoDuplicateKeys() => RunOnUiThread(() =>
+    {
+        var keyboard = new VirtualKeyboardView();
+        string[][] expected =
+        [
+            ["Esc", "Del"],
+            ["`", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "=", "⌫"],
+            ["Tab", "q", "w", "e", "r", "t", "y", "u", "i", "o", "p", "[", "]", "\\"],
+            ["Caps", "a", "s", "d", "f", "g", "h", "j", "k", "l", ";", "'", "⏎"],
+            ["Shift", "z", "x", "c", "v", "b", "n", "m", ",", ".", "/"],
+            ["Ctrl", "Win", "Alt", "Space"],
+        ];
+        var keys = keyboard.GetLogicalDescendants().OfType<ToggleButton>()
+            .Where(button => button.Parent is Grid).ToArray();
+        Assert.Equal(expected.Sum(row => row.Length), keys.Length);
+        for (var row = 0; row < expected.Length; row++)
+            Assert.Equal(expected[row], keys.Where(button => Grid.GetRow(button) == row)
+                .OrderBy(Grid.GetColumn).Select(button => (string)button.Content!));
+        foreach (var label in new[] { "Shift", "⏎", "⌫" })
+            Assert.Single(keyboard.GetLogicalDescendants().OfType<ToggleButton>(), button => Equals(button.Content, label));
+    });
+
+    [Fact]
     public Task TurningComboOffDiscardsSelection() => RunOnUiThread(() =>
     {
         var keyboard = new VirtualKeyboardView();
         var events = new List<(int Scan, bool Down)>();
         keyboard.SendKeyScan = (scan, down) => events.Add((scan, down));
         var mode = KeyboardButton<ToggleButton>(keyboard, Strings.ComboKeys);
-        var shifts = keyboard.GetLogicalDescendants().OfType<ToggleButton>()
-            .Where(button => Equals(button.Content, "Shift")).ToArray();
-        Assert.Equal(2, shifts.Length);
+        var shift = KeyboardButton<ToggleButton>(keyboard, "Shift");
         var c = KeyboardButton<ToggleButton>(keyboard, "c");
 
         mode.IsChecked = true;
-        Click(shifts[0]);
-        Assert.All(shifts, button => Assert.True(button.IsChecked));
-        Click(shifts[1]);
-        Assert.All(shifts, button => Assert.False(button.IsChecked));
-        Click(shifts[1]);
+        Click(shift);
+        Assert.True(shift.IsChecked);
+        Click(shift);
+        Assert.False(shift.IsChecked);
+        Click(shift);
         Click(c);
         mode.IsChecked = false;
         Assert.Empty(events);
-        Assert.All(shifts, button => Assert.False(button.IsChecked));
+        Assert.False(shift.IsChecked);
         Assert.False(c.IsChecked);
         Assert.False(KeyboardButton<Button>(keyboard, Strings.SendCombo).IsVisible);
 

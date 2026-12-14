@@ -37,10 +37,9 @@ public sealed class VirtualKeyboardView : UserControl
     private const int ScanDelete = 0xE053;
 
     // Column grid shared by every row. A letter key is two half-units wide, so
-    // the grid is 26 half-units; every row adds up to the same 13 full units
-    // and the rows stay aligned like a physical keyboard. Half-units let the
+    // the grid is 30 half-units and the rows stay aligned. Half-units let the
     // side keys (Tab, Caps, Enter, Shift) be wider without wasting a full unit.
-    private const int Columns = 26;
+    private const int Columns = 30;
     private const double UnitColumns = Columns / 2.0;
     private const double KeyMargin = 1.5;
     private const double MinKeyHeight = 24;
@@ -204,9 +203,9 @@ public sealed class VirtualKeyboardView : UserControl
         // Function row: Esc and Del stay pinned to the edges. The F-keys and
         // the arrow cluster live in a strip between them and scroll sideways,
         // so a narrow phone can still reach all of them.
-        Key("Esc", ScanEsc, 0, 0, 4);
-        Add(_functionStrip, 0, 4, 16);
-        Key("Del", ScanDelete, 0, 20, 6);
+        Key("Esc", ScanEsc, 0, 0, 5);
+        Add(_functionStrip, 0, 5, 18);
+        Key("Del", ScanDelete, 0, 23, 7);
         FunctionKey("F1", 0x3B, 1.75);
         FunctionKey("F2", 0x3C, 1.75);
         FunctionKey("F3", 0x3D, 1.75);
@@ -216,38 +215,39 @@ public sealed class VirtualKeyboardView : UserControl
         FunctionKey("↓", ScanDown, 1.5);
         FunctionKey("→", ScanRight, 1.5);
 
-        // Number row: Tab + ten digits + Backspace = 13 units.
-        Key("Tab", ScanTab, 1, 0, 3);
-        var digitColumn = 3;
+        Key("`", 0x29, 1, 0, 2);
+        var digitColumn = 2;
         foreach (var ch in "1234567890")
         {
             Key(ch.ToString(), ch == '0' ? 0x0B : ch - '0' + 1, 1, digitColumn, 2);
             digitColumn += 2;
         }
-        Key("⌫", ScanBackspace, 1, 23, 3);
+        Key("-", 0x0C, 1, 22, 2);
+        Key("=", 0x0D, 1, 24, 2);
+        Key("⌫", ScanBackspace, 1, 26, 4);
 
-        // QWERTY row: Caps + ten keys + Enter = 13 units.
-        Key("Caps", ScanCapsLock, 2, 0, 3);
+        Key("Tab", ScanTab, 2, 0, 3);
         var qwertyColumn = 3;
         foreach (var ch in "qwertyuiop")
         {
             Key(ch.ToString(), Letters[ch], 2, qwertyColumn, 2);
             qwertyColumn += 2;
         }
-        Key("⏎", ScanEnter, 2, 23, 3);
+        Key("[", 0x1A, 2, 23, 2);
+        Key("]", 0x1B, 2, 25, 2);
+        Key("\\", 0x2B, 2, 27, 3);
 
-        // Home row: Shift + nine keys + a second Enter = 13 units.
-        Key("Shift", ScanShift, 3, 0, 4);
+        Key("Caps", ScanCapsLock, 3, 0, 4);
         var homeColumn = 4;
         foreach (var ch in "asdfghjkl")
         {
             Key(ch.ToString(), Letters[ch], 3, homeColumn, 2);
             homeColumn += 2;
         }
-        Key("⏎", ScanEnter, 3, 22, 4);
+        Key(";", 0x27, 3, 22, 2);
+        Key("'", 0x28, 3, 24, 2);
+        Key("⏎", ScanEnter, 3, 26, 4);
 
-        // Bottom letter row: standard stagger — Shift, then zxcvbnm starting
-        // under the a/s gap, with a thumb-side Backspace on the right.
         Key("Shift", ScanShift, 4, 0, 5);
         var bottomColumn = 5;
         foreach (var ch in "zxcvbnm")
@@ -255,13 +255,14 @@ public sealed class VirtualKeyboardView : UserControl
             Key(ch.ToString(), Letters[ch], 4, bottomColumn, 2);
             bottomColumn += 2;
         }
-        Key("⌫", ScanBackspace, 4, 19, 7);
+        Key(",", 0x33, 4, 19, 2);
+        Key(".", 0x34, 4, 21, 2);
+        Key("/", 0x35, 4, 23, 2);
 
-        // Modifier row: Ctrl, Alt, Win and a wide Space = 13 units.
         Key("Ctrl", ScanCtrl, 5, 0, 4);
-        Key("Alt", ScanAlt, 5, 4, 4);
-        Key("Win", ScanWin, 5, 8, 4);
-        Key("Space", ScanSpace, 5, 12, 14);
+        Key("Win", ScanWin, 5, 4, 4);
+        Key("Alt", ScanAlt, 5, 8, 4);
+        Key("Space", ScanSpace, 5, 12, 18);
     }
 
     private void BuildShortcuts()
