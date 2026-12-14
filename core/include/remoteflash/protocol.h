@@ -1073,13 +1073,21 @@ inline void buildHandshakeTranscript(uint8_t out[kHandshakeTranscriptSize], cons
     w.put(clientKey, r.ciphertext, r.identityKey, r.version);
 }
 
-// Client -> host graceful disconnect. No payload; three copies are sent so
-// the host tears the session down at once instead of after the keepalive
-// timeout (which would also reject the client's own reconnect until then).
-struct Bye {};
+// Graceful disconnect. A host-requested disconnect ends the client session
+// instead of letting it automatically reconnect. Legacy Bye has no payload.
+struct Bye {
+    bool disconnectedByHost = false;
+};
 
-inline void write(ByteWriter& w, const Bye&) {
+inline void write(ByteWriter& w, const Bye& m) {
     w.put(ControlType::Bye);
+    if (m.disconnectedByHost)
+        w.put(uint8_t{1});
+}
+
+inline Bye readBye(ByteReader& r) {
+    const auto payload = r.rest();
+    return Bye{payload.size() == 1 && payload[0] == 1};
 }
 
 inline void write(ByteWriter& w, const Ping& m) {

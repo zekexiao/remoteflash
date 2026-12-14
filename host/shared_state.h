@@ -2,6 +2,8 @@
 
 #include <atomic>
 #include <cstdint>
+#include <mutex>
+#include <vector>
 
 #include "remoteflash/protocol.h"
 
@@ -10,6 +12,8 @@
 struct HostSharedState {
     // run is the process-wide shutdown flag.
     std::atomic<bool> run{true};
+    std::mutex disconnectMutex;
+    std::vector<uint64_t> disconnectRequests;
 };
 
 extern HostSharedState g_shared;

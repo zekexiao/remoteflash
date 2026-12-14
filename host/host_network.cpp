@@ -378,12 +378,71 @@ void HostNetwork::dropPath(HostPath& p, const char* why) {
     }
 }
 
-void HostNetwork::terminatePath(HostPath& p, const char* why) {
+void HostNetwork::terminatePath(HostPath& p, const char* why, bool disconnectedByHost) {
     if (p.ch.encrypted) {
         for (int i = 0; i < 3; ++i)
-            sendMessage(p, Bye{});
+            sendMessage(p, Bye{disconnectedByHost});
     }
     dropPath(p, why);
+}
+
+void HostNetwork::pumpLocalDisconnects() {
+    std::vector<uint64_t> requests;
+    {
+        std::lock_guard lk(g_shared.disconnectMutex);
+        requests.swap(g_shared.disconnectRequests);
+    }
+    for (const auto id : requests) {
+        auto* s = sessionById(id);
+        if (!s || !s->activePath)
+            continue;
+        if (s->nonce) {
+            locallyDisconnected.push_back(s->nonce);
+            if (locallyDisconnected.size() > 64)
+                locallyDisconnected.pop_front();
+        }
+        terminatePath(*s->activePath, "disconnected by host", true);
+    }
+}
+
+void HostNetwork::publishIncomingSessions(uint64_t now) {
+    if (now - lastIncomingPollUs < 200'000)
+        return;
+    lastIncomingPollUs = now;
+    std::string snapshot;
+    for (const auto& s : sessions) {
+        const auto* p = s->activePath;
+        if (!p || s->slot.reply().empty())
+            continue;
+        if (!snapshot.empty())
+            snapshot += ' ';
+        auto allow = effective(*s);
+#ifdef _WIN32
+        if (canSwitchDisplay(*s))
+            allow |= kCapVirtualDisplay;
+#endif
+        snapshot += std::to_string(s->id) + ',' + std::to_string(s->openedUs / 1'000'000 + wallClockOffsetSec) + ',' +
+                    std::to_string(allow) + ',';
+        if (s->grant) {
+            constexpr char hex[] = "0123456789abcdef";
+            const auto& actor = s->grant->actor;
+            snapshot += "account:";
+            for (size_t i = 0; i < actor.size(); ++i) {
+                if (i == 4 || i == 6 || i == 8 || i == 10)
+                    snapshot += '-';
+                snapshot += hex[actor[i] >> 4];
+                snapshot += hex[actor[i] & 15];
+            }
+        } else if (routeFor(*p) == 2) {
+            snapshot += "relay";
+        } else {
+            snapshot += p->udp.toString();
+        }
+    }
+    if (snapshot != incomingSnapshot) {
+        incomingSnapshot = std::move(snapshot);
+        remoteflash::log::event("incoming", incomingSnapshot.c_str());
+    }
 }
 
 bool HostNetwork::activatePath(HostSession& s, HostPath& p, const SessionOpenMsg& request) {
@@ -430,6 +489,7 @@ bool HostNetwork::activatePath(HostSession& s, HostPath& p, const SessionOpenMsg
 
 void HostNetwork::housekeeping() {
     const uint64_t now = nowUs();
+    pumpLocalDisconnects();
     std::erase_if(grantReplay, [now](const auto& entry) { return entry.second <= now; });
 
     relay.pump(now);
@@ -577,6 +637,7 @@ void HostNetwork::housekeeping() {
     }
 
     paths.erase(std::remove_if(paths.begin(), paths.end(), [](const auto& p) { return p->drop; }), paths.end());
+    publishIncomingSessions(now);
 }
 
 void HostNetwork::run() {

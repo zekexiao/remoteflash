@@ -39,6 +39,7 @@
 #include "remoteflash/clipboard_transfer.h"
 #include "remoteflash/packetizer.h"
 #include "remoteflash/protocol.h"
+#include "remoteflash/relay_auth.h"
 #include "remoteflash/session_state.h"
 #include "remoteflash/uv_socket.h"
 
@@ -211,7 +212,9 @@ private:
     void resetPathKeys(HostPath& p);
     void endSession(HostSession& s, const char* why, bool announce = true, bool keepFiles = false);
     void dropPath(HostPath& p, const char* why);
-    void terminatePath(HostPath& p, const char* why);
+    void terminatePath(HostPath& p, const char* why, bool disconnectedByHost = false);
+    void pumpLocalDisconnects();
+    void publishIncomingSessions(uint64_t now);
     bool activatePath(HostSession& s, HostPath& p, const SessionOpenMsg& request);
 
     // --- Receive path: handshake and control channel (host_transport.cpp) --
@@ -290,7 +293,11 @@ private:
 
     // Concurrent active client sessions.
     std::vector<std::unique_ptr<HostSession>> sessions;
-    uint64_t nextSessionId = 1;
+    uint64_t nextSessionId = nowUs() | 1;
+    std::deque<uint64_t> locallyDisconnected;
+    const uint64_t wallClockOffsetSec = relay::authNowSec() - nowUs() / 1'000'000;
+    uint64_t lastIncomingPollUs = 0;
+    std::string incomingSnapshot;
     uint64_t tempKeyGen = 0;  // incremented each time the temp password rotates
     // Maps each rotated temp password generation to the SessionOpen nonce that
     // consumed it, so only that client's standby paths may reclaim/switch.

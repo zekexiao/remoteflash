@@ -42,6 +42,7 @@ internal static class SessionMessages
         SessionFail.RelayAuth => Strings.AuthenticationFailed,
         SessionFail.HostKeyRejected => Strings.HostFingerprintRejected,
         SessionFail.ForwardAccessKeyRejected => Strings.ForwardAccessKeyRejected,
+        SessionFail.DisconnectedByHost => Strings.DisconnectedByHost,
         _ => Strings.HostTimeout,
     };
 }

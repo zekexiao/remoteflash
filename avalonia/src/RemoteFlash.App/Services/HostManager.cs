@@ -64,11 +64,14 @@ public sealed class HostManager : IDisposable
     private long _serviceConnectionId;
     private bool _serviceReconnectPending;
     private bool _elevationPending;
+    private volatile IReadOnlyList<IncomingSession> _incomingSessions = [];
 
     public HostManager() => _job = OperatingSystem.IsWindows() ? CreateJob() : IntPtr.Zero;
 
     public event Action<bool>? RunningChanged;
     public event Action<string, string>? HostEvent; // event name, value
+    internal event Action? IncomingSessionsChanged;
+    internal IReadOnlyList<IncomingSession> IncomingSessions => _incomingSessions;
 
     public bool Running => _running;
     public string? LastError { get; private set; }
@@ -168,6 +171,7 @@ public sealed class HostManager : IDisposable
         var service = _service;
         _service = null;
         ++_serviceConnectionId;
+        SetIncomingSessions([]);
         StopProcessLocked();
         return service;
     }
@@ -178,6 +182,20 @@ public sealed class HostManager : IDisposable
             return;
         lock (_gate)
             WriteLineLocked("rotate");
+    }
+
+    internal void DisconnectIncomingSession(ulong id)
+    {
+        var command = "disconnect " + id.ToString(CultureInfo.InvariantCulture);
+        lock (_gate)
+        {
+            if (!_incomingSessions.Any(session => session.Id == id))
+                return;
+            if (_service is { } service)
+                service.TryWriteLine(command);
+            else
+                WriteLineLocked(command);
+        }
     }
 
     public void SetPermanentPassword(string password)
@@ -611,7 +629,7 @@ public sealed class HostManager : IDisposable
     {
         var connectionId = ++_serviceConnectionId;
         _service = pipe;
-        pipe.LineReceived += line => OnLine(line, service: true);
+        pipe.LineReceived += line => OnLine(line, pipe);
         pipe.Closed += _ => OnServiceClosed(connectionId);
         pipe.StartReading();
     }
@@ -620,7 +638,10 @@ public sealed class HostManager : IDisposable
     {
         ++_serviceConnectionId;
         if (ReferenceEquals(_service, pipe))
+        {
             _service = null;
+            SetIncomingSessions([]);
+        }
         pipe.Dispose();
     }
 
@@ -648,6 +669,7 @@ public sealed class HostManager : IDisposable
                 return;
             pipe = _service;
             _service = null;
+            SetIncomingSessions([]);
             ++_serviceConnectionId;
             reconnect = _wanted && !_disposed;
             token = _generation;
@@ -689,7 +711,7 @@ public sealed class HostManager : IDisposable
     private bool ShouldReconnect(int token) =>
         !_disposed && _wanted && token == _generation && _serviceReconnectPending;
 
-    private void OnLine(string? line, bool service)
+    private void OnLine(string? line, object source)
     {
         if (line is null || !line.StartsWith("@event ", StringComparison.Ordinal))
             return;
@@ -698,10 +720,27 @@ public sealed class HostManager : IDisposable
         var split = body.IndexOf(' ');
         var name = split < 0 ? body : body[..split];
         var value = split < 0 ? "" : body[(split + 1)..];
-        if (service && name == "service")
+        if (name == "incoming")
+        {
+            lock (_gate)
+            {
+                if ((ReferenceEquals(source, _process) || ReferenceEquals(source, _service)) &&
+                    IncomingSession.TryParseSnapshot(value, out var sessions))
+                    SetIncomingSessions(sessions);
+            }
+        }
+        else if (source is ServicePipe && name == "service")
             HandleServiceEvent(value);
         else
             HostEvent?.Invoke(name, value);
+    }
+
+    private void SetIncomingSessions(IReadOnlyList<IncomingSession> sessions)
+    {
+        if (_incomingSessions.Count == 0 && sessions.Count == 0)
+            return;
+        _incomingSessions = sessions;
+        IncomingSessionsChanged?.Invoke();
     }
 
     private void HandleServiceEvent(string value)
@@ -711,6 +750,11 @@ public sealed class HostManager : IDisposable
         case "starting":
         case "running":
         case "waiting-session":
+            if (value != "running")
+            {
+                lock (_gate)
+                    SetIncomingSessions([]);
+            }
             SetRunning(true);
             break;
         case "stopped":
@@ -942,15 +986,15 @@ public sealed class HostManager : IDisposable
         try
         {
             var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
-            DataReceivedEventHandler onLine = (_, e) => OnLine(e.Data, service: false);
+            DataReceivedEventHandler onLine = (_, e) => OnLine(e.Data, process);
             process.OutputDataReceived += onLine;
             process.ErrorDataReceived += onLine;
             process.Exited += (_, _) => OnProcessExited(process);
             process.Start();
             HostEvent?.Invoke("service", "starting");
+            _process = process;
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
-            _process = process;
             AssignToJob(process);
             LastError = null;
             SetRunning(true);
@@ -972,6 +1016,7 @@ public sealed class HostManager : IDisposable
     {
         var process = _process;
         _process = null;
+        SetIncomingSessions([]);
         if (process is null)
             return;
         try
@@ -1073,6 +1118,8 @@ public sealed class HostManager : IDisposable
     {
         lock (_gate)
         {
+            if (!running)
+                SetIncomingSessions([]);
             if (_running == running)
                 return;
             _running = running;

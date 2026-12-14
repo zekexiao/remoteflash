@@ -12,4 +12,5 @@ public enum SessionFail
     HostKeyRejected = 6,
     ForwardAccessKeyRejected = 7,
     RelayAuth = 8,
+    DisconnectedByHost = 9,
 }

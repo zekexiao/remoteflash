@@ -1803,4 +1803,16 @@ RTT {3} ms · {4} · quality {5}/1000 · loss {6:F1}%
   <data name="PlanSummary" xml:space="preserve"><value>{0} · r{1} · {2}</value></data>
   <data name="PlanUsagePeriod" xml:space="preserve"><value>{0}  {1:N0} s  ·  {2}  {3:N0} B (UTC)</value></data>
   <data name="PlanPathField" xml:space="preserve"><value>{0} · {1}</value></data>
+  <data name="IncomingConnectionsTitle" xml:space="preserve"><value>Incoming connections</value></data>
+  <data name="IncomingConnectionsCount" xml:space="preserve"><value>Incoming ({0})</value></data>
+  <data name="IncomingRelayClient" xml:space="preserve"><value>Relayed client</value></data>
+  <data name="IncomingDisconnectPeer" xml:space="preserve"><value>Disconnect {0}</value></data>
+  <data name="IncomingViewPermission" xml:space="preserve"><value>View</value></data>
+  <data name="IncomingControlPermission" xml:space="preserve"><value>Control</value></data>
+  <data name="IncomingClipboardPermission" xml:space="preserve"><value>Clipboard</value></data>
+  <data name="IncomingUploadPermission" xml:space="preserve"><value>Upload files</value></data>
+  <data name="IncomingBrowsePermission" xml:space="preserve"><value>Browse files</value></data>
+  <data name="IncomingModifyPermission" xml:space="preserve"><value>Modify files</value></data>
+  <data name="IncomingDisplayPermission" xml:space="preserve"><value>Virtual display</value></data>
+  <data name="DisconnectedByHost" xml:space="preserve"><value>The host ended the session.</value></data>
 </root>

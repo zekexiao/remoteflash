@@ -760,6 +760,10 @@ void ServiceRuntime::handleCommand(const std::string& line, bool elevated) {
         writeHostStdin("rotate\n");
         return;
     }
+    if (line.starts_with("disconnect ")) {
+        writeHostStdin(line + "\n");
+        return;
+    }
     if (line.rfind("permanent ", 0) == 0) {
         setPermanent(line.substr(std::strlen("permanent ")));
         return;
@@ -1041,6 +1045,10 @@ DWORD ServiceRuntime::reapHost() {
     CloseHandle(hostPi_.hProcess);
     hostPi_ = {};
     hostRunning_ = false;
+    {
+        std::lock_guard lk(outputMutex_);
+        std::erase_if(lastEvents_, [](const auto& event) { return event.first == "incoming"; });
+    }
     return code;
 }
 
