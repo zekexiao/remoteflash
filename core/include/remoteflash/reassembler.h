@@ -85,9 +85,9 @@ private:
     void drain(std::vector<CompleteFrame>& out);
     void declareLoss();
 
-    // Bounded so memory stays small; at 120 fps this is over 100 ms of
-    // frames, enough slack for a retransmit round trip.
-    static constexpr size_t kMaxSlots = 16;
+    // Keep enough frames for the bounded retry window (up to 166 ms) at
+    // 120 fps, with slack for frame pacing and network jitter.
+    static constexpr size_t kMaxSlots = 24;
 
     std::map<uint32_t, Slot> slots_;
     std::optional<uint32_t> lastDelivered_;
