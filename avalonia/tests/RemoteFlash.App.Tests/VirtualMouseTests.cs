@@ -204,20 +204,18 @@ public sealed class VirtualMouseTests
     }
 
     [Fact]
-    public Task VirtualMouseModeShowsTheHintAndBackTurnsItOff() => RunOnUiThread(() =>
+    public Task BackTurnsTheVirtualMouseOff() => RunOnUiThread(() =>
     {
         var view = new SessionView();
         var panel = view.FindControl<VirtualMouseView>("VirtualMousePanel")!;
 
         view.SetVirtualMouse(true);
         Assert.True(view.VirtualMouseOn);
-        Assert.True(panel.HintVisible);
 
         var back = new RoutedEventArgs(TopLevel.BackRequestedEvent);
         view.OnBackRequested(null, back);
         Assert.True(back.Handled);
         Assert.False(view.VirtualMouseOn);
-        Assert.False(panel.HintVisible);
         Assert.False(panel.IsVisible);
     });
 

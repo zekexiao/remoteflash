@@ -1798,5 +1798,6 @@
   <data name="PlanUsagePeriod" xml:space="preserve"><value>{0}  {1:N0} s  ·  {2}  {3:N0} B (UTC)</value></data>
   <data name="PlanPathField" xml:space="preserve"><value>{0} · {1}</value></data>
   <data name="VirtualMouse" xml:space="preserve"><value>虚拟鼠标</value></data>
-  <data name="VirtualMouseHint" xml:space="preserve"><value>拖动鼠标中部移动指针，按上方左右键点击，拖动下方滚轮滚动。画面上也可以像触控板一样操作。</value></data>
+  <data name="MouseLeft" xml:space="preserve"><value>左键</value></data>
+  <data name="MouseRight" xml:space="preserve"><value>右键</value></data>
 </root>

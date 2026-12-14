@@ -107,7 +107,7 @@
                             HorizontalAlignment="Left" VerticalAlignment="Top"
                             Margin="12" />
 
-      <!-- Virtual mouse (phone, toggled in the more menu): an on-screen mouse
+      <!-- Virtual mouse (phone, toggled in the more menu): a control card
            that sits next to VirtualCursor; touches on the picture also drive
            the cursor like a touchpad. -->
       <controls:VirtualMouseView Grid.Row="2" Name="VirtualMousePanel" IsVisible="False"

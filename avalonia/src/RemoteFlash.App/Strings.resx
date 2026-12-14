@@ -1798,5 +1798,6 @@ RTT {3} ms · {4} · quality {5}/1000 · loss {6:F1}%
   <data name="PlanUsagePeriod" xml:space="preserve"><value>{0}  {1:N0} s  ·  {2}  {3:N0} B (UTC)</value></data>
   <data name="PlanPathField" xml:space="preserve"><value>{0} · {1}</value></data>
   <data name="VirtualMouse" xml:space="preserve"><value>Virtual mouse</value></data>
-  <data name="VirtualMouseHint" xml:space="preserve"><value>Drag the middle of the mouse to move the pointer, press its buttons to click, and drag its wheel to scroll. The picture also works like a touchpad.</value></data>
+  <data name="MouseLeft" xml:space="preserve"><value>Left</value></data>
+  <data name="MouseRight" xml:space="preserve"><value>Right</value></data>
 </root>

@@ -795,7 +795,6 @@ public partial class SessionView : UserControl
         {
             if (PictureRect() is { } picture)
                 _virtualMouse.SetPictureSize(picture.Size);
-            VirtualMousePanel.HintVisible = false;
             _virtualMouse.TouchDown(e.Pointer.Id, point.Position, e.Timestamp);
             e.Handled = true;
             return;
@@ -1426,7 +1425,6 @@ public partial class SessionView : UserControl
             return;
         _virtualMouseOn = enabled;
         _virtualMouse.Reset();
-        VirtualMousePanel.HintVisible = enabled;
         // Start where the host pointer is, so the first drag continues from it.
         if (enabled && Vm?.RemotePointer is { } pointer)
             _virtualMouse.SetPosition(pointer.X, pointer.Y);
