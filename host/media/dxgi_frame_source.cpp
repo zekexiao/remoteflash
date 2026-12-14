@@ -217,6 +217,7 @@ bool DxgiFrameSource::restart() {
 }
 
 CaptureStatus DxgiFrameSource::acquire(int timeoutMs, FramePtr& frame) {
+    damageRects_.clear();
     if (wgc_) {
         release();
         try {
@@ -249,8 +250,33 @@ CaptureStatus DxgiFrameSource::acquire(int timeoutMs, FramePtr& frame) {
         release();
         return CaptureStatus::Error;
     }
+    if (trackDamage_ && info.TotalMetadataBufferSize)
+        readDamage(info.TotalMetadataBufferSize);
     frame = std::make_unique<D3d11Frame>(std::move(texture));
     return CaptureStatus::Captured;
+}
+
+void DxgiFrameSource::readDamage(UINT metadataSize) {
+    constexpr UINT maxBytes = kMaxDamageRects * sizeof(DXGI_OUTDUPL_MOVE_RECT);
+    if (metadataSize > maxBytes) {
+        damageRects_.push_back({0, 0, format_.width, format_.height});
+        return;
+    }
+    const auto append = [&](const RECT& rect) {
+        damageRects_.push_back({static_cast<int>(rect.left), static_cast<int>(rect.top), static_cast<int>(rect.right),
+                                static_cast<int>(rect.bottom)});
+    };
+    moveRects_.resize((metadataSize + sizeof(DXGI_OUTDUPL_MOVE_RECT) - 1) / sizeof(DXGI_OUTDUPL_MOVE_RECT));
+    dirtyRects_.resize((metadataSize + sizeof(RECT) - 1) / sizeof(RECT));
+    UINT bytes = 0;
+    if (SUCCEEDED(dup_->GetFrameMoveRects(metadataSize, moveRects_.data(), &bytes))) {
+        for (UINT i = 0; i < bytes / sizeof(DXGI_OUTDUPL_MOVE_RECT); ++i)
+            append(moveRects_[i].DestinationRect);
+    }
+    if (SUCCEEDED(dup_->GetFrameDirtyRects(metadataSize, dirtyRects_.data(), &bytes))) {
+        for (UINT i = 0; i < bytes / sizeof(RECT); ++i)
+            append(dirtyRects_[i]);
+    }
 }
 
 void DxgiFrameSource::release() noexcept {

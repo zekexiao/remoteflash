@@ -271,6 +271,9 @@ struct HostPipeline {
     uint16_t fecGroupSize = 0;  // 0 = no parity; data fragments per parity group
     uint64_t frameIntervalUs;
     EncoderConfig encoderCfg;
+    DetailRefresh detailRefresh;
+    std::vector<RegionOfInterest> lastRoi;
+    uint64_t detailRefreshTs = 0;
     uint64_t encoderBitrate = 0;
     int encoderFps = 0;
 
@@ -597,6 +600,7 @@ struct HostPipeline {
         }
         if (!hadClient || targets.empty()) {
             sessionAdapt.clear();
+            detailRefresh.reset();
             sleepMs(20);
             return false;
         }
@@ -711,6 +715,9 @@ struct HostPipeline {
 
     void resetEncoder() {
         lastFrame.reset();
+        lastRoi.clear();
+        detailRefresh.reset();
+        detailRefreshTs = 0;
         encoder->close();
         converter->reset();
     }
@@ -740,6 +747,7 @@ struct HostPipeline {
         }
         if (!ok)
             return false;
+        capture->setDamageTracking(encoder->supportsRegionOfInterest());
         encoderCfg = cfg;
         encoderBitrate = targetBitrate;
         encoderFps = targetFps;
@@ -1010,14 +1018,21 @@ struct HostPipeline {
                     // cost a key frame and a capture restart.
                     desktop.reset();
                     capture->release();
+                    detailRefresh.reset();
                     ++statDrops;
                     break;
                 }
                 const bool ok = converter->convert(*desktop, *frame);
+                if (ok && encoder->supportsRegionOfInterest()) {
+                    const auto damage = capture->damageRects();
+                    const auto& source = capture->format();
+                    lastRoi = makeDesktopRoi(damage, source.width, source.height, encoderCfg.width, encoderCfg.height);
+                    detailRefresh.captured(ts, !damage.empty());
+                }
                 desktop.reset();
                 capture->release();
                 statConvertUs += nowUs() - ts;
-                if (!ok || !encoder->submit(*frame, consumeKeyRequest(ts), ts)) {
+                if (!ok || !encoder->submitWithRoi(*frame, consumeKeyRequest(ts), ts, lastRoi)) {
                     remoteflash::log::error("convert/encode failed, rebuilding the pipeline\n");
                     pipelineReady = false;
                     break;
@@ -1030,8 +1045,24 @@ struct HostPipeline {
                 if (pendingKey && lastFrame && !busy) {
                     // Throttled requests produce nothing here: resubmitting the
                     // same image as a delta frame would be a pointless encode.
-                    if (consumeKeyRequest(nowUs()) && !encoder->submit(*lastFrame, true, nowUs()))
-                        pipelineReady = false;
+                    const uint64_t ts = nowUs();
+                    if (consumeKeyRequest(ts)) {
+                        detailRefresh.reset();
+                        if (!encoder->submit(*lastFrame, true, ts))
+                            pipelineReady = false;
+                    }
+                } else if (lastFrame && !busy && !pendingKey && !dropUntilKey && targetBitrate == encoderBitrate &&
+                           lastSentFrame.load() == nextFrameId) {
+                    const uint64_t ts = nowUs();
+                    if (detailRefresh.take(ts, true)) {
+                        const auto roi = makeStillRoi(lastRoi, encoderCfg.width, encoderCfg.height);
+                        if (encoder->submitWithRoi(*lastFrame, false, ts, roi)) {
+                            nextCaptureUs = ts + frameIntervalUs;
+                            detailRefreshTs = ts;
+                        } else {
+                            pipelineReady = false;
+                        }
+                    }
                 }
                 break;
             case CaptureStatus::DeviceLost:
@@ -1045,6 +1076,11 @@ struct HostPipeline {
 
     void drainEncoder(const std::vector<VideoTarget>& targets) {
         const auto onPacket = [&](std::span<const uint8_t> data, bool key, uint64_t captureTsUs) {
+            if (detailRefreshTs && captureTsUs == detailRefreshTs) {
+                remoteflash::log::info("encoder: still detail refresh encoded (%s, %zu bytes)\n", key ? "key" : "delta",
+                                       data.size());
+                detailRefreshTs = 0;
+            }
             if (key && !data.empty() && policyGeneration) {
                 state.encodedKey(policyGeneration);
             }

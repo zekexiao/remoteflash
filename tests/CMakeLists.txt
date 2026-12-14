@@ -19,6 +19,11 @@ if(WIN32)
 endif()
 add_test(NAME remoteflash_host_state_tests COMMAND remoteflash_host_state_tests)
 
+add_executable(remoteflash_detail_refresh_test detail_refresh_test.cpp)
+target_include_directories(remoteflash_detail_refresh_test PRIVATE ../host)
+target_compile_features(remoteflash_detail_refresh_test PRIVATE cxx_std_20)
+add_test(NAME remoteflash_detail_refresh_test COMMAND remoteflash_detail_refresh_test)
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET remoteflash_avalonia_ffi)
   add_executable(remoteflash_cursor_overlay_test cursor_overlay_test.cpp
     ../avalonia/native/common/cursor_overlay.cpp)
