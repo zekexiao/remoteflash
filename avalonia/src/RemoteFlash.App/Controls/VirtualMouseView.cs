@@ -101,7 +101,7 @@ public sealed class VirtualMouseView : UserControl
             CornerRadius = new CornerRadius(8),
             Padding = new Thickness(8, 5),
             MaxWidth = 220,
-            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top,
             IsVisible = false,
             Child = new TextBlock
             {
@@ -112,7 +112,9 @@ public sealed class VirtualMouseView : UserControl
             },
         };
 
-        var root = new StackPanel { Spacing = 6 };
+        // The hint sits beside the mouse: a phone in landscape has width to
+        // spare but not height.
+        var root = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         root.Children.Add(_body);
         root.Children.Add(_hint);
         Content = root;
@@ -146,7 +148,9 @@ public sealed class VirtualMouseView : UserControl
 
     private void Place()
     {
-        var size = _body.Bounds.Size is { Width: > 0 } laid ? laid : _body.DesiredSize;
+        var body = _body.Bounds.Size is { Width: > 0 } laid ? laid : _body.DesiredSize;
+        var whole = Bounds.Size is { Width: > 0 } all ? all : DesiredSize;
+        var size = new Size(HintVisible ? Math.Max(body.Width, whole.Width) : body.Width, body.Height);
         var scale = size.Height > 0 && _area.Height > 0 ? Math.Min(1, _area.Height / size.Height) : 1;
         _scale.ScaleX = _scale.ScaleY = scale;
         size *= scale;
