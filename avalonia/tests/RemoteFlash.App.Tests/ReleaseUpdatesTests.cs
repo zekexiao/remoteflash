@@ -1,6 +1,5 @@
 using System.Net;
 using System.Security.Cryptography;
-using System.Text.Json;
 using RemoteFlash.App.Services;
 using Xunit;
 
@@ -8,6 +7,8 @@ namespace RemoteFlash.App.Tests;
 
 public sealed class ReleaseUpdatesTests
 {
+    private const string Releases = "https://github.com/zekexiao/remoteflash/releases";
+
     [Theory]
     [InlineData("v0.3.10", "0.3.9", true)]
     [InlineData("v0.10.0", "0.9.99", true)]
@@ -18,48 +19,65 @@ public sealed class ReleaseUpdatesTests
     [InlineData("v0.04.0", "0.3.0", false)]
     [InlineData("v0.4", "0.3.0", false)]
     [InlineData("0.4.0", "0.3.0", false)]
-    public void SelectsOnlyNewerStableVersions(string tag, string current, bool expected)
+    public async Task SelectsOnlyNewerStableVersions(string tag, string current, bool expected)
     {
-        Assert.Equal(expected, ReleaseUpdates.Select(Payload(tag), current, windowsX64: false) is not null);
+        using var http = new HttpClient(new LatestReleaseHandler(HttpStatusCode.Found, $"{Releases}/tag/{tag}"));
+        Assert.Equal(expected, await ReleaseUpdates.CheckAsync(current, windowsX64: false, http, default) is not null);
     }
 
     [Theory]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    public void IgnoresDraftsAndPrereleases(bool draft, bool prerelease)
+    [InlineData(null)]
+    [InlineData("https://example.invalid/zekexiao/remoteflash/releases/tag/v0.4.0")]
+    [InlineData("https://github.com/other/remoteflash/releases/tag/v0.4.0")]
+    [InlineData(Releases + "/tag/v0.4.0/extra")]
+    public async Task IgnoresMissingOrUnrelatedRedirectLocations(string? location)
     {
-        Assert.Null(ReleaseUpdates.Select(Payload(draft: draft, prerelease: prerelease), "0.3.0", windowsX64: true));
+        using var http = new HttpClient(new LatestReleaseHandler(HttpStatusCode.Found, location));
+        Assert.Null(await ReleaseUpdates.CheckAsync("0.3.0", windowsX64: true, http, default));
     }
 
-    [Fact]
-    public void SelectsExactWindowsInstallerAndChecksumFromTrustedRepository()
+    [Theory]
+    [InlineData(Releases + "/tag/v0.4.0")]
+    [InlineData("/zekexiao/remoteflash/releases/tag/v0.4.0")]
+    public async Task DerivesExactWindowsInstallerAndChecksumFromTrustedRepository(string location)
     {
-        var update = Assert.IsType<AvailableRelease>(ReleaseUpdates.Select(
-            Payload(assets:
-            [
-                ("remoteflash-0.4.0-arm64.apk", "uploaded"),
-                ("remoteflash-0.3.0-setup.exe", "uploaded"),
-                ("remoteflash-0.4.0-setup.exe", "uploaded"),
-                ("remoteflash-0.4.0-setup.exe.sha256", "uploaded")
-            ]), "0.3.0", windowsX64: true));
+        using var http = new HttpClient(new LatestReleaseHandler(HttpStatusCode.Found, location));
+        var update = Assert.IsType<AvailableRelease>(
+            await ReleaseUpdates.CheckAsync("0.3.0", windowsX64: true, http, default));
 
         Assert.Equal("https://github.com/zekexiao/remoteflash/releases/download/v0.4.0/remoteflash-0.4.0-setup.exe",
             update.Installer?.AbsoluteUri);
         Assert.Equal(update.Installer?.AbsoluteUri + ".sha256", update.Checksum?.AbsoluteUri);
     }
 
-    [Theory]
-    [InlineData(true, "remoteflash-0.3.0-setup.exe.sha256", "uploaded")]
-    [InlineData(true, "remoteflash-0.4.0-setup.exe.sha256", "starter")]
-    [InlineData(false, "remoteflash-0.4.0-setup.exe.sha256", "uploaded")]
-    public void FallsBackToReleasePageForMissingAssetsOrOtherPlatforms(bool windows, string name, string state)
+    [Fact]
+    public async Task OffersReleasePageForOtherPlatforms()
     {
-        var update = Assert.IsType<AvailableRelease>(ReleaseUpdates.Select(
-            Payload(assets: [("remoteflash-0.4.0-setup.exe", "uploaded"), (name, state)]), "0.3.0", windows));
+        using var http = new HttpClient(new LatestReleaseHandler(HttpStatusCode.Found, $"{Releases}/tag/v0.4.0"));
+        var update = Assert.IsType<AvailableRelease>(
+            await ReleaseUpdates.CheckAsync("0.3.0", windowsX64: false, http, default));
 
         Assert.Null(update.Installer);
         Assert.Null(update.Checksum);
         Assert.Equal("https://github.com/zekexiao/remoteflash/releases/tag/v0.4.0", update.Page.AbsoluteUri);
+    }
+
+    [Fact]
+    public async Task NotFoundMeansNoPublishedRelease()
+    {
+        using var http = new HttpClient(new LatestReleaseHandler(HttpStatusCode.NotFound, null));
+        Assert.Null(await ReleaseUpdates.CheckAsync("0.3.0", windowsX64: false, http, default));
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.OK)]
+    [InlineData(HttpStatusCode.ServiceUnavailable)]
+    public async Task UnexpectedStatusFailsTheCheck(HttpStatusCode status)
+    {
+        using var http = new HttpClient(new LatestReleaseHandler(status, $"{Releases}/tag/v0.4.0"));
+        var error = await Assert.ThrowsAsync<HttpRequestException>(
+            () => ReleaseUpdates.CheckAsync("0.3.0", windowsX64: false, http, default));
+        Assert.Equal(status, error.StatusCode);
     }
 
     [Fact]
@@ -99,18 +117,16 @@ public sealed class ReleaseUpdatesTests
         }
     }
 
-    private static string Payload(string tag = "v0.4.0", bool draft = false, bool prerelease = false,
-        (string Name, string State)[]? assets = null) =>
-        JsonSerializer.Serialize(new
+    private sealed class LatestReleaseHandler(HttpStatusCode status, string? location) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            tag_name = tag,
-            draft,
-            prerelease,
-            assets = (assets ?? []).Select(asset => new
-            {
-                name = asset.Name,
-                state = asset.State,
-                browser_download_url = "https://example.invalid/setup.exe"
-            })
-        });
+            Assert.Equal(HttpMethod.Get, request.Method);
+            Assert.Equal($"{Releases}/latest", request.RequestUri?.AbsoluteUri);
+            var response = new HttpResponseMessage(status);
+            if (location is not null)
+                response.Headers.Location = new Uri(location, UriKind.RelativeOrAbsolute);
+            return Task.FromResult(response);
+        }
+    }
 }

@@ -36,7 +36,7 @@ public sealed class HttpProxyOptionsTests
 
         Assert.True(handler.UseProxy);
         var proxy = Assert.IsType<WebProxy>(handler.Proxy);
-        Assert.Equal(new Uri(address), proxy.GetProxy(new Uri("https://api.github.com/")));
+        Assert.Equal(new Uri(address), proxy.GetProxy(new Uri("https://github.com/")));
     }
 
     [Theory]

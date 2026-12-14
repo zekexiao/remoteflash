@@ -1,8 +1,6 @@
 using System.Diagnostics;
-using System.Globalization;
 using System.Net;
 using System.Security.Cryptography;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace RemoteFlash.App.Services;
@@ -12,38 +10,34 @@ internal sealed record AvailableRelease(Version Version, Uri Page, Uri? Installe
 internal static class ReleaseUpdates
 {
     private const string Repository = "https://github.com/zekexiao/remoteflash/releases";
-    private const string Latest = "https://api.github.com/repos/zekexiao/remoteflash/releases/latest";
-    private static HttpClient CreateClient(HttpProxyOptions proxy)
+    private const string TagPrefix = Repository + "/tag/";
+    private static readonly Uri Latest = new(Repository + "/latest");
+
+    private static HttpClient CreateClient(HttpProxyOptions proxy, bool allowAutoRedirect = true)
     {
-        var http = new HttpClient(proxy.CreateHandler()) { MaxResponseContentBufferSize = 1024 * 1024 };
+        var handler = proxy.CreateHandler();
+        handler.AllowAutoRedirect = allowAutoRedirect;
+        var http = new HttpClient(handler) { MaxResponseContentBufferSize = 1024 * 1024 };
         http.DefaultRequestHeaders.UserAgent.ParseAdd("remoteflash");
         return http;
     }
 
-    internal static AvailableRelease? Select(string json, string currentVersion, bool windowsX64)
+    private static AvailableRelease? Select(Uri? location, string currentVersion, bool windowsX64)
     {
-        using var document = JsonDocument.Parse(json);
-        var root = document.RootElement;
-        if (root.GetProperty("draft").GetBoolean() || root.GetProperty("prerelease").GetBoolean())
+        if (location is null || !Uri.TryCreate(Latest, location, out var page) ||
+            !page.AbsoluteUri.StartsWith(TagPrefix + "v", StringComparison.Ordinal))
             return null;
-        var tag = root.GetProperty("tag_name").GetString();
-        if (tag is null || !tag.StartsWith('v') ||
-            !TryParseVersion(tag[1..], out var version) ||
+
+        var tag = page.AbsoluteUri[TagPrefix.Length..];
+        if (!TryParseVersion(tag[1..], out var version) ||
             !TryParseVersion(currentVersion, out var current) || version <= current)
             return null;
 
-        var page = new Uri($"{Repository}/tag/{tag}");
         if (windowsX64)
         {
             var name = $"remoteflash-{version}-setup.exe";
-            var checksum = name + ".sha256";
-            var uploaded = root.GetProperty("assets").EnumerateArray()
-                .Where(asset => asset.GetProperty("state").GetString() == "uploaded")
-                .Select(asset => asset.GetProperty("name").GetString())
-                .ToHashSet(StringComparer.Ordinal);
-            if (uploaded.Contains(name) && uploaded.Contains(checksum))
-                return new AvailableRelease(version, page, new Uri($"{Repository}/download/{tag}/{name}"),
-                    new Uri($"{Repository}/download/{tag}/{checksum}"));
+            return new AvailableRelease(version, page, new Uri($"{Repository}/download/{tag}/{name}"),
+                new Uri($"{Repository}/download/{tag}/{name}.sha256"));
         }
         return new AvailableRelease(version, page, null, null);
     }
@@ -63,13 +57,21 @@ internal static class ReleaseUpdates
     internal static async Task<AvailableRelease?> CheckAsync(string currentVersion, bool windowsX64, HttpProxyOptions proxy,
         CancellationToken cancellation)
     {
-        using var http = CreateClient(proxy);
-        using var response = await http.GetAsync(Latest, cancellation).ConfigureAwait(false);
+        using var http = CreateClient(proxy, allowAutoRedirect: false);
+        return await CheckAsync(currentVersion, windowsX64, http, cancellation).ConfigureAwait(false);
+    }
+
+    internal static async Task<AvailableRelease?> CheckAsync(string currentVersion, bool windowsX64, HttpClient http,
+        CancellationToken cancellation)
+    {
+        using var response = await http.GetAsync(Latest, HttpCompletionOption.ResponseHeadersRead, cancellation)
+            .ConfigureAwait(false);
         if (response.StatusCode == HttpStatusCode.NotFound)
             return null;
-        response.EnsureSuccessStatusCode();
-        var json = await response.Content.ReadAsStringAsync(cancellation).ConfigureAwait(false);
-        return Select(json, currentVersion, windowsX64);
+        if (response.StatusCode != HttpStatusCode.Found)
+            throw new HttpRequestException("Expected a redirect from the latest release URL.", null, response.StatusCode);
+
+        return Select(response.Headers.Location, currentVersion, windowsX64);
     }
 
     internal static async Task LaunchInstallerAsync(AvailableRelease update, HttpProxyOptions proxy)
