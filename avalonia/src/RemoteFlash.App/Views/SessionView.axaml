@@ -70,36 +70,45 @@
                    Foreground="{DynamicResource AccentBrush}" Background="Transparent"
                    IsVisible="{Binding !SessionConnected}" />
 
-      <!-- The native video surface fills the picture rect; the rest is the
-           letterbox the input mapper assumes. The cursor overlay is drawn by
-           Avalonia above the native surface and never receives pointer events.
-           On Android the picture is composited behind this page, so the page
-           and this row go transparent there (see SessionView.axaml.cs). -->
-      <Border Grid.Row="2" Name="VideoArea" Background="Black" ClipToBounds="True" Focusable="True"
-              PointerMoved="VideoArea_PointerMoved"
-              PointerPressed="VideoArea_PointerPressed"
-              PointerReleased="VideoArea_PointerReleased"
-              PointerWheelChanged="VideoArea_PointerWheelChanged"
-              KeyDown="VideoArea_KeyDown"
-              KeyUp="VideoArea_KeyUp"
-              GotFocus="VideoArea_GotFocus"
-              TextInput="VideoArea_TextInput"
-              LostFocus="VideoArea_LostFocus">
-        <Grid>
-          <controls:VideoAspectPanel AspectRatio="{Binding VideoAspect}">
-            <ContentControl Name="VideoSlot"
-                            HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
-          </controls:VideoAspectPanel>
-          <controls:CursorOverlay Name="RemoteCursor" IsHitTestVisible="False" />
+      <Grid Grid.Row="2" RowDefinitions="*,Auto" ColumnDefinitions="*,Auto">
+        <Border Name="VideoArea" Background="Black" ClipToBounds="True" Focusable="True"
+                PointerMoved="VideoArea_PointerMoved"
+                PointerPressed="VideoArea_PointerPressed"
+                PointerReleased="VideoArea_PointerReleased"
+                PointerWheelChanged="VideoArea_PointerWheelChanged"
+                KeyDown="VideoArea_KeyDown"
+                KeyUp="VideoArea_KeyUp"
+                GotFocus="VideoArea_GotFocus"
+                TextInput="VideoArea_TextInput"
+                LostFocus="VideoArea_LostFocus">
+          <Grid>
+            <controls:VideoViewportPanel Name="VideoViewport">
+              <ContentControl Name="VideoSlot"
+                              HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+            </controls:VideoViewportPanel>
+            <controls:CursorOverlay Name="RemoteCursor" IsHitTestVisible="False" />
 
-          <!-- A 1x1 offscreen TextBox is how Avalonia's Android backend raises
-               the soft keyboard. Its committed text is diffed against the last
-               snapshot and sent as one ordered edit stream. -->
-          <TextBox Name="ImeBox" Width="1" Height="1" Opacity="0.01"
-                   IsHitTestVisible="False" HorizontalAlignment="Left" VerticalAlignment="Top"
-                   TextChanged="ImeBox_TextChanged" />
-        </Grid>
-      </Border>
+            <!-- A 1x1 offscreen TextBox is how Avalonia's Android backend raises
+                 the soft keyboard. Its committed text is diffed against the last
+                 snapshot and sent as one ordered edit stream. -->
+            <TextBox Name="ImeBox" Width="1" Height="1" Opacity="0.01"
+                     IsHitTestVisible="False" HorizontalAlignment="Left" VerticalAlignment="Top"
+                     TextChanged="ImeBox_TextChanged" />
+          </Grid>
+        </Border>
+        <Border Grid.Row="1" IsVisible="{Binding UseActualSize}">
+          <ScrollBar Name="VideoScrollX" Orientation="Horizontal"
+                     AllowAutoHide="False" SmallChange="32" LargeChange="160"
+                     ValueChanged="VideoScroll_ValueChanged"
+                     AutomationProperties.Name="{x:Static loc:Strings.ScrollVideoHorizontally}" />
+        </Border>
+        <Border Grid.Column="1" IsVisible="{Binding UseActualSize}">
+          <ScrollBar Name="VideoScrollY" Orientation="Vertical"
+                     AllowAutoHide="False" SmallChange="32" LargeChange="160"
+                     ValueChanged="VideoScroll_ValueChanged"
+                     AutomationProperties.Name="{x:Static loc:Strings.ScrollVideoVertically}" />
+        </Border>
+      </Grid>
 
       <views:SessionHudView Grid.Row="2" Name="FloatingHud"
                             DataContext="{Binding HudState}"

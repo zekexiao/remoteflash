@@ -35,7 +35,7 @@ public sealed class RecentConnection
 [method: JsonConstructor]
 public readonly record struct SessionOptions(
     int Quality, int CustomBitrateMbps, int CustomFps, int CustomCodec, int CustomChroma, bool ShowHud, bool ShowRemoteCursor,
-    bool SyncClipboard = true);
+    bool SyncClipboard = true, bool ActualSize = false);
 
 // Control-center state persisted next to known_hosts. Passwords are never
 // written here: the access password is entered per connection, and the

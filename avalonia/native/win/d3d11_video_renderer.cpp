@@ -20,7 +20,6 @@ using Microsoft::WRL::ComPtr;
 namespace {
 
 // Fullscreen quad: position in NDC (y up) and texture coordinates (v down).
-// The picture is letterboxed by scaling positions before rasterization.
 constexpr float kQuad[] = {
     -1.0f, 1.0f,  0.0f, 0.0f,  // top-left
     1.0f,  1.0f,  1.0f, 0.0f,  // top-right
@@ -29,19 +28,12 @@ constexpr float kQuad[] = {
 };
 
 struct Constants {
-    float scale[2];
+    float filterOffset[2];
     float pad[2];
     float uvScale[4];  // xy: luma visible/coded, zw: chroma visible/coded
 };
 
 const char* kVertexShader = R"(
-cbuffer Params : register(b0)
-{
-    float2 scale;
-    float2 pad;
-    float4 uvScale;
-};
-
 struct VSIn
 {
     float2 pos : POSITION;
@@ -57,7 +49,7 @@ struct VSOut
 VSOut VSMain(VSIn input)
 {
     VSOut output;
-    output.pos = float4(input.pos * scale, 0.0, 1.0);
+    output.pos = float4(input.pos, 0.0, 1.0);
     output.uv = input.uv;
     return output;
 }
@@ -67,7 +59,7 @@ VSOut VSMain(VSIn input)
 const char* kPixelShaderNv12 = R"(
 cbuffer Params : register(b0)
 {
-    float2 scale;
+    float2 filterOffset;
     float2 pad;
     float4 uvScale;
 };
@@ -79,7 +71,16 @@ SamplerState samp : register(s0);
 float4 PSMain(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_Target
 {
     float3 coord = float3(uv * uvScale.xy, 0.0);
-    float y = (texY.SampleLevel(samp, coord, 0).r - 16.0 / 255.0) * (255.0 / 219.0);
+    float y;
+    if (any(filterOffset > 0.0)) {
+        float3 d = float3(filterOffset * uvScale.xy, 0.0);
+        y = 0.25 * (texY.SampleLevel(samp, coord + d, 0) + texY.SampleLevel(samp, coord - d, 0)
+                  + texY.SampleLevel(samp, coord + d * float3(1, -1, 0), 0)
+                  + texY.SampleLevel(samp, coord + d * float3(-1, 1, 0), 0));
+    } else {
+        y = texY.SampleLevel(samp, coord, 0);
+    }
+    y = (y - 16.0 / 255.0) * (255.0 / 219.0);
     float2 c = (texUV.SampleLevel(samp, coord, 0).xy - 128.0 / 255.0) * (255.0 / 224.0);
     return float4(y + 1.5748 * c.y,
                   y - 0.1873 * c.x - 0.4681 * c.y,
@@ -92,7 +93,7 @@ float4 PSMain(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_Target
 const char* kPixelShaderPlanar = R"(
 cbuffer Params : register(b0)
 {
-    float2 scale;
+    float2 filterOffset;
     float2 pad;
     float4 uvScale;
 };
@@ -104,7 +105,17 @@ SamplerState samp : register(s0);
 
 float4 PSMain(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_Target
 {
-    float y = (texY.SampleLevel(samp, uv * uvScale.xy, 0).r - 16.0 / 255.0) * (255.0 / 219.0);
+    float2 coord = uv * uvScale.xy;
+    float y;
+    if (any(filterOffset > 0.0)) {
+        float2 d = filterOffset * uvScale.xy;
+        y = 0.25 * (texY.SampleLevel(samp, coord + d, 0) + texY.SampleLevel(samp, coord - d, 0)
+                  + texY.SampleLevel(samp, coord + d * float2(1, -1), 0)
+                  + texY.SampleLevel(samp, coord + d * float2(-1, 1), 0));
+    } else {
+        y = texY.SampleLevel(samp, coord, 0);
+    }
+    y = (y - 16.0 / 255.0) * (255.0 / 219.0);
     float u = (texU.SampleLevel(samp, uv * uvScale.zw, 0).r - 128.0 / 255.0) * (255.0 / 224.0);
     float v = (texV.SampleLevel(samp, uv * uvScale.zw, 0).r - 128.0 / 255.0) * (255.0 / 224.0);
     return float4(y + 1.5748 * v,
@@ -371,7 +382,8 @@ bool D3D11VideoRenderer::render(const remoteflash::DecodedFrame& frame) {
     if (!prepared)
         return false;
 
-    pictureAspect_ = av->height > 0 ? static_cast<float>(av->width) / static_cast<float>(av->height) : 1.0f;
+    pictureWidth_ = static_cast<UINT>(std::max(av->width, 1));
+    pictureHeight_ = static_cast<UINT>(std::max(av->height, 1));
     draw();
     return true;
 }
@@ -485,15 +497,8 @@ void D3D11VideoRenderer::draw() {
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (SUCCEEDED(context_->Map(constantBuffer_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
         auto* constants = static_cast<Constants*>(mapped.pData);
-        const float targetAspect =
-            swapHeight_ > 0 ? static_cast<float>(swapWidth_) / static_cast<float>(swapHeight_) : 1.0f;
-        if (targetAspect > pictureAspect_) {
-            constants->scale[0] = pictureAspect_ / targetAspect;
-            constants->scale[1] = 1.0f;
-        } else {
-            constants->scale[0] = 1.0f;
-            constants->scale[1] = targetAspect / pictureAspect_;
-        }
+        constants->filterOffset[0] = 0.5f * std::max(0.0f, 1.0f / swapWidth_ - 1.0f / pictureWidth_);
+        constants->filterOffset[1] = 0.5f * std::max(0.0f, 1.0f / swapHeight_ - 1.0f / pictureHeight_);
         constants->pad[0] = constants->pad[1] = 0.0f;
         std::memcpy(constants->uvScale, uvScale_, sizeof(uvScale_));
         context_->Unmap(constantBuffer_.Get(), 0);
@@ -513,7 +518,6 @@ void D3D11VideoRenderer::draw() {
     context_->IASetVertexBuffers(0, 1, vertexBuffer_.GetAddressOf(), &stride, &offset);
     context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
     context_->VSSetShader(hardware_ ? vsNv12_.Get() : vsPlanar_.Get(), nullptr, 0);
-    context_->VSSetConstantBuffers(0, 1, constantBuffer_.GetAddressOf());
     context_->PSSetShader(hardware_ ? psNv12_.Get() : psPlanar_.Get(), nullptr, 0);
     context_->PSSetConstantBuffers(0, 1, constantBuffer_.GetAddressOf());
     context_->PSSetSamplers(0, 1, sampler_.GetAddressOf());

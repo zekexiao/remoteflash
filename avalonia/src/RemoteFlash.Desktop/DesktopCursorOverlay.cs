@@ -66,12 +66,11 @@ public sealed class DesktopCursorOverlay : ICursorOverlay
         ApplyClickThrough();
     }
 
-    public void Update(double x, double y, bool visible, int shape, int videoWidth, int videoHeight,
-                       Rect screenRect, double scaling)
+    public void Update(Point anchor, int shape, Rect screenRect, double scaling)
     {
         if (_disposed)
             return;
-        if (!visible || screenRect.Width < 1 || screenRect.Height < 1)
+        if (screenRect.Width < 1 || screenRect.Height < 1)
         {
             Hide();
             return;
@@ -92,7 +91,7 @@ public sealed class DesktopCursorOverlay : ICursorOverlay
         _window.Position = new PixelPoint((int)Math.Round(screenRect.X), (int)Math.Round(screenRect.Y));
         _window.Width = Math.Max(1, screenRect.Width / Math.Max(0.1, scaling));
         _window.Height = Math.Max(1, screenRect.Height / Math.Max(0.1, scaling));
-        _overlay.Update(x, y, true, shape, videoWidth, videoHeight);
+        _overlay.Update(anchor, true, shape, new Rect(new Size(_window.Width, _window.Height)));
     }
 
     public void Hide()

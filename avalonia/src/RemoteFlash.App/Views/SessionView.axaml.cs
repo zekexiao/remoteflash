@@ -120,9 +120,12 @@ public partial class SessionView : UserControl
                 ToolTip.SetTip(SessionDragTab, Strings.DockByDraggingTitle);
             }
         }
-        RemoteCursor.SizeChanged += OnCursorSizeChanged;
+        if (TopLevel.GetTopLevel(this) is { } root)
+            root.ScalingChanged += OnVideoScalingChanged;
+        VideoViewport.GeometryChanged += OnVideoGeometryChanged;
         VideoArea.SizeChanged += OnVideoAreaSizeChanged;
         VideoArea.LayoutUpdated += OnVideoAreaLayoutUpdated;
+        UpdateVideoViewport();
         UpdateHud();
         // Android reads and writes the clipboard only from the explicit
         // buttons; a background poll would upload the phone clipboard without
@@ -156,6 +159,7 @@ public partial class SessionView : UserControl
             Vm is not { InSession: true, SessionConnected: true, PromptVisible: false } vm)
             return;
         VideoSlot.Content = create(vm.Session);
+        VideoViewport.InvalidateArrange();
         UpdateVideoHostVisibility();
         UpdateHud();
         // A fresh decoder has no reference frame yet; ask the host for one
@@ -212,7 +216,9 @@ public partial class SessionView : UserControl
             model.Main.PropertyChanged -= OnMainPropertyChanged;
             model.SendFileRequested -= OnSendFileRequested;
         }
-        RemoteCursor.SizeChanged -= OnCursorSizeChanged;
+        if ((_topLevel ?? _window) is { } root)
+            root.ScalingChanged -= OnVideoScalingChanged;
+        VideoViewport.GeometryChanged -= OnVideoGeometryChanged;
         VideoArea.SizeChanged -= OnVideoAreaSizeChanged;
         VideoArea.LayoutUpdated -= OnVideoAreaLayoutUpdated;
         _window = null;
@@ -313,9 +319,12 @@ public partial class SessionView : UserControl
             UpdateHud();
             return;
         }
-        if (e.PropertyName is nameof(SessionViewModel.ShowRemoteCursor) or
-            nameof(SessionViewModel.RemotePointer) or
+        if (e.PropertyName is nameof(SessionViewModel.ActualSize) or
             nameof(SessionViewModel.VideoWidth) or nameof(SessionViewModel.VideoHeight))
+            UpdateVideoViewport();
+        if (e.PropertyName == nameof(SessionViewModel.ActualSize) && OperatingSystem.IsWindows() && Vm is { } vm)
+            Dispatcher.UIThread.Post(vm.Session.RequestKeyFrame, DispatcherPriority.Loaded);
+        if (e.PropertyName is nameof(SessionViewModel.ShowRemoteCursor) or nameof(SessionViewModel.RemotePointer))
             UpdateCursor();
     }
 
@@ -360,7 +369,33 @@ public partial class SessionView : UserControl
         }, DispatcherPriority.Loaded);
     }
 
-    private void OnCursorSizeChanged(object? sender, SizeChangedEventArgs e) => UpdateCursor();
+    private PixelSize VideoFrameSize()
+    {
+        if (Vm is not { } vm)
+            return default;
+        var stats = vm.Session.Stats;
+        return new PixelSize(vm.VideoWidth > 0 ? vm.VideoWidth : stats.VideoWidth,
+            vm.VideoHeight > 0 ? vm.VideoHeight : stats.VideoHeight);
+    }
+
+    private void UpdateVideoViewport() => VideoViewport.Update(VideoFrameSize(), Vm is { UseActualSize: true },
+        new PixelPoint((int)Math.Round(VideoScrollX.Value), (int)Math.Round(VideoScrollY.Value)),
+        TopLevel.GetTopLevel(this)?.RenderScaling ?? 1);
+
+    private void OnVideoScalingChanged(object? sender, EventArgs e) => UpdateVideoViewport();
+
+    private void VideoScroll_ValueChanged(object? sender, RangeBaseValueChangedEventArgs e) => UpdateVideoViewport();
+
+    private void OnVideoGeometryChanged(object? sender, EventArgs e)
+    {
+        var geometry = VideoViewport.Geometry;
+        VideoScrollX.Maximum = geometry.ScrollRange.Width;
+        VideoScrollY.Maximum = geometry.ScrollRange.Height;
+        VideoScrollX.ViewportSize = geometry.Visible.Width;
+        VideoScrollY.ViewportSize = geometry.Visible.Height;
+        UpdateCursor();
+    }
+
     private void OnVideoAreaSizeChanged(object? sender, SizeChangedEventArgs e)
     {
         UpdateCursor();
@@ -434,34 +469,29 @@ public partial class SessionView : UserControl
 
         var visible = vm is { ShowRemoteCursor: true } && pointer is { Visible: true };
         var snapshot = pointer.GetValueOrDefault();
+        var geometry = VideoViewport.Geometry;
+        var scaling = VideoViewport.Scaling;
+        var anchor = geometry.MapCursor(snapshot.X, snapshot.Y, scaling);
+        var picture = geometry.Visible;
+        var clip = new Rect(picture.X / scaling, picture.Y / scaling, picture.Width / scaling, picture.Height / scaling);
         if (_cursorOverlay is not null)
         {
-            if (!visible || vm is null || !VideoArea.IsAttachedToVisualTree() ||
-                VideoArea.Bounds.Width < 1 || VideoArea.Bounds.Height < 1)
+            if (!visible || !VideoArea.IsAttachedToVisualTree() || picture.Width < 1 || picture.Height < 1)
             {
                 _cursorOverlay.Hide();
                 return;
             }
 
-            var topLevel = TopLevel.GetTopLevel(this);
-            var scaling = topLevel?.RenderScaling ?? 1;
-            var bounds = VideoArea.Bounds;
-            var topLeft = VideoArea.PointToScreen(default);
-            var bottomRight = VideoArea.PointToScreen(new Point(bounds.Width, bounds.Height));
+            var topLeft = VideoArea.PointToScreen(clip.TopLeft);
             _cursorOverlay.Update(
-                snapshot.X,
-                snapshot.Y,
-                visible,
+                new Point(anchor.X - clip.X, anchor.Y - clip.Y),
                 snapshot.Shape,
-                vm.VideoWidth > 0 ? vm.VideoWidth : vm.Session.Stats.VideoWidth,
-                vm.VideoHeight > 0 ? vm.VideoHeight : vm.Session.Stats.VideoHeight,
-                new Rect(topLeft.X, topLeft.Y, bottomRight.X - topLeft.X, bottomRight.Y - topLeft.Y),
+                new Rect(topLeft.X, topLeft.Y, picture.Width, picture.Height),
                 scaling);
             return;
         }
 
-        RemoteCursor.Update(snapshot.X, snapshot.Y, visible, snapshot.Shape,
-            vm?.VideoWidth ?? 0, vm?.VideoHeight ?? 0);
+        RemoteCursor.Update(anchor, visible, snapshot.Shape, clip);
     }
 
     internal static StandardCursorType? RemotePointerCursorType(CursorSnapshot? pointer, bool forwardsPointer) => pointer switch
@@ -726,31 +756,9 @@ public partial class SessionView : UserControl
         Vm?.Session.SetKeyboardCapture(enabled);
     }
 
-    private (double X, double Y)? MapPoint(Point point)
-    {
-        var vm = Vm;
-        if (vm is null)
-            return null;
-        var videoWidth = vm.VideoWidth > 0 ? vm.VideoWidth : vm.Session.Stats.VideoWidth;
-        var videoHeight = vm.VideoHeight > 0 ? vm.VideoHeight : vm.Session.Stats.VideoHeight;
-        if (videoWidth <= 0 || videoHeight <= 0)
-            return null;
-
-        var size = VideoArea.Bounds.Size;
-        if (size.Width <= 0 || size.Height <= 0)
-            return null;
-
-        // The native renderer letterboxes the picture; map the pointer to the
-        // visible picture rect, not the whole control.
-        var scale = Math.Min(size.Width / videoWidth, size.Height / videoHeight);
-        var pictureWidth = videoWidth * scale;
-        var pictureHeight = videoHeight * scale;
-        var offsetX = (size.Width - pictureWidth) / 2;
-        var offsetY = (size.Height - pictureHeight) / 2;
-        var x = (point.X - offsetX) / pictureWidth;
-        var y = (point.Y - offsetY) / pictureHeight;
-        return (Math.Clamp(x, 0, 1), Math.Clamp(y, 0, 1));
-    }
+    private Point? MapPoint(Point point) => VideoFrameSize() is { Width: > 0, Height: > 0 }
+        ? VideoViewport.Geometry.MapPointer(point, VideoViewport.Scaling)
+        : null;
 
     private static int ButtonFor(PointerUpdateKind kind) => kind switch
     {
@@ -1139,6 +1147,22 @@ public partial class SessionView : UserControl
 
         items.Add(CreateRemoteCursorMenuItem(vm.ShowRemoteCursor, visible => vm.ShowRemoteCursor = visible));
         items.Add(CreateClipboardSyncMenuItem(vm.SyncClipboard, enabled => vm.SyncClipboard = enabled));
+        if (!vm.Main.IsAndroid)
+        {
+            var viewMode = new MenuItem { Header = Strings.ViewMode };
+            foreach (var actual in new[] { false, true })
+            {
+                var mode = new MenuItem
+                {
+                    Header = actual ? Strings.ActualSize : Strings.FitToWindow,
+                    ToggleType = MenuItemToggleType.Radio,
+                    IsChecked = vm.ActualSize == actual,
+                };
+                mode.Click += (_, _) => vm.ActualSize = actual;
+                viewMode.Items.Add(mode);
+            }
+            items.Add(viewMode);
+        }
         if (vm.CanManageVirtualDisplay)
         {
             var display = new MenuItem { Header = Strings.VirtualDisplay };

@@ -147,6 +147,14 @@ RF_API void rf_x11_destroy_video_window(unsigned long window) {
     }
 }
 
+RF_API void rf_x11_move_resize_video_window(unsigned long window, int x, int y, int width, int height) {
+    std::lock_guard lock(windowMutex);
+    if (Display* dpy = windowDisplay(); dpy && window && width > 0 && height > 0) {
+        XMoveResizeWindow(dpy, window, x, y, static_cast<unsigned>(width), static_cast<unsigned>(height));
+        XFlush(dpy);
+    }
+}
+
 RF_API void rf_x11_activate_window(unsigned long window) {
     std::lock_guard lock(windowMutex);
     Display* dpy = windowDisplay();

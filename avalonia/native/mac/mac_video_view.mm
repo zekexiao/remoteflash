@@ -16,8 +16,10 @@
 @interface RFVideoView : NSView {
 @private
     std::atomic<uint64_t> sequence_;
+    NSRect picture_;
 }
 @property(nonatomic, strong) CALayer* videoLayer;
+- (void)setPicture:(NSRect)picture;
 - (void)displayFrame:(const uint8_t*)bytes width:(int)width height:(int)height stride:(int)stride;
 @end
 
@@ -34,8 +36,10 @@ static void releaseFrameBytes(void* info, const void*, size_t) {
     sequence_.store(0);
     self.wantsLayer = YES;
     self.layer.backgroundColor = NSColor.blackColor.CGColor;
+    self.layer.masksToBounds = YES;
     _videoLayer = [CALayer layer];
     _videoLayer.contentsGravity = kCAGravityResize;
+    _videoLayer.minificationFilter = kCAFilterTrilinear;
     _videoLayer.backgroundColor = NSColor.blackColor.CGColor;
     _videoLayer.actions = @{
         @"contents" : [NSNull null],
@@ -49,8 +53,16 @@ static void releaseFrameBytes(void* info, const void*, size_t) {
 
 - (void)layout {
     [super layout];
-    _videoLayer.frame = self.bounds;
+    NSRect rect = NSIsEmptyRect(picture_) ? self.bounds : picture_;
+    if (!self.layer.geometryFlipped)
+        rect.origin.y = NSHeight(self.bounds) - NSMaxY(rect);
+    _videoLayer.frame = rect;
     _videoLayer.contentsScale = self.window.backingScaleFactor ?: 1.0;
+}
+
+- (void)setPicture:(NSRect)picture {
+    picture_ = picture;
+    [self setNeedsLayout:YES];
 }
 
 - (void)viewDidMoveToWindow {
@@ -95,7 +107,7 @@ static void releaseFrameBytes(void* info, const void*, size_t) {
                 static_cast<uint32_t>(kCGImageAlphaPremultipliedFirst) |
                 static_cast<uint32_t>(kCGBitmapByteOrder32Little));
             image = CGImageCreate(static_cast<size_t>(width), static_cast<size_t>(height), 8, 32,
-                                  static_cast<size_t>(stride), colorSpace, bitmapInfo, provider, nullptr, false,
+                                  static_cast<size_t>(stride), colorSpace, bitmapInfo, provider, nullptr, true,
                                   kCGRenderingIntentDefault);
         }
         if (image) {
@@ -134,6 +146,11 @@ RF_API void rf_mac_destroy_video_view(void* nativeView) {
     RFVideoView* view = static_cast<RFVideoView*>(nativeView);
     [view removeFromSuperview];
     [view release];
+}
+
+RF_API void rf_mac_set_video_rect(void* nativeView, double x, double y, double width, double height) {
+    RFVideoView* view = static_cast<RFVideoView*>(nativeView);
+    [view setPicture:NSMakeRect(x, y, width, height)];
 }
 
 RF_API void rf_mac_display_frame(void* nativeView, const uint8_t* bytes, int width, int height, int stride) {

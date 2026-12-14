@@ -1566,6 +1566,21 @@ RTT {3} ms · {4} · quality {5}/1000 · loss {6:F1}%
   <data name="ShowRemoteCursor" xml:space="preserve">
     <value>Show remote cursor</value>
   </data>
+  <data name="ViewMode" xml:space="preserve">
+    <value>View mode</value>
+  </data>
+  <data name="FitToWindow" xml:space="preserve">
+    <value>Fit to window</value>
+  </data>
+  <data name="ActualSize" xml:space="preserve">
+    <value>Actual size (1:1)</value>
+  </data>
+  <data name="ScrollVideoHorizontally" xml:space="preserve">
+    <value>Scroll video horizontally</value>
+  </data>
+  <data name="ScrollVideoVertically" xml:space="preserve">
+    <value>Scroll video vertically</value>
+  </data>
   <data name="SyncClipboard" xml:space="preserve">
     <value>Sync clipboard</value>
   </data>

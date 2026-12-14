@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 
@@ -7,6 +8,10 @@
 #include "remoteflash/hid_keyboard.h"
 
 namespace input_backend {
+
+constexpr int pointerPixel(uint16_t normalized, int extent) {
+    return static_cast<int>((static_cast<int64_t>(normalized) * std::max(0, extent - 1) + 32767) / 65535);
+}
 
 bool available();
 void flush();

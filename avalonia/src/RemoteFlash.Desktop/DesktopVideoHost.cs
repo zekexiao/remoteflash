@@ -1,6 +1,8 @@
 using System.Runtime.InteropServices;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Platform;
+using RemoteFlash.App.Controls;
 using RemoteFlash.Native;
 
 namespace RemoteFlash.Desktop;
@@ -8,7 +10,7 @@ namespace RemoteFlash.Desktop;
 // Hosts the native D3D11 swap chain in a child HWND. The window is created
 // transparent to hit testing (HTTRANSPARENT), so mouse and keyboard stay with
 // Avalonia and the shared SessionView forwards them to the session.
-public sealed class DesktopVideoHost : NativeControlHost, IDisposable
+public sealed class DesktopVideoHost : NativeControlHost, INativeVideoViewport, IDisposable
 {
     private const int WsChild = 0x40000000;
     private const int WsVisible = 0x10000000;
@@ -23,6 +25,8 @@ public sealed class DesktopVideoHost : NativeControlHost, IDisposable
     private const int GwlExStyle = -20;
 
     private readonly SessionController _session;
+    private IntPtr _videoWindow;
+    private PixelRect _picture;
     private WndProcDelegate? _wndProc;
     private IntPtr _previousWndProc;
     // Avalonia's NativeControlHost does not parent the control HWND directly to
@@ -47,18 +51,18 @@ public sealed class DesktopVideoHost : NativeControlHost, IDisposable
         if (!OperatingSystem.IsWindows())
             throw new PlatformNotSupportedException("The desktop video host requires Win32");
 
-        var hwnd = CreateWindowEx(
-            WsExTransparent | WsExNoActivate,
-            "STATIC",
-            null,
-            WsChild | WsVisible | WsClipChildren | WsClipSiblings,
-            0, 0, 1, 1,
-            parent.Handle,
-            IntPtr.Zero,
-            GetModuleHandle(null),
-            IntPtr.Zero);
+        var viewport = CreateVideoWindow(parent.Handle);
+        if (viewport == IntPtr.Zero)
+            throw new InvalidOperationException("CreateWindowEx failed for the video viewport");
+        var hwnd = CreateVideoWindow(viewport);
         if (hwnd == IntPtr.Zero)
+        {
+            DestroyWindow(viewport);
             throw new InvalidOperationException("CreateWindowEx failed for the video surface");
+        }
+        EnableWindow(viewport, false);
+        _videoWindow = hwnd;
+        ApplyPictureBounds();
 
         // A disabled window (and its children) is skipped when the system picks
         // the window that owns a mouse, touch or pointer contact, so every
@@ -84,7 +88,32 @@ public sealed class DesktopVideoHost : NativeControlHost, IDisposable
                 _holderHandle, GwlWndProc, Marshal.GetFunctionPointerForDelegate(_holderWndProc));
         }
         _session.AttachDesktopWindow(hwnd);
-        return new PlatformHandle(hwnd, "HWND");
+        return new PlatformHandle(viewport, "HWND");
+    }
+
+    private static IntPtr CreateVideoWindow(IntPtr parent) => CreateWindowEx(
+            WsExTransparent | WsExNoActivate,
+            "STATIC",
+            null,
+            WsChild | WsVisible | WsClipChildren | WsClipSiblings,
+            0, 0, 1, 1,
+            parent,
+            IntPtr.Zero,
+            GetModuleHandle(null),
+            IntPtr.Zero);
+
+    public void SetPictureBounds(PixelRect picture, double scaling)
+    {
+        if (_picture == picture)
+            return;
+        _picture = picture;
+        ApplyPictureBounds();
+    }
+
+    private void ApplyPictureBounds()
+    {
+        if (_videoWindow != IntPtr.Zero && _picture.Width > 0 && _picture.Height > 0)
+            MoveWindow(_videoWindow, _picture.X, _picture.Y, _picture.Width, _picture.Height, true);
     }
 
     protected override void DestroyNativeControlCore(IPlatformHandle control)
@@ -99,10 +128,11 @@ public sealed class DesktopVideoHost : NativeControlHost, IDisposable
         }
         if (_previousWndProc != IntPtr.Zero)
         {
-            SetWindowLongPtr(control.Handle, GwlWndProc, _previousWndProc);
+            SetWindowLongPtr(_videoWindow, GwlWndProc, _previousWndProc);
             _previousWndProc = IntPtr.Zero;
         }
         DestroyWindow(control.Handle);
+        _videoWindow = IntPtr.Zero;
         _wndProc = null;
     }
 
@@ -142,6 +172,10 @@ public sealed class DesktopVideoHost : NativeControlHost, IDisposable
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool DestroyWindow(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool MoveWindow(IntPtr hwnd, int x, int y, int width, int height, bool repaint);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
