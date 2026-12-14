@@ -569,13 +569,14 @@ public sealed partial class SessionViewModel : ObservableObject
     [ObservableProperty, NotifyPropertyChangedFor(nameof(QualityButtonText), nameof(RestrictionText))]
     private MediaLimits? _hostLimits;
 
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(CanUseKeyboard), nameof(CanUseIme), nameof(CanSendFiles),
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(CanUseKeyboard), nameof(CanUseIme), nameof(CanUsePointer), nameof(CanSendFiles),
         nameof(CanBrowseFiles), nameof(CanReadClipboard), nameof(CanWriteClipboard), nameof(RestrictionText))]
     private uint _effectivePermissions;
 
     // protocol.h kCap* bits, after intersecting both peers' capabilities and allow revisions.
     public bool CanUseKeyboard => (EffectivePermissions & 1) != 0;
     public bool CanUseIme => (EffectivePermissions & 2) != 0;
+    public bool CanUsePointer => (EffectivePermissions & 4) != 0;
     public bool CanWriteClipboard => SyncClipboard && (EffectivePermissions & 8) != 0;
     public bool CanReadClipboard => SyncClipboard && (EffectivePermissions & 16) != 0;
     public bool CanSendFiles => (EffectivePermissions & 64) != 0;

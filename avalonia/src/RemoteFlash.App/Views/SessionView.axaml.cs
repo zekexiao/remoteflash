@@ -49,10 +49,16 @@ public partial class SessionView : UserControl
     private MenuFlyout? _moreMenu;
     private TopLevel? _topLevel;
     private Border? _transparencyFallback;
+    private readonly VirtualMouse _virtualMouse;
+    private bool _virtualMouseOn;
 
     public SessionView()
     {
         InitializeComponent();
+        _virtualMouse = new VirtualMouse(new SessionMouseSink(this));
+        _virtualMouse.PositionChanged += UpdateVirtualCursor;
+        VirtualMousePanel.Mouse = _virtualMouse;
+        VirtualMousePanel.CloseRequested += () => SetVirtualMouse(false);
         _clipboardTimer.Tick += OnClipboardTick;
         _imeTimer.Tick += (_, _) => FlushIme();
     }
@@ -253,6 +259,7 @@ public partial class SessionView : UserControl
             CloseMenus();
             UpdateKeyboardCapture();
             if (Vm is { CanUseKeyboard: false }) HideKeyboardPanel();
+            if (Vm is { CanUsePointer: false }) SetVirtualMouse(false);
         }
         if (e.PropertyName is nameof(SessionViewModel.SessionConnected) or nameof(SessionViewModel.PromptVisible))
         {
@@ -287,6 +294,7 @@ public partial class SessionView : UserControl
                 CloseIme();
                 CloseMenus();
                 HideKeyboardPanel();
+                SetVirtualMouse(false);
                 SetKeyboardCapture(false);
             }
             else
@@ -303,6 +311,7 @@ public partial class SessionView : UserControl
             if (Vm is { InSession: false })
             {
                 CloseMenus();
+                SetVirtualMouse(false);
                 ClearVideoHost();
             }
             UpdateHud();
@@ -339,6 +348,7 @@ public partial class SessionView : UserControl
             CloseMenus();
             PlatformFeatures.HideSoftKeyboard?.Invoke();
             SetKeyboardCapture(false);
+            _virtualMouse.Reset();
             Vm?.Session.ReleaseAll();
             UpdateCursor();
             _hudOverlay?.Hide();
@@ -420,6 +430,7 @@ public partial class SessionView : UserControl
 
     private void UpdateCursor()
     {
+        UpdateVirtualCursor();
         var vm = Vm;
         var pointer = vm is { SessionConnected: true, IsPresented: true, PromptVisible: false } &&
             (vm.IsDetached || !vm.Main.SheetVisible) &&
@@ -432,7 +443,8 @@ public partial class SessionView : UserControl
             _pointerCursors.Add(standard, cursor = new Cursor(standard));
         VideoArea.Cursor = cursor;
 
-        var visible = vm is { ShowRemoteCursor: true } && pointer is { Visible: true };
+        // The virtual mouse draws its own pointer where the touches put it.
+        var visible = vm is { ShowRemoteCursor: true } && pointer is { Visible: true } && !_virtualMouseOn;
         var snapshot = pointer.GetValueOrDefault();
         if (_cursorOverlay is not null)
         {
@@ -535,6 +547,7 @@ public partial class SessionView : UserControl
         _heldUsages.Clear();
         _keyInputFilter.Reset();
         SetKeyboardCapture(false);
+        _virtualMouse.Reset();
         Vm?.Session.ReleaseAll();
         UpdateCursor();
     }
@@ -726,7 +739,9 @@ public partial class SessionView : UserControl
         Vm?.Session.SetKeyboardCapture(enabled);
     }
 
-    private (double X, double Y)? MapPoint(Point point)
+    // The native renderer letterboxes the picture; pointers map to the visible
+    // picture rect inside VideoArea, not the whole control.
+    private Rect? PictureRect()
     {
         var vm = Vm;
         if (vm is null)
@@ -740,17 +755,25 @@ public partial class SessionView : UserControl
         if (size.Width <= 0 || size.Height <= 0)
             return null;
 
-        // The native renderer letterboxes the picture; map the pointer to the
-        // visible picture rect, not the whole control.
         var scale = Math.Min(size.Width / videoWidth, size.Height / videoHeight);
         var pictureWidth = videoWidth * scale;
         var pictureHeight = videoHeight * scale;
-        var offsetX = (size.Width - pictureWidth) / 2;
-        var offsetY = (size.Height - pictureHeight) / 2;
-        var x = (point.X - offsetX) / pictureWidth;
-        var y = (point.Y - offsetY) / pictureHeight;
+        return new Rect((size.Width - pictureWidth) / 2, (size.Height - pictureHeight) / 2,
+            pictureWidth, pictureHeight);
+    }
+
+    private (double X, double Y)? MapPoint(Point point)
+    {
+        if (PictureRect() is not { } picture)
+            return null;
+        var x = (point.X - picture.X) / picture.Width;
+        var y = (point.Y - picture.Y) / picture.Height;
         return (Math.Clamp(x, 0, 1), Math.Clamp(y, 0, 1));
     }
+
+    // With the virtual mouse on, fingers on the picture work like a touchpad;
+    // a real mouse or pen still points directly.
+    private bool UsesVirtualMouse(PointerEventArgs e) => _virtualMouseOn && e.Pointer.Type == PointerType.Touch;
 
     private static int ButtonFor(PointerUpdateKind kind) => kind switch
     {
@@ -769,6 +792,14 @@ public partial class SessionView : UserControl
         VideoArea.Focus();
         e.Pointer.Capture(VideoArea);
         var point = e.GetCurrentPoint(VideoArea);
+        if (UsesVirtualMouse(e))
+        {
+            if (PictureRect() is { } picture)
+                _virtualMouse.SetPictureSize(picture.Size);
+            _virtualMouse.TouchDown(e.Pointer.Id, point.Position, e.Timestamp);
+            e.Handled = true;
+            return;
+        }
         if (MapPoint(point.Position) is not { } p)
             return;
         var button = ButtonFor(point.Properties.PointerUpdateKind);
@@ -780,6 +811,11 @@ public partial class SessionView : UserControl
     {
         if (Vm is not { } vm || vm.WatchMode || InjectedInput.IsEcho())
             return;
+        if (UsesVirtualMouse(e))
+        {
+            _virtualMouse.TouchMove(e.Pointer.Id, e.GetPosition(VideoArea), e.Timestamp);
+            return;
+        }
         if (MapPoint(e.GetPosition(VideoArea)) is { } p)
             vm.Session.MouseMove(p.X, p.Y);
     }
@@ -789,6 +825,12 @@ public partial class SessionView : UserControl
         if (Vm is not { } vm || vm.WatchMode || InjectedInput.IsEcho())
             return;
         var point = e.GetCurrentPoint(VideoArea);
+        if (UsesVirtualMouse(e))
+        {
+            _virtualMouse.TouchUp(e.Pointer.Id, point.Position, e.Timestamp);
+            e.Pointer.Capture(null);
+            return;
+        }
         var button = ButtonFor(point.Properties.PointerUpdateKind);
         if (button >= 0 && MapPoint(point.Position) is { } p)
             vm.Session.MouseButton(button, false, p.X, p.Y);
@@ -1355,6 +1397,56 @@ public partial class SessionView : UserControl
         UpdateKeyboardCapture();
     }
 
+    private void VirtualMouse_Click(object? sender, RoutedEventArgs e) => SetVirtualMouse(!_virtualMouseOn);
+
+    internal bool VirtualMouseOn => _virtualMouseOn;
+
+    private void SetVirtualMouse(bool enabled)
+    {
+        if (enabled && Vm is { WatchMode: true } or { CanUsePointer: false })
+            enabled = false;
+        if (_virtualMouseOn == enabled)
+            return;
+        _virtualMouseOn = enabled;
+        _virtualMouse.Reset();
+        MouseButton.Classes.Set("active", enabled);
+        VirtualMousePanel.IsVisible = enabled;
+        if (enabled)
+        {
+            // Start where the host pointer is, so the first drag continues from it.
+            if (Vm?.RemotePointer is { } pointer)
+                _virtualMouse.SetPosition(pointer.X, pointer.Y);
+            Vm?.ReportStatus(Strings.VirtualMouseHint);
+        }
+        else
+        {
+            VirtualMousePanel.ResetPosition();
+        }
+        UpdateCursor();
+        VideoArea.Focus();
+    }
+
+    private void UpdateVirtualCursor()
+    {
+        var vm = Vm;
+        var visible = _virtualMouseOn && vm is { SessionConnected: true, IsPresented: true, PromptVisible: false };
+        VirtualCursor.IsVisible = visible;
+        if (!visible || vm is null)
+            return;
+        VirtualCursor.Update(_virtualMouse.X, _virtualMouse.Y, true, vm.RemotePointer?.Shape ?? 0,
+            vm.VideoWidth > 0 ? vm.VideoWidth : vm.Session.Stats.VideoWidth,
+            vm.VideoHeight > 0 ? vm.VideoHeight : vm.Session.Stats.VideoHeight);
+    }
+
+    private sealed class SessionMouseSink(SessionView view) : IVirtualMouseSink
+    {
+        private SessionController? Session => view.Vm is { WatchMode: false } vm ? vm.Session : null;
+
+        public void Move(double x, double y) => Session?.MouseMove(x, y);
+        public void Button(int button, bool down, double x, double y) => Session?.MouseButton(button, down, x, y);
+        public void Wheel(int dx, int dy, double x, double y) => Session?.Wheel(dx, dy, x, y);
+    }
+
     private void ToggleKeyboardPanel(bool shortcuts)
     {
         if (KeyboardPanelContainer.IsVisible && KeyboardPanel.ShowShortcuts == shortcuts)
@@ -1438,6 +1530,10 @@ public partial class SessionView : UserControl
         {
             HideKeyboardPanel();
             VideoArea.Focus();
+        }
+        else if (_virtualMouseOn)
+        {
+            SetVirtualMouse(false);
         }
         else
         {

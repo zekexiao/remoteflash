@@ -91,6 +91,7 @@
                             HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
           </controls:VideoAspectPanel>
           <controls:CursorOverlay Name="RemoteCursor" IsHitTestVisible="False" />
+          <controls:CursorOverlay Name="VirtualCursor" IsHitTestVisible="False" IsVisible="False" />
 
           <!-- A 1x1 offscreen TextBox is how Avalonia's Android backend raises
                the soft keyboard. Its committed text is diffed against the last
@@ -105,6 +106,11 @@
                             DataContext="{Binding HudState}"
                             HorizontalAlignment="Left" VerticalAlignment="Top"
                             Margin="12" />
+
+      <!-- Virtual mouse (phone): touches on the picture drive VirtualCursor
+           like a touchpad, and this panel holds the buttons and the wheel. -->
+      <controls:VirtualMouseView Grid.Row="2" Name="VirtualMousePanel" IsVisible="False"
+                                 HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="12" />
 
       <Border Grid.Row="3" Background="{DynamicResource SessionBarBrush}" Padding="14,8"
               IsVisible="{Binding FileProgressText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
@@ -144,16 +150,18 @@
            Clipboard has two directions, so it opens the more menu. -->
       <Border Grid.Row="5" IsVisible="{Binding ShowMobileToolbar}" Background="{DynamicResource SessionBarBrush}"
               BorderBrush="{DynamicResource SessionHairlineBrush}" BorderThickness="0,1,0,0" Padding="6">
-        <Grid ColumnDefinitions="*,*,*,*,*">
+        <Grid ColumnDefinitions="*,*,*,*,*,*">
           <Button Grid.Column="0" Classes="chrome" Content="{x:Static loc:Strings.Keyboard}" Click="Keyboard_Click" IsEnabled="{Binding CanUseIme}"
                   HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
           <Button Grid.Column="1" Name="FullKeyboardButton" Classes="chrome" Content="{x:Static loc:Strings.FullKeyboard}" Click="FullKeyboard_Click" IsEnabled="{Binding CanUseKeyboard}"
                   HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
           <Button Grid.Column="2" Name="ShortcutsButton" Classes="chrome" Content="{x:Static loc:Strings.Shortcuts}" Click="Shortcuts_Click" IsEnabled="{Binding CanUseKeyboard}"
                   HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
-          <Button Grid.Column="3" Classes="chrome" Content="{x:Static loc:Strings.Clipboard}" Click="More_Click"
+          <Button Grid.Column="3" Name="MouseButton" Classes="chrome" Content="{x:Static loc:Strings.Mouse}" Click="VirtualMouse_Click" IsEnabled="{Binding CanUsePointer}"
                   HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
-          <Button Grid.Column="4" Classes="chrome" Content="{x:Static loc:Strings.Files}" Click="SendFile_Click" IsEnabled="{Binding CanSendFiles}"
+          <Button Grid.Column="4" Classes="chrome" Content="{x:Static loc:Strings.Clipboard}" Click="More_Click"
+                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
+          <Button Grid.Column="5" Classes="chrome" Content="{x:Static loc:Strings.Files}" Click="SendFile_Click" IsEnabled="{Binding CanSendFiles}"
                   HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
         </Grid>
       </Border>

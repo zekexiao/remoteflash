@@ -1797,4 +1797,8 @@ RTT {3} ms · {4} · quality {5}/1000 · loss {6:F1}%
   <data name="PlanSummary" xml:space="preserve"><value>{0} · r{1} · {2}</value></data>
   <data name="PlanUsagePeriod" xml:space="preserve"><value>{0}  {1:N0} s  ·  {2}  {3:N0} B (UTC)</value></data>
   <data name="PlanPathField" xml:space="preserve"><value>{0} · {1}</value></data>
+  <data name="Mouse" xml:space="preserve"><value>Mouse</value></data>
+  <data name="MouseLeft" xml:space="preserve"><value>Left</value></data>
+  <data name="MouseRight" xml:space="preserve"><value>Right</value></data>
+  <data name="VirtualMouseHint" xml:space="preserve"><value>Virtual mouse: drag to move the pointer, tap to click, tap then drag to hold the left button, long-press or two-finger tap to right-click, two fingers to scroll</value></data>
 </root>

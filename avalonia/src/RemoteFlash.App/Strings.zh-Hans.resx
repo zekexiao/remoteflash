@@ -1797,4 +1797,8 @@
   <data name="PlanSummary" xml:space="preserve"><value>{0} · 修订 {1} · {2}</value></data>
   <data name="PlanUsagePeriod" xml:space="preserve"><value>{0}  {1:N0} s  ·  {2}  {3:N0} B (UTC)</value></data>
   <data name="PlanPathField" xml:space="preserve"><value>{0} · {1}</value></data>
+  <data name="Mouse" xml:space="preserve"><value>鼠标</value></data>
+  <data name="MouseLeft" xml:space="preserve"><value>左键</value></data>
+  <data name="MouseRight" xml:space="preserve"><value>右键</value></data>
+  <data name="VirtualMouseHint" xml:space="preserve"><value>虚拟鼠标：拖动移动指针，轻点为左键，轻点后拖动可按住左键拖拽，长按或双指轻点为右键，双指拖动滚动</value></data>
 </root>
