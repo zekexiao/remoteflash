@@ -109,9 +109,15 @@ public sealed class VirtualMouseView : UserControl
 
     internal double Scale => _scale.ScaleX;
 
-    // Keeps the card at the same offset below and right of the pointer. The
-    // card may leave the picture; it only stops at the edges of its layer, and
-    // shrinks when the layer is smaller than it.
+    // How far the picture has to shift (up/left, never positive) so the card
+    // fits below and right of the pointer inside the video area.
+    public Vector Pan { get; private set; }
+
+    public event Action? PanChanged;
+
+    // Keeps the card at the same offset below and right of the pointer. Near
+    // the bottom or right edge the picture pans instead of the card flipping;
+    // the card only shrinks when the area is smaller than it.
     public void PlaceNear(Point pointer, Size area)
     {
         _pointer = pointer;
@@ -127,8 +133,15 @@ public sealed class VirtualMouseView : UserControl
             scale = Math.Min(1, Math.Min(_area.Width / size.Width, _area.Height / size.Height));
         _scale.ScaleX = _scale.ScaleY = scale;
         size *= scale;
-        _offset.X = Math.Clamp(_pointer.X + Gap, 0, Math.Max(0, _area.Width - size.Width));
-        _offset.Y = Math.Clamp(_pointer.Y + Gap, 0, Math.Max(0, _area.Height - size.Height));
+        var pan = new Vector(
+            Math.Max(-_pointer.X, Math.Min(0, _area.Width - (_pointer.X + Gap + size.Width))),
+            Math.Max(-_pointer.Y, Math.Min(0, _area.Height - (_pointer.Y + Gap + size.Height))));
+        _offset.X = Math.Clamp(_pointer.X + pan.X + Gap, 0, Math.Max(0, _area.Width - size.Width));
+        _offset.Y = Math.Clamp(_pointer.Y + pan.Y + Gap, 0, Math.Max(0, _area.Height - size.Height));
+        if (pan == Pan)
+            return;
+        Pan = pan;
+        PanChanged?.Invoke();
     }
 
     // Finger travel is measured in the parent so the card following the

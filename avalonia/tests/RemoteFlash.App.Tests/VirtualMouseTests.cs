@@ -233,17 +233,21 @@ public sealed class VirtualMouseTests
 
         panel.PlaceNear(new Point(100, 100), area);
         Assert.Equal(new Vector(100 + gap, 100 + gap), panel.Offset);
+        Assert.Equal(default, panel.Pan);
         panel.PlaceNear(new Point(300, 150), area);
         Assert.Equal(new Vector(300 + gap, 150 + gap), panel.Offset);
 
-        // Near the edges it stops at the layer instead of flipping sides.
+        // Near the edges the picture pans up/left instead of the card flipping.
+        var size = panel.Bounds.Size;
         panel.PlaceNear(new Point(790, 390), area);
-        Assert.Equal(new Vector(800 - panel.Bounds.Width, 400 - panel.Bounds.Height), panel.Offset);
+        Assert.Equal(new Vector(800 - size.Width - gap - 790, 400 - size.Height - gap - 390), panel.Pan);
+        Assert.Equal(new Vector(800 - size.Width, 400 - size.Height), panel.Offset);
         Assert.Equal(1, panel.Scale);
 
         panel.PlaceNear(new Point(100, 50), new Size(800, 100));
         Assert.True(panel.Scale < 1);
-        Assert.Equal(new Vector(100 + gap, 0), panel.Offset);
+        Assert.Equal(-50, panel.Pan.Y);
+        Assert.Equal(0, panel.Offset.Y);
     });
 
     private static async Task RunOnUiThread(Action action)

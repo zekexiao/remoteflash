@@ -51,6 +51,7 @@ public partial class SessionView : UserControl
     private Border? _transparencyFallback;
     private readonly VirtualMouse _virtualMouse;
     private bool _virtualMouseOn;
+    private Vector _videoPan;
 
     public SessionView()
     {
@@ -58,6 +59,11 @@ public partial class SessionView : UserControl
         _virtualMouse = new VirtualMouse(new SessionMouseSink(this));
         _virtualMouse.PositionChanged += UpdateVirtualCursor;
         VirtualMousePanel.Mouse = _virtualMouse;
+        VirtualMousePanel.PanChanged += () =>
+        {
+            if (VirtualMousePanel.IsVisible)
+                SetVideoPan(VirtualMousePanel.Pan);
+        };
         _clipboardTimer.Tick += OnClipboardTick;
         _imeTimer.Tick += (_, _) => FlushIme();
     }
@@ -742,8 +748,11 @@ public partial class SessionView : UserControl
     }
 
     // The native renderer letterboxes the picture; pointers map to the visible
-    // picture rect inside VideoArea, not the whole control.
-    private Rect? PictureRect()
+    // picture rect inside VideoArea, not the whole control. The virtual mouse
+    // may pan the picture so its card fits next to the cursor.
+    private Rect? PictureRect() => LetterboxRect() is { } picture ? picture.Translate(_videoPan) : null;
+
+    private Rect? LetterboxRect()
     {
         var vm = Vm;
         if (vm is null)
@@ -1442,17 +1451,29 @@ public partial class SessionView : UserControl
         VirtualCursor.IsVisible = visible;
         VirtualMousePanel.IsVisible = visible;
         if (!visible || vm is null)
+        {
+            SetVideoPan(default);
             return;
-        if (PictureRect() is { } picture)
+        }
+        if (LetterboxRect() is { } picture)
         {
             _virtualMouse.SetPictureSize(picture.Size);
-            var pointer = new Point(picture.X + _virtualMouse.X * picture.Width, picture.Y + _virtualMouse.Y * picture.Height);
-            VirtualMousePanel.PlaceNear(VideoArea.TranslatePoint(pointer, VirtualMouseLayer) ?? pointer,
-                VirtualMouseLayer.Bounds.Size);
+            VirtualMousePanel.PlaceNear(
+                new Point(picture.X + _virtualMouse.X * picture.Width, picture.Y + _virtualMouse.Y * picture.Height),
+                VideoArea.Bounds.Size);
+            SetVideoPan(VirtualMousePanel.Pan);
         }
         VirtualCursor.Update(_virtualMouse.X, _virtualMouse.Y, true, vm.RemotePointer?.Shape ?? 0,
             vm.VideoWidth > 0 ? vm.VideoWidth : vm.Session.Stats.VideoWidth,
             vm.VideoHeight > 0 ? vm.VideoHeight : vm.Session.Stats.VideoHeight);
+    }
+
+    private void SetVideoPan(Vector pan)
+    {
+        if (_videoPan == pan)
+            return;
+        _videoPan = pan;
+        VideoContent.Margin = new Thickness(pan.X, pan.Y, -pan.X, -pan.Y);
     }
 
     private sealed class SessionMouseSink(SessionView view) : IVirtualMouseSink

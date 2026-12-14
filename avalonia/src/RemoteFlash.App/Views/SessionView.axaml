@@ -85,7 +85,7 @@
               GotFocus="VideoArea_GotFocus"
               TextInput="VideoArea_TextInput"
               LostFocus="VideoArea_LostFocus">
-        <Grid>
+        <Grid Name="VideoContent">
           <controls:VideoAspectPanel AspectRatio="{Binding VideoAspect}">
             <ContentControl Name="VideoSlot"
                             HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
@@ -107,6 +107,14 @@
                             HorizontalAlignment="Left" VerticalAlignment="Top"
                             Margin="12" />
 
+
+      <!-- Virtual mouse (phone, toggled in the more menu): a control card
+           that keeps a fixed offset from VirtualCursor; near the bottom or
+           right edge VideoContent pans so the card still fits. Touches on the
+           picture also drive the cursor like a touchpad. -->
+      <Canvas Grid.Row="2" ClipToBounds="True">
+        <controls:VirtualMouseView Name="VirtualMousePanel" IsVisible="False" />
+      </Canvas>
 
       <Border Grid.Row="3" Background="{DynamicResource SessionBarBrush}" Padding="14,8"
               IsVisible="{Binding FileProgressText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
@@ -159,14 +167,6 @@
                   HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
         </Grid>
       </Border>
-
-      <!-- Virtual mouse (phone, toggled in the more menu): a control card
-           that keeps a fixed offset from VirtualCursor; touches on the picture
-           also drive the cursor like a touchpad. The layer spans the whole
-           page so the card can leave the picture. -->
-      <Canvas Grid.Row="0" Grid.RowSpan="6" Name="VirtualMouseLayer" ClipToBounds="True">
-        <controls:VirtualMouseView Name="VirtualMousePanel" IsVisible="False" />
-      </Canvas>
 
       <!-- The phone has no separate window, so the file transfer page is a
            full-page overlay of the session page. The session keeps running
