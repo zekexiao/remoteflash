@@ -371,7 +371,7 @@ void HostNetwork::dropPath(HostPath& p, const char* why) {
     p.drop = true;
     if (HostSession* s = sessionForPath(p))
         endSession(*s, why);  // candidates never disturb any active session
-    if (p.tcp) {
+    if (p.tcp && !p.tcpCloseDeadlineUs) {
         auto conn = p.tcp;
         p.tcp.reset();
         conn->close();  // always runs on the UDP loop thread
@@ -382,6 +382,11 @@ void HostNetwork::terminatePath(HostPath& p, const char* why, bool disconnectedB
     if (p.ch.encrypted) {
         for (int i = 0; i < 3; ++i)
             sendMessage(p, Bye{disconnectedByHost});
+        // The client's TCP close confirms it received the terminal Bye. Keep
+        // our side open until then: EOF on the relay would close the other leg
+        // too, potentially before the forwarded Bye reached the client.
+        if (disconnectedByHost && p.tcp)
+            p.tcpCloseDeadlineUs = nowUs() + 2'000'000;
     }
     dropPath(p, why);
 }
@@ -636,7 +641,16 @@ void HostNetwork::housekeeping() {
         }
     }
 
-    paths.erase(std::remove_if(paths.begin(), paths.end(), [](const auto& p) { return p->drop; }), paths.end());
+    std::erase_if(paths, [now](const auto& p) {
+        if (!p->drop)
+            return false;
+        if (p->tcp && !p->tcp->closed()) {
+            if (now < p->tcpCloseDeadlineUs)
+                return false;
+            p->tcp->close();
+        }
+        return true;
+    });
     publishIncomingSessions(now);
 }
 
