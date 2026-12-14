@@ -188,6 +188,7 @@ public sealed class VirtualMouseTests
         Assert.True(view.VirtualMouseOn);
         Assert.True(panel.IsVisible);
         Assert.Contains("active", button.Classes);
+        Assert.True(panel.HintVisible);
 
         var back = new RoutedEventArgs(TopLevel.BackRequestedEvent);
         view.OnBackRequested(null, back);

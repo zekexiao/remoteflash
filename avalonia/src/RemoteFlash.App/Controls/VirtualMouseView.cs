@@ -22,6 +22,7 @@ public sealed class VirtualMouseView : UserControl
 
     private readonly TranslateTransform _offset = new();
     private readonly Border _wheel;
+    private readonly TextBlock _hint;
     private Point? _gripFrom;
     private Point? _wheelFrom;
     private double _wheelTravel;
@@ -90,9 +91,21 @@ public sealed class VirtualMouseView : UserControl
         Grid.SetColumn(_wheel, 1);
         Grid.SetColumn(right, 2);
 
+        _hint = new TextBlock
+        {
+            Name = "VirtualMouseHint",
+            Text = Strings.VirtualMouseHint,
+            FontSize = 11,
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = TextBrush,
+            Margin = new Thickness(2, 2, 2, 0),
+            IsVisible = false,
+        };
+
         var root = new StackPanel { Spacing = 4 };
         root.Children.Add(header);
         root.Children.Add(buttons);
+        root.Children.Add(_hint);
         Content = new Border
         {
             Background = PanelBrush,
@@ -106,6 +119,13 @@ public sealed class VirtualMouseView : UserControl
     public VirtualMouse? Mouse { get; set; }
 
     public event Action? CloseRequested;
+
+    // How-to text shown when the mode turns on, until the mouse is first used.
+    public bool HintVisible
+    {
+        get => _hint.IsVisible;
+        set => _hint.IsVisible = value;
+    }
 
     internal Vector Offset => new(_offset.X, _offset.Y);
 
@@ -151,6 +171,7 @@ public sealed class VirtualMouseView : UserControl
         {
             e.Handled = true;
             e.Pointer.Capture(key);
+            HintVisible = false;
             key.Background = KeyPressedBrush;
             Mouse?.PressButton(button, true);
         };
@@ -193,6 +214,7 @@ public sealed class VirtualMouseView : UserControl
         {
             e.Handled = true;
             e.Pointer.Capture(wheel);
+            HintVisible = false;
             wheel.Background = KeyPressedBrush;
             _wheelFrom = e.GetPosition(this);
             _wheelTravel = 0;
