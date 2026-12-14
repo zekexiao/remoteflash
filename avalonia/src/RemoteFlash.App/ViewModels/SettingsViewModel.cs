@@ -535,15 +535,12 @@ public sealed partial class SettingsViewModel : ObservableObject
         {
             checkError = Strings.ServerProfileMismatch;
         }
-        await Dispatcher.UIThread.InvokeAsync(() =>
-        {
-            if (version != _capabilityQuery)
-                return;
-            _enterpriseCheckFailure = failure;
-            EnterpriseCheckError = checkError;
-            if (capabilities is not null || !IsEnterprise)
-                ApplyCapabilities(capabilities);
-        });
+        if (version != _capabilityQuery)
+            return;
+        _enterpriseCheckFailure = failure;
+        EnterpriseCheckError = checkError;
+        if (capabilities is not null || !IsEnterprise)
+            ApplyCapabilities(capabilities);
     }
 
     private void ApplyCapabilities(MasterCapabilities? capabilities)
@@ -1213,13 +1210,10 @@ public sealed partial class SettingsViewModel : ObservableObject
             return false;
         var status = await Main.Sharing.Hosting.ReadAccountStatusAsync();
         var error = Main.Sharing.Hosting.LastError;
-        await Dispatcher.UIThread.InvokeAsync(() =>
-        {
-            _hostEnrollment = status;
-            UpdateAccountHostRegistrationText();
-            if (!status.Enrolled && !string.IsNullOrEmpty(error))
-                AccountHostRegistrationText = Strings.Format(Strings.ReadEnrollmentStatusFailed, error);
-        });
+        _hostEnrollment = status;
+        UpdateAccountHostRegistrationText();
+        if (!status.Enrolled && !string.IsNullOrEmpty(error))
+            AccountHostRegistrationText = Strings.Format(Strings.ReadEnrollmentStatusFailed, error);
         return string.IsNullOrEmpty(error);
     }
 

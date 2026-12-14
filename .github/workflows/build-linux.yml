@@ -53,7 +53,10 @@ jobs:
           dotnet-version: '11.0.x'
 
       - name: Test Avalonia client
-        run: dotnet test avalonia/tests/RemoteFlash.App.Tests -c Release
+        timeout-minutes: 10
+        run: >
+          dotnet test avalonia/tests/RemoteFlash.App.Tests -c Release
+          --blame-hang-timeout 2m --blame-hang-dump-type none
 
       - name: Setup vcpkg
         run: |

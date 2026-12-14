@@ -9,6 +9,8 @@ using Xunit;
 
 namespace RemoteFlash.App.Tests;
 
+[CollectionDefinition(nameof(JoinFlowTests), DisableParallelization = true)]
+[Collection(nameof(JoinFlowTests))]
 public sealed class JoinFlowTests
 {
     private const string Token = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"; // 43 chars, base64url alphabet
