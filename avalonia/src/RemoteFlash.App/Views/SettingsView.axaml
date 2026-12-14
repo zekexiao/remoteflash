@@ -268,8 +268,7 @@
             <Border Classes="listrow" IsVisible="{Binding AccountSignedIn}">
               <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="14">
                 <Border Grid.Column="0" Classes="tile" VerticalAlignment="Center">
-                  <Path Classes="icon" Width="19" Height="19" Stretch="Uniform" HorizontalAlignment="Center"
-                        VerticalAlignment="Center" StrokeJoin="Round"
+                  <Path Classes="icon" MaxWidth="19" MaxHeight="19" Stretch="Uniform" StrokeJoin="Round"
                         Data="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z M4 20c0-3.3 3.6-5 8-5s8 1.7 8 5" />
                 </Border>
                 <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">

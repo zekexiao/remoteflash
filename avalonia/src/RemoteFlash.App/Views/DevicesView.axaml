@@ -1,5 +1,6 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ic="using:FluentIcons.Avalonia"
              xmlns:loc="using:RemoteFlash.App"
              xmlns:vm="using:RemoteFlash.App.ViewModels"
              xmlns:views="using:RemoteFlash.App.Views"
@@ -76,10 +77,12 @@
         <WrapPanel>
           <Grid x:Name="SearchBoxHost" Width="320" Margin="0,0,8,8">
             <TextBox Text="{Binding DeviceFilter}" PlaceholderText="{Binding DeviceFilterPlaceholder}" Height="36" MinHeight="36" FontSize="12" Padding="34,6,12,6" />
-            <Path Classes="icon" Width="15" Height="15" Stretch="Uniform" IsHitTestVisible="False"
-                  HorizontalAlignment="Left" VerticalAlignment="Center" Margin="12,0,0,0"
-                  Stroke="{DynamicResource MutedTextBrush}"
-                  Data="M11 11m-6 0a6 6 0 1 0 12 0a6 6 0 1 0-12 0 M16 16l4.5 4.5" />
+            <Panel Width="15" Height="15" IsHitTestVisible="False"
+                   HorizontalAlignment="Left" VerticalAlignment="Center" Margin="12,0,0,0">
+              <Path Classes="icon" MaxWidth="15" MaxHeight="15" Stretch="Uniform"
+                    Stroke="{DynamicResource MutedTextBrush}"
+                    Data="M11 11m-6 0a6 6 0 1 0 12 0a6 6 0 1 0-12 0 M16 16l4.5 4.5" />
+            </Panel>
           </Grid>
           <CheckBox Content="{x:Static loc:Strings.DeviceOnlyOnline}" IsChecked="{Binding OnlyOnline}" MinHeight="36" FontSize="12" Margin="4,0,14,8" />
           <Border Background="{DynamicResource SurfaceRaisedBrush}" CornerRadius="{DynamicResource ControlRadius}" Padding="1" Margin="0,0,8,8">
@@ -108,8 +111,7 @@
              empty list. -->
         <StackPanel Spacing="10" Margin="0,40" IsVisible="{Binding !HasAnyDevices}">
           <Border Classes="orb" HorizontalAlignment="Center">
-            <Path Classes="icon" Width="26" Height="26" Stretch="Uniform" HorizontalAlignment="Center"
-                  VerticalAlignment="Center" StrokeJoin="Round"
+            <Path Classes="icon" MaxWidth="26" MaxHeight="26" Stretch="Uniform" StrokeJoin="Round"
                   Data="M3 4h12v9H3z M9 13v3 M6 16h6 M17 8h4v10h-4z" />
           </Border>
           <TextBlock Text="{x:Static loc:Strings.NoDevicesYet}" FontSize="15" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,6,0,0" />
@@ -132,9 +134,19 @@
               <StackPanel Margin="0,0,0,12" Spacing="5">
                 <Grid ColumnDefinitions="*,Auto">
                   <Button Classes="manage groupHeader" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="Group_Click">
-                    <TextBlock Text="{Binding Header}" FontSize="12" FontWeight="Medium" TextTrimming="CharacterEllipsis" />
+                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                      <ic:FluentIcon Icon="ChevronDown" IconSize="Size12" FontSize="12" VerticalAlignment="Center"
+                                     Foreground="{DynamicResource MutedTextBrush}" IsVisible="{Binding Expanded}" />
+                      <ic:FluentIcon Icon="ChevronRight" IconSize="Size12" FontSize="12" VerticalAlignment="Center"
+                                     Foreground="{DynamicResource MutedTextBrush}" IsVisible="{Binding !Expanded}" />
+                      <TextBlock Text="{Binding Caption}" FontSize="12" FontWeight="Medium" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                      <TextBlock Text="{Binding Entries.Count}" Classes="muted" FontSize="12" VerticalAlignment="Center" />
+                    </StackPanel>
                   </Button>
-                  <Button Grid.Column="1" Classes="manage more" Content="⋯" IsVisible="{Binding Named}" Click="GroupMenu_Click" />
+                  <Button Grid.Column="1" Classes="manage more" IsVisible="{Binding Named}" Click="GroupMenu_Click"
+                          AutomationProperties.Name="{x:Static loc:Strings.More}">
+                    <ic:FluentIcon Icon="MoreHorizontal" IconSize="Size16" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                  </Button>
                 </Grid>
                 <Border IsVisible="{Binding RowsVisible}">
                   <ItemsControl ItemsSource="{Binding Entries}" Margin="0,-1,0,0">
@@ -155,7 +167,10 @@
                               </StackPanel>
                             </Grid>
                             <Button Grid.Column="2" Content="{x:Static loc:Strings.Connect}" Classes="primary deviceAction" Click="Connect_Click" VerticalAlignment="Center" />
-                            <Button Grid.Column="3" Content="⋯" ToolTip.Tip="{x:Static loc:Strings.Details}" Classes="deviceAction more" Click="DeviceMenu_Click" VerticalAlignment="Center" />
+                            <Button Grid.Column="3" ToolTip.Tip="{x:Static loc:Strings.Details}" AutomationProperties.Name="{x:Static loc:Strings.Details}"
+                                    Classes="deviceAction more" Click="DeviceMenu_Click" VerticalAlignment="Center">
+                              <ic:FluentIcon Icon="MoreHorizontal" IconSize="Size16" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Button>
                           </Grid>
                         </Border>
                       </DataTemplate>
@@ -187,7 +202,10 @@
                     <CheckBox Grid.Column="2" Margin="0,8,10,0" IsChecked="{Binding Marked, Mode=TwoWay}" VerticalAlignment="Top" />
                     <Grid Grid.Row="2" Grid.ColumnSpan="3" ColumnDefinitions="*,Auto" ColumnSpacing="8" Margin="14,4,14,14">
                       <Button Content="{x:Static loc:Strings.Connect}" Classes="primary deviceAction" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Click="Connect_Click" />
-                      <Button Grid.Column="1" Content="⋯" Classes="ghost deviceAction" Click="DeviceMenu_Click" />
+                      <Button Grid.Column="1" Classes="ghost deviceAction" Width="32" Padding="0" Click="DeviceMenu_Click"
+                              ToolTip.Tip="{x:Static loc:Strings.Details}" AutomationProperties.Name="{x:Static loc:Strings.Details}">
+                        <ic:FluentIcon Icon="MoreHorizontal" IconSize="Size16" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                      </Button>
                     </Grid>
                   </Grid>
                 </Border>
@@ -280,8 +298,7 @@
           <Button Classes="actionRow" Click="DetailConnect_Click" IsEnabled="{Binding CanControlOthers}">
             <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
               <Border Grid.Column="0" Classes="tile" Width="34" Height="34" VerticalAlignment="Center">
-                <Path Classes="icon" Width="17" Height="17" Stretch="Uniform" HorizontalAlignment="Center"
-                      VerticalAlignment="Center" StrokeJoin="Round"
+                <Path Classes="icon" MaxWidth="17" MaxHeight="17" Stretch="Uniform" StrokeJoin="Round"
                       Data="M3 4h12v9H3z M9 13v3 M6 16h6 M17 8h4v10h-4z" />
               </Border>
               <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
@@ -289,16 +306,15 @@
                 <TextBlock Text="{x:Static loc:Strings.ControlTheRemoteMouseAndKeyboard}" FontSize="11" TextWrapping="Wrap"
                            Foreground="{DynamicResource MutedTextBrush}" />
               </StackPanel>
-              <TextBlock Grid.Column="2" Text="›" FontSize="18" VerticalAlignment="Center"
-                         Foreground="{DynamicResource MutedTextBrush}" />
+              <ic:FluentIcon Grid.Column="2" Icon="ChevronRight" IconSize="Size16" FontSize="14" VerticalAlignment="Center"
+                             Foreground="{DynamicResource MutedTextBrush}" />
             </Grid>
           </Button>
 
           <Button Classes="actionRow" Click="DetailWatch_Click" IsEnabled="{Binding CanControlOthers}">
             <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
               <Border Grid.Column="0" Classes="tile" Width="34" Height="34" VerticalAlignment="Center">
-                <Path Classes="icon" Width="17" Height="17" Stretch="Uniform" HorizontalAlignment="Center"
-                      VerticalAlignment="Center" StrokeJoin="Round"
+                <Path Classes="icon" MaxWidth="17" MaxHeight="17" Stretch="Uniform" StrokeJoin="Round"
                       Data="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z" />
               </Border>
               <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
@@ -306,16 +322,15 @@
                 <TextBlock Text="{x:Static loc:Strings.ViewOnlyHelp}" FontSize="11" TextWrapping="Wrap"
                            Foreground="{DynamicResource MutedTextBrush}" />
               </StackPanel>
-              <TextBlock Grid.Column="2" Text="›" FontSize="18" VerticalAlignment="Center"
-                         Foreground="{DynamicResource MutedTextBrush}" />
+              <ic:FluentIcon Grid.Column="2" Icon="ChevronRight" IconSize="Size16" FontSize="14" VerticalAlignment="Center"
+                             Foreground="{DynamicResource MutedTextBrush}" />
             </Grid>
           </Button>
 
           <Button Classes="actionRow" Click="DetailFiles_Click" IsEnabled="{Binding CanControlOthers}">
             <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
               <Border Grid.Column="0" Classes="tile" Width="34" Height="34" VerticalAlignment="Center">
-                <Path Classes="icon" Width="17" Height="17" Stretch="Uniform" HorizontalAlignment="Center"
-                      VerticalAlignment="Center" StrokeJoin="Round"
+                <Path Classes="icon" MaxWidth="17" MaxHeight="17" Stretch="Uniform" StrokeJoin="Round"
                       Data="M4 3h9l5 5v13H4z M13 3v5h5 M12 11v7 M9 15l3 3 3-3" />
               </Border>
               <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
@@ -323,8 +338,8 @@
                 <TextBlock Text="{x:Static loc:Strings.ChooseFilesToSendAfterConnecting}" FontSize="11" TextWrapping="Wrap"
                            Foreground="{DynamicResource MutedTextBrush}" />
               </StackPanel>
-              <TextBlock Grid.Column="2" Text="›" FontSize="18" VerticalAlignment="Center"
-                         Foreground="{DynamicResource MutedTextBrush}" />
+              <ic:FluentIcon Grid.Column="2" Icon="ChevronRight" IconSize="Size16" FontSize="14" VerticalAlignment="Center"
+                             Foreground="{DynamicResource MutedTextBrush}" />
             </Grid>
           </Button>
 

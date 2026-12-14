@@ -7,9 +7,10 @@
              Background="{DynamicResource AppBackgroundBrush}" Foreground="{DynamicResource TextBrush}">
   <UserControl.Styles>
     <Style Selector="Path.icon">
-      <Setter Property="Width" Value="18" />
-      <Setter Property="Height" Value="18" />
+      <Setter Property="MaxWidth" Value="18" />
+      <Setter Property="MaxHeight" Value="18" />
       <Setter Property="Stretch" Value="Uniform" />
+      <Setter Property="HorizontalAlignment" Value="Center" />
       <Setter Property="VerticalAlignment" Value="Center" />
       <Setter Property="StrokeJoin" Value="Round" />
     </Style>
@@ -25,13 +26,17 @@
         <StackPanel Grid.Row="1" Spacing="4">
           <Button Classes="nav" Classes.active="{Binding IsHomeTab}" Click="NavHome_Click">
             <StackPanel Orientation="Horizontal" Spacing="11">
-              <Path Classes="icon" Data="M3 4h18v13H3z M8 21h8 M12 17v4 M8 10h8 M13 7l3 3-3 3" />
+              <Panel Width="18" Height="18" VerticalAlignment="Center">
+                <Path Classes="icon" Data="M3 4h18v13H3z M8 21h8 M12 17v4 M8 10h8 M13 7l3 3-3 3" />
+              </Panel>
               <TextBlock Text="{x:Static loc:Strings.HomeRemote}" VerticalAlignment="Center" />
             </StackPanel>
           </Button>
           <Button Classes="nav" Classes.active="{Binding IsDevicesTab}" Click="NavDevices_Click">
             <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="11">
-              <Path Classes="icon" Data="M3 4h12v9H3z M9 13v3 M6 16h6 M17 8h4v10h-4z" />
+              <Panel Width="18" Height="18" VerticalAlignment="Center">
+                <Path Classes="icon" Data="M3 4h12v9H3z M9 13v3 M6 16h6 M17 8h4v10h-4z" />
+              </Panel>
               <TextBlock Grid.Column="1" Text="{x:Static loc:Strings.HomeManage}" VerticalAlignment="Center" />
               <TextBlock Grid.Column="2" Text="{Binding DeviceList.DeviceCountText}" Classes="section" VerticalAlignment="Center"
                          IsVisible="{Binding DeviceList.HasAnyDevices}" />
@@ -43,7 +48,9 @@
                      Margin="12,0" IsVisible="{Binding Preferences.AccountSignedIn}" />
           <Button Classes="nav" Classes.active="{Binding IsSettingsTab}" Click="NavSettings_Click">
             <StackPanel Orientation="Horizontal" Spacing="11">
-              <Path Classes="icon" Data="M4 7h8 M16 7h4 M4 17h4 M12 17h8 M14 5a2 2 0 1 0 0 4 2 2 0 0 0 0-4z M10 15a2 2 0 1 0 0 4 2 2 0 0 0 0-4z" />
+              <Panel Width="18" Height="18" VerticalAlignment="Center">
+                <Path Classes="icon" Data="M4 7h8 M16 7h4 M4 17h4 M12 17h8 M14 5a2 2 0 1 0 0 4 2 2 0 0 0 0-4z M10 15a2 2 0 1 0 0 4 2 2 0 0 0 0-4z" />
+              </Panel>
               <TextBlock Text="{x:Static loc:Strings.Settings}" VerticalAlignment="Center" />
             </StackPanel>
           </Button>
@@ -84,19 +91,25 @@
       <Grid ColumnDefinitions="*,*,*">
         <Button Classes="tab" Classes.active="{Binding IsHomeTab}" Click="NavHome_Click">
           <StackPanel Spacing="4" HorizontalAlignment="Center">
-            <Path Classes="icon" Data="M3 4h18v13H3z M8 21h8 M12 17v4 M8 10h8 M13 7l3 3-3 3" />
+            <Panel Width="18" Height="18" HorizontalAlignment="Center">
+              <Path Classes="icon" Data="M3 4h18v13H3z M8 21h8 M12 17v4 M8 10h8 M13 7l3 3-3 3" />
+            </Panel>
             <TextBlock Text="{x:Static loc:Strings.HomeRemote}" TextTrimming="CharacterEllipsis" HorizontalAlignment="Center" />
           </StackPanel>
         </Button>
         <Button Grid.Column="1" Classes="tab" Classes.active="{Binding IsDevicesTab}" Click="NavDevices_Click">
           <StackPanel Spacing="4" HorizontalAlignment="Center">
-            <Path Classes="icon" Data="M3 4h12v9H3z M9 13v3 M6 16h6 M17 8h4v10h-4z" />
+            <Panel Width="18" Height="18" HorizontalAlignment="Center">
+              <Path Classes="icon" Data="M3 4h12v9H3z M9 13v3 M6 16h6 M17 8h4v10h-4z" />
+            </Panel>
             <TextBlock Text="{x:Static loc:Strings.HomeManage}" HorizontalAlignment="Center" />
           </StackPanel>
         </Button>
         <Button Grid.Column="2" Classes="tab" Classes.active="{Binding IsSettingsTab}" Click="NavSettings_Click">
           <StackPanel Spacing="4" HorizontalAlignment="Center">
-            <Path Classes="icon" Data="M4 7h8 M16 7h4 M4 17h4 M12 17h8 M14 5a2 2 0 1 0 0 4 2 2 0 0 0 0-4z M10 15a2 2 0 1 0 0 4 2 2 0 0 0 0-4z" />
+            <Panel Width="18" Height="18" HorizontalAlignment="Center">
+              <Path Classes="icon" Data="M4 7h8 M16 7h4 M4 17h4 M12 17h8 M14 5a2 2 0 1 0 0 4 2 2 0 0 0 0-4z M10 15a2 2 0 1 0 0 4 2 2 0 0 0 0-4z" />
+            </Panel>
             <TextBlock Text="{x:Static loc:Strings.Settings}" HorizontalAlignment="Center" />
           </StackPanel>
         </Button>

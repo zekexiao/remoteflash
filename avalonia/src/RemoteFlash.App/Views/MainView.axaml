@@ -31,8 +31,10 @@
                         Command="{Binding ShowControlCenterCommand}"
                         WindowDecorationProperties.ElementRole="User">
                   <StackPanel Orientation="Horizontal" Spacing="7">
-                    <Path Classes="icon" Width="14" Height="14" Stretch="Uniform" VerticalAlignment="Center"
-                          StrokeJoin="Round" Data="M3 10 12 3l9 7 M5 9v11h14V9 M10 20v-6h4v6" />
+                    <Panel Width="14" Height="14" VerticalAlignment="Center">
+                      <Path Classes="icon" MaxWidth="14" MaxHeight="14" Stretch="Uniform"
+                            StrokeJoin="Round" Data="M3 10 12 3l9 7 M5 9v11h14V9 M10 20v-6h4v6" />
+                    </Panel>
                     <TextBlock Text="{x:Static loc:Strings.ControlCenter}" VerticalAlignment="Center" />
                   </StackPanel>
                 </Button>

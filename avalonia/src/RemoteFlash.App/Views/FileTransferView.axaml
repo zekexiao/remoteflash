@@ -22,6 +22,7 @@
       <Setter Property="FontSize" Value="16" />
       <Setter Property="Width" Value="16" />
       <Setter Property="Height" Value="16" />
+      <Setter Property="HorizontalAlignment" Value="Center" />
       <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
     <Style Selector="TextBlock.paneTitle">
@@ -98,9 +99,9 @@
                       ToolTip.Tip="{x:Static loc:Strings.FileTransferDelete}"><ic:FluentIcon Icon="Delete" /></Button>
             </StackPanel>
             <Button Grid.Column="2" Classes="primary tool" IsEnabled="{Binding CanSend}" Command="{Binding SendCommand}">
-              <StackPanel Orientation="Horizontal" Spacing="4">
+              <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                 <ic:FluentIcon Icon="ArrowLeft" IsVisible="{Binding !Local}" />
-                <TextBlock Text="{Binding ActionText}" />
+                <TextBlock Text="{Binding ActionText}" VerticalAlignment="Center" />
                 <ic:FluentIcon Icon="ArrowRight" IsVisible="{Binding Local}" />
               </StackPanel>
             </Button>

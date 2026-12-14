@@ -7,7 +7,7 @@
         <TextBlock Text="{x:Static loc:Strings.ShareThisComputer}" Classes="sheetTitle" VerticalAlignment="Center" />
         <Button Grid.Column="1" Classes="ghost sm" Width="32" Height="32" Padding="0" Click="GoSettings_Click" ToolTip.Tip="{x:Static loc:Strings.Settings}"
                 AutomationProperties.Name="{x:Static loc:Strings.Settings}">
-          <Path Classes="icon" Width="16" Height="16" Stretch="Uniform" Data="M4 7h8 M16 7h4 M4 17h4 M12 17h8 M14 5a2 2 0 1 0 0 4 2 2 0 0 0 0-4z M10 15a2 2 0 1 0 0 4 2 2 0 0 0 0-4z" />
+          <Path Classes="icon" MaxWidth="16" MaxHeight="16" Stretch="Uniform" Data="M4 7h8 M16 7h4 M4 17h4 M12 17h8 M14 5a2 2 0 1 0 0 4 2 2 0 0 0 0-4z M10 15a2 2 0 1 0 0 4 2 2 0 0 0 0-4z" />
         </Button>
       </Grid>
       <StackPanel Grid.Row="1" VerticalAlignment="Center" Spacing="10" IsVisible="{Binding ShareRunning}">
@@ -26,7 +26,7 @@
           </StackPanel>
           <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Spacing="2">
             <ToggleButton Name="Reveal" Width="32" Height="32" Padding="0" ToolTip.Tip="{x:Static loc:Strings.HomeReveal}" AutomationProperties.Name="{x:Static loc:Strings.HomeReveal}">
-              <Path Width="16" Height="16" Stretch="Uniform" Stroke="{DynamicResource SecondaryTextBrush}" StrokeThickness="1.6" Data="M2 12Q12-1 22 12Q12 25 2 12 M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0" />
+              <Path MaxWidth="16" MaxHeight="16" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" Stroke="{DynamicResource SecondaryTextBrush}" StrokeThickness="1.6" Data="M2 12Q12-1 22 12Q12 25 2 12 M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0" />
             </ToggleButton>
             <Button Classes="ghost sm" Content="{x:Static loc:Strings.Copy}" Click="CopyPassword_Click" />
           </StackPanel>

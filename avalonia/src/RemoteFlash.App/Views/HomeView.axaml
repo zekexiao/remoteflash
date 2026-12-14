@@ -31,7 +31,7 @@
           <Button Grid.Column="2" Click="Theme_Click" Width="40" Padding="0" ToolTip.Tip="{x:Static loc:Strings.HomeTheme}"
                   AutomationProperties.Name="{x:Static loc:Strings.HomeTheme}">
             <Path Classes="icon" Data="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20 M12 2v20a10 10 0 0 0 0-20"
-                  Width="16" Height="16" Stretch="Uniform" Fill="{DynamicResource TextBrush}" />
+                  MaxWidth="16" MaxHeight="16" Stretch="Uniform" Fill="{DynamicResource TextBrush}" />
           </Button>
         </Grid>
       </Border>
