@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Threading;
@@ -11,11 +12,17 @@ namespace RemoteFlash.App.Views;
 public partial class IncomingConnectionsWindow : Window, IDisposable
 {
     private const double CollapsedWidth = 176;
-    private const double ExpandedWidth = 364;
+    private const double ExpandedWidth = 476;
+    private const double DragThreshold = 4;
 
     private readonly HostManager? _host;
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly List<(IncomingSession Session, TextBlock Label)> _durations = [];
+    private int? _preferredY;
+    private IPointer? _dragPointer;
+    private int _pressY;
+    private int _pressWindowY;
+    private bool _dragging;
     private bool _disposed;
 
     public IncomingConnectionsWindow()
@@ -26,6 +33,14 @@ public partial class IncomingConnectionsWindow : Window, IDisposable
         _timer.Tick += (_, _) => RefreshDurations();
         Screens.Changed += OnScreensChanged;
         PositionChanged += (_, _) => Dispatcher.UIThread.Post(Dock);
+        ToggleButton.AddHandler(PointerPressedEvent, OnTabPressed, RoutingStrategies.Tunnel);
+        AddHandler(PointerMovedEvent, OnTabMoved, RoutingStrategies.Tunnel);
+        AddHandler(PointerReleasedEvent, OnTabReleased, RoutingStrategies.Tunnel);
+        PointerCaptureLost += (_, e) =>
+        {
+            if (e.Pointer == _dragPointer && e.Source == this)
+                EndDrag();
+        };
     }
 
     internal IncomingConnectionsWindow(HostManager host) : this()
@@ -44,6 +59,7 @@ public partial class IncomingConnectionsWindow : Window, IDisposable
         var sessions = _host.IncomingSessions;
         if (sessions.Count == 0)
         {
+            EndDrag();
             SetExpanded(false);
             Rows.Children.Clear();
             _durations.Clear();
@@ -64,13 +80,61 @@ public partial class IncomingConnectionsWindow : Window, IDisposable
 
     private void TogglePanel(object? sender, RoutedEventArgs e) => SetExpanded(!Details.IsVisible);
 
+    private void OnTabPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (_dragPointer is not null || !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+            return;
+        _dragPointer = e.Pointer;
+        _pressY = this.PointToScreen(e.GetPosition(this)).Y;
+        _pressWindowY = Position.Y;
+    }
+
+    private void OnTabMoved(object? sender, PointerEventArgs e)
+    {
+        if (e.Pointer != _dragPointer)
+            return;
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+        {
+            EndDrag();
+            return;
+        }
+        var delta = this.PointToScreen(e.GetPosition(this)).Y - _pressY;
+        if (!_dragging)
+        {
+            if (Math.Abs(delta) < DragThreshold * RenderScaling)
+                return;
+            _dragging = true;
+            e.Pointer.Capture(this);
+        }
+        _preferredY = _pressWindowY + delta;
+        Dock();
+        e.Handled = true;
+    }
+
+    private void OnTabReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (e.Pointer != _dragPointer || e.InitialPressMouseButton != MouseButton.Left)
+            return;
+        if (_dragging)
+            e.Handled = true;
+        EndDrag();
+    }
+
+    private void EndDrag()
+    {
+        var pointer = _dragPointer;
+        _dragPointer = null;
+        _dragging = false;
+        if (pointer?.Captured == this)
+            pointer.Capture(null);
+    }
+
     private void SetExpanded(bool expanded)
     {
         if (Details.IsVisible == expanded)
             return;
         Details.IsVisible = expanded;
-        Width = expanded ? ExpandedWidth : CollapsedWidth;
-        Chevron.Data = Geometry.Parse(expanded ? "M 0,0 L 5,5 L 10,0" : "M 0,5 L 5,0 L 10,5");
+        Chevron.Data = Geometry.Parse(expanded ? "M 0,0 L 5,5 L 0,10" : "M 5,0 L 0,5 L 5,10");
         if (expanded)
         {
             PopulateRows(_host?.IncomingSessions ?? []);
@@ -146,11 +210,21 @@ public partial class IncomingConnectionsWindow : Window, IDisposable
         if (_disposed || !IsVisible || (Screens.Primary ?? Screens.All.FirstOrDefault()) is not { } screen)
             return;
         var area = screen.WorkingArea;
+        var areaWidth = area.Width / screen.Scaling;
+        ToggleButton.Width = Math.Min(CollapsedWidth - 1, areaWidth - 1);
+        Width = Math.Min(Details.IsVisible ? ExpandedWidth : CollapsedWidth, areaWidth);
+        DetailsScroll.MaxHeight = Math.Clamp(area.Height / screen.Scaling - 2, 0, 370);
         var width = (int)Math.Round(Width * screen.Scaling);
-        var height = (int)Math.Round(Math.Max(40, ClientSize.Height) * screen.Scaling);
-        var target = new PixelPoint(area.Right - width, Math.Max(area.Y, area.Bottom - height));
+        var height = (int)Math.Round(Math.Max(42, ClientSize.Height) * screen.Scaling);
+        var target = DockedPosition(area, width, height, _preferredY);
         if (Position != target)
             Position = target;
+    }
+
+    internal static PixelPoint DockedPosition(PixelRect area, int width, int height, int? preferredY)
+    {
+        var bottom = Math.Max(area.Y, area.Bottom - height);
+        return new PixelPoint(area.Right - width, Math.Clamp(preferredY ?? area.Center.Y, area.Y, bottom));
     }
 
     protected override void OnClosing(WindowClosingEventArgs e)
@@ -169,6 +243,7 @@ public partial class IncomingConnectionsWindow : Window, IDisposable
         if (_host is not null)
             _host.IncomingSessionsChanged -= OnSessionsChanged;
         Screens.Changed -= OnScreensChanged;
+        EndDrag();
         _timer.Stop();
         Close();
     }
