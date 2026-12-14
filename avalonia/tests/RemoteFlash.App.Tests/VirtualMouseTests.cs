@@ -8,6 +8,9 @@ using Xunit;
 
 namespace RemoteFlash.App.Tests;
 
+// Headless sessions must not run alongside other UI test collections.
+[CollectionDefinition(nameof(VirtualMouseTests), DisableParallelization = true)]
+[Collection(nameof(VirtualMouseTests))]
 public sealed class VirtualMouseTests
 {
     private sealed class Sink : IVirtualMouseSink
