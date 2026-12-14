@@ -242,6 +242,11 @@ public sealed class VirtualMouseTests
         panel.PlaceNear(new Point(100, 50), new Size(800, 100));
         Assert.True(panel.Scale < 1);
         Assert.Equal(0, panel.Offset.Y);
+
+        // Narrow portrait picture with the keyboard open: no side fits at full size.
+        panel.PlaceNear(new Point(175, 75), new Size(360, 150));
+        var width = panel.Bounds.Width * panel.Scale;
+        Assert.True(panel.Offset.X >= 175 || panel.Offset.X + width <= 175);
     });
 
     private static async Task RunOnUiThread(Action action)

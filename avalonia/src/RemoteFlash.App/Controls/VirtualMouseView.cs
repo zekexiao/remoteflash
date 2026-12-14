@@ -14,6 +14,7 @@ namespace RemoteFlash.App.Controls;
 public sealed class VirtualMouseView : UserControl
 {
     internal const double Gap = 14;
+    private const double MinScale = 0.5;
     private const double WheelSlop = 6;
     private static readonly IBrush BodyBrush = new SolidColorBrush(Color.Parse("#E62A2C31"));
     private static readonly IBrush KeyBrush = new SolidColorBrush(Color.Parse("#26FFFFFF"));
@@ -123,6 +124,12 @@ public sealed class VirtualMouseView : UserControl
     {
         var size = _body.Bounds.Size is { Width: > 0 } laid ? laid : _body.DesiredSize;
         var scale = size.Height > 0 && _area.Height > 0 ? Math.Min(1, _area.Height / size.Height) : 1;
+        // When no side of the pointer has room (a narrow picture with the
+        // keyboard open), shrink the card until one does.
+        var roomX = Math.Max(_area.Width - _pointer.X, _pointer.X) - Gap;
+        var roomY = Math.Max(_area.Height - _pointer.Y, _pointer.Y) - Gap;
+        if (size.Width > 0 && size.Width * scale > roomX && size.Height * scale > roomY)
+            scale = Math.Min(scale, Math.Max(MinScale, Math.Max(roomX / size.Width, roomY / size.Height)));
         _scale.ScaleX = _scale.ScaleY = scale;
         size *= scale;
         var x = _pointer.X + Gap;
