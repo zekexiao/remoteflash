@@ -9,8 +9,7 @@ struct HostStatusDelivery {
     std::optional<uint32_t> messageId;
 
     bool ready(const ReliableTx& tx, uint64_t currentRevision) const {
-        return currentRevision != 0 && currentRevision != revision &&
-               (!messageId || !tx.pending(*messageId));
+        return currentRevision != 0 && currentRevision != revision && (!messageId || !tx.pending(*messageId));
     }
     bool queue(ReliableTx& tx, uint64_t currentRevision, std::span<const uint8_t> bytes) {
         if (!ready(tx, currentRevision))

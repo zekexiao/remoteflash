@@ -1630,8 +1630,8 @@ static void testV3AppMessages() {
     CHECK(!cpuCounter.update(100, 50));
     uint8_t statusBuf[29]{};
     HostStatusMsg status{7, 2500, 1, 2, 3}, status2;
-    const uint8_t expectedStatus[] = {24, 7, 0xc4, 9,
-        1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t expectedStatus[] = {24, 7, 0xc4, 9, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0,
+                                      0,  0, 0,    0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0};
     CHECK(buildHostStatus(statusBuf, status) == sizeof(expectedStatus));
     CHECK(std::memcmp(statusBuf, expectedStatus, sizeof(expectedStatus)) == 0);
     CHECK(parseHostStatus({statusBuf, 28}, status2));

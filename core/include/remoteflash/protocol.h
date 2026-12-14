@@ -110,7 +110,13 @@ inline constexpr uint32_t kCapVirtualDisplay = 1u << 10;
 
 enum class VirtualDisplayAction : uint8_t { Add = 1, Restore = 2 };
 enum class VirtualDisplayStatus : uint8_t {
-    Ok = 0, Denied = 1, Busy = 2, DriverUnavailable = 3, Failed = 4, Pending = 5, Conflict = 6
+    Ok = 0,
+    Denied = 1,
+    Busy = 2,
+    DriverUnavailable = 3,
+    Failed = 4,
+    Pending = 5,
+    Conflict = 6
 };
 struct VirtualDisplayRequestMsg {
     uint32_t requestId;
@@ -217,10 +223,9 @@ struct HostStatusMsg {
     uint64_t memoryUsedBytes = 0, memoryTotalBytes = 0, uptimeSeconds = 0;
 };
 inline bool validHostStatus(const HostStatusMsg& m) {
-    return !(m.valid & ~7) && m.cpuBasisPoints <= 10000 &&
-           ((m.valid & kHostStatusCpu) || m.cpuBasisPoints == 0) &&
+    return !(m.valid & ~7) && m.cpuBasisPoints <= 10000 && ((m.valid & kHostStatusCpu) || m.cpuBasisPoints == 0) &&
            ((m.valid & kHostStatusMemory) ? (m.memoryTotalBytes > 0 && m.memoryUsedBytes <= m.memoryTotalBytes)
-                                         : (m.memoryUsedBytes == 0 && m.memoryTotalBytes == 0)) &&
+                                          : (m.memoryUsedBytes == 0 && m.memoryTotalBytes == 0)) &&
            ((m.valid & kHostStatusUptime) || m.uptimeSeconds == 0);
 }
 inline bool hostStatusFresh(uint64_t receivedUs, uint64_t nowUs) {
@@ -1274,14 +1279,16 @@ inline size_t buildHostInfo(std::span<uint8_t> out, const HostInfoMsg& m) {
 inline size_t buildHostStatus(std::span<uint8_t> out, const HostStatusMsg& m) {
     if (!validHostStatus(m))
         return 0;
-    return protocol_detail::writeFields(out, ReliableApp::HostStatus, m.valid, m.cpuBasisPoints,
-                                        m.memoryUsedBytes, m.memoryTotalBytes, m.uptimeSeconds);
+    return protocol_detail::writeFields(out, ReliableApp::HostStatus, m.valid, m.cpuBasisPoints, m.memoryUsedBytes,
+                                        m.memoryTotalBytes, m.uptimeSeconds);
 }
 inline bool parseHostStatus(std::span<const uint8_t> msg, HostStatusMsg& out) {
     HostStatusMsg parsed;
     if (msg.size() != kHostStatusBodySize + 1 || msg[0] != static_cast<uint8_t>(ReliableApp::HostStatus) ||
         !protocol_detail::readTaggedBody<kHostStatusBodySize>(msg, parsed.valid, parsed.cpuBasisPoints,
-            parsed.memoryUsedBytes, parsed.memoryTotalBytes, parsed.uptimeSeconds) || !validHostStatus(parsed))
+                                                              parsed.memoryUsedBytes, parsed.memoryTotalBytes,
+                                                              parsed.uptimeSeconds) ||
+        !validHostStatus(parsed))
         return false;
     out = parsed;
     return true;

@@ -654,7 +654,8 @@ bool StreamClient::canManageVirtualDisplay() const {
 
 bool StreamClient::requestVirtualDisplay(uint32_t requestId, bool add) {
     std::lock_guard lk(displayMutex_);
-    if (!run_ || !displayAllowed_ || displayWatch_ || displayRevoke_ || !requestId || displayOutstanding_.size() >= 16 ||
+    if (!run_ || !displayAllowed_ || displayWatch_ || displayRevoke_ || !requestId ||
+        displayOutstanding_.size() >= 16 ||
         std::find(displayOutstanding_.begin(), displayOutstanding_.end(), requestId) != displayOutstanding_.end())
         return false;
     displayOutstanding_.push_back(requestId);

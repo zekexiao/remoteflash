@@ -74,7 +74,8 @@ std::optional<Outputs> snapshot() {
             for (const auto& old : result)
                 if (!_wcsicmp(old.name.c_str(), desc.DeviceName) || !_wcsicmp(old.id.c_str(), device.DeviceID))
                     return {};
-            result.push_back({desc.DeviceName, device.DeviceID, desc.AttachedToDesktop && (device.StateFlags & 3) == 3});
+            result.push_back(
+                {desc.DeviceName, device.DeviceID, desc.AttachedToDesktop && (device.StateFlags & 3) == 3});
         }
     }
 }
@@ -378,7 +379,9 @@ struct HostVirtualDisplay::State {
 HostVirtualDisplay::HostVirtualDisplay() : state_(std::make_unique<State>()) {}
 HostVirtualDisplay::~HostVirtualDisplay() = default;
 
-bool HostVirtualDisplay::pending() const { return state_->original.has_value(); }
+bool HostVirtualDisplay::pending() const {
+    return state_->original.has_value();
+}
 
 int HostVirtualDisplay::originalOutput() const {
     const auto& s = *state_;
@@ -430,8 +433,8 @@ Status HostVirtualDisplay::add(int originalIndex, int& targetIndex) {
         if (!baseline || originalIndex < 0 || static_cast<size_t>(originalIndex) >= baseline->size() ||
             !(*baseline)[originalIndex].active)
             return Status::Failed;
-        const auto virtualCount = std::count_if(baseline->begin(), baseline->end(),
-                                                [](const Output& output) { return output.isVirtual(); });
+        const auto virtualCount =
+            std::count_if(baseline->begin(), baseline->end(), [](const Output& output) { return output.isVirtual(); });
         if (virtualCount != before.count)
             return Status::Conflict;
         s.baseline = std::move(*baseline);

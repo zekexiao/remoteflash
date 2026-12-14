@@ -303,8 +303,7 @@ void HostNetwork::housekeeping() {
     // the remaining slots. All sessions use the same cached sample.
     for (auto& s : sessions) {
         auto* p = s->activePath;
-        if (!p || p->drop || !p->isActive() || !p->ch.encrypted ||
-            (managed && !s->grant) ||
+        if (!p || p->drop || !p->isActive() || !p->ch.encrypted || (managed && !s->grant) ||
             (s->grant && (!(s->grant->permissions & kGrantView) || now >= s->leaseDeadlineUs)) ||
             !s->hostStatusDelivery.ready(p->ch.rtx, statusRevision))
             continue;

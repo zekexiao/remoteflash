@@ -18,6 +18,7 @@ public:
         return result;
     }
     void reset() { previous_ = false; }
+
 private:
     bool previous_ = false;
     uint64_t total_ = 0, idle_ = 0;

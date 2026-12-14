@@ -22,7 +22,10 @@ class SystemStatusSampler {
 public:
     SystemStatusSampler() : worker_([this] { run(); }) {}
     ~SystemStatusSampler() {
-        { std::lock_guard lock(mutex_); stop_ = true; }
+        {
+            std::lock_guard lock(mutex_);
+            stop_ = true;
+        }
         wake_.notify_all();
         worker_.join();
     }
@@ -30,6 +33,7 @@ public:
         std::lock_guard lock(mutex_);
         return {revision_, sample_};
     }
+
 private:
 #ifdef _WIN32
     // Actual active masks cover sparse groups and identify topology changes.
@@ -41,8 +45,8 @@ private:
         // Aligned storage for the variable-length Windows structure.
         std::vector<uint64_t> storage((bytes + sizeof(uint64_t) - 1) / sizeof(uint64_t));
         auto* info = reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(storage.data());
-        if (!GetLogicalProcessorInformationEx(RelationGroup, info, &bytes) ||
-            info->Relationship != RelationGroup || info->Group.ActiveGroupCount == 0)
+        if (!GetLogicalProcessorInformationEx(RelationGroup, info, &bytes) || info->Relationship != RelationGroup ||
+            info->Group.ActiveGroupCount == 0)
             return {};
         std::vector<KAFFINITY> masks;
         for (WORD group = 0; group < info->Group.ActiveGroupCount; ++group) {
@@ -72,8 +76,7 @@ private:
             FILETIME idle{}, kernel{}, user{};
             // SetThreadGroupAffinity explicitly changes this worker's primary
             // group, so GetSystemTimes covers exactly this group.
-            if (!SetThreadGroupAffinity(thread, &affinity, nullptr) ||
-                !GetSystemTimes(&idle, &kernel, &user)) {
+            if (!SetThreadGroupAffinity(thread, &affinity, nullptr) || !GetSystemTimes(&idle, &kernel, &user)) {
                 success = false;
                 break;
             }
@@ -117,8 +120,10 @@ private:
             std::istringstream fields(line);
             if ((fields >> label >> user >> nice >> system >> idle >> wait >> irq >> soft >> steal) && label == "cpu")
                 cpu = counter_.update(user + nice + system + idle + wait + irq + soft + steal, idle + wait);
-            else counter_.reset();
-        } else counter_.reset();
+            else
+                counter_.reset();
+        } else
+            counter_.reset();
         std::ifstream mem("/proc/meminfo");
         uint64_t total = 0, available = 0;
         bool haveTotal = false, haveAvailable = false;
@@ -126,9 +131,16 @@ private:
             std::istringstream fields(line);
             uint64_t value;
             std::string unit;
-            if (!(fields >> label >> value >> unit) || unit != "kB") continue;
-            if (label == "MemTotal:") { total = value; haveTotal = true; }
-            if (label == "MemAvailable:") { available = value; haveAvailable = true; }
+            if (!(fields >> label >> value >> unit) || unit != "kB")
+                continue;
+            if (label == "MemTotal:") {
+                total = value;
+                haveTotal = true;
+            }
+            if (label == "MemAvailable:") {
+                available = value;
+                haveAvailable = true;
+            }
         }
         if (haveTotal && haveAvailable && total > 0 && available <= total && total <= UINT64_MAX / 1024) {
             sample.valid |= kHostStatusMemory;
@@ -141,7 +153,10 @@ private:
             sample.uptimeSeconds = static_cast<uint64_t>(info.uptime);
         }
 #endif
-        if (cpu) { sample.valid |= kHostStatusCpu; sample.cpuBasisPoints = *cpu; }
+        if (cpu) {
+            sample.valid |= kHostStatusCpu;
+            sample.cpuBasisPoints = *cpu;
+        }
         return sample;
     }
     void run() {
@@ -150,7 +165,8 @@ private:
             std::unique_lock lock(mutex_);
             sample_ = sample;
             ++revision_;
-            if (wake_.wait_for(lock, std::chrono::seconds(1), [this] { return stop_; })) return;
+            if (wake_.wait_for(lock, std::chrono::seconds(1), [this] { return stop_; }))
+                return;
         }
     }
     remoteflash::SystemCpuCounter counter_;
