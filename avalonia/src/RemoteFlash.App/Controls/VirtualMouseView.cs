@@ -4,6 +4,7 @@ using Avalonia.Controls.Shapes;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Media.Immutable;
 
 namespace RemoteFlash.App.Controls;
 
@@ -16,15 +17,15 @@ public sealed class VirtualMouseView : UserControl
     internal const double Gap = 14;
     private const double MinScale = 0.5;
     private const double WheelSlop = 6;
-    private static readonly IBrush BodyBrush = new SolidColorBrush(Color.Parse("#E62A2C31"));
-    private static readonly IBrush KeyBrush = new SolidColorBrush(Color.Parse("#26FFFFFF"));
-    private static readonly IBrush KeyPressedBrush = new SolidColorBrush(Color.Parse("#990A7AFF"));
-    private static readonly IBrush PadBrush = new SolidColorBrush(Color.Parse("#14FFFFFF"));
-    private static readonly IBrush TextBrush = new SolidColorBrush(Color.Parse("#F2FFFFFF"));
-    private static readonly IBrush MarkBrush = new SolidColorBrush(Color.Parse("#80FFFFFF"));
-    private static readonly Geometry MoveGlyph = Geometry.Parse(
+    private static readonly IBrush BodyBrush = new ImmutableSolidColorBrush(Color.Parse("#E62A2C31"));
+    private static readonly IBrush KeyBrush = new ImmutableSolidColorBrush(Color.Parse("#26FFFFFF"));
+    private static readonly IBrush KeyPressedBrush = new ImmutableSolidColorBrush(Color.Parse("#990A7AFF"));
+    private static readonly IBrush PadBrush = new ImmutableSolidColorBrush(Color.Parse("#14FFFFFF"));
+    private static readonly IBrush TextBrush = new ImmutableSolidColorBrush(Color.Parse("#F2FFFFFF"));
+    private static readonly IBrush MarkBrush = new ImmutableSolidColorBrush(Color.Parse("#80FFFFFF"));
+    private const string MoveGlyph =
         "M12,0 L8,5 L16,5 Z M12,24 L8,19 L16,19 Z M0,12 L5,8 L5,16 Z M24,12 L19,8 L19,16 Z " +
-        "M11,5 L13,5 L13,19 L11,19 Z M5,11 L19,11 L19,13 L5,13 Z");
+        "M11,5 L13,5 L13,19 L11,19 Z M5,11 L19,11 L19,13 L5,13 Z";
 
     private readonly ScaleTransform _scale = new();
     private readonly TranslateTransform _offset = new();
@@ -51,7 +52,7 @@ public sealed class VirtualMouseView : UserControl
             CornerRadius = new CornerRadius(10),
             Child = new Avalonia.Controls.Shapes.Path
             {
-                Data = MoveGlyph,
+                Data = Geometry.Parse(MoveGlyph),
                 Fill = MarkBrush,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,

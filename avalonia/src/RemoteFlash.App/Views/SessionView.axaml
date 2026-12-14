@@ -110,8 +110,11 @@
       <!-- Virtual mouse (phone, toggled in the more menu): a control card
            that sits next to VirtualCursor; touches on the picture also drive
            the cursor like a touchpad. -->
-      <controls:VirtualMouseView Grid.Row="2" Name="VirtualMousePanel" IsVisible="False"
-                                 HorizontalAlignment="Left" VerticalAlignment="Top" />
+      <!-- The canvas lets the card keep its full size on a short picture, so
+           it can scale itself down instead of being cropped. -->
+      <Canvas Grid.Row="2" ClipToBounds="True">
+        <controls:VirtualMouseView Name="VirtualMousePanel" IsVisible="False" />
+      </Canvas>
 
       <Border Grid.Row="3" Background="{DynamicResource SessionBarBrush}" Padding="14,8"
               IsVisible="{Binding FileProgressText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
