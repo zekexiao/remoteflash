@@ -86,20 +86,23 @@ public sealed class AndroidKeyInputFilterTests
     }
 
     [Theory]
-    [InlineData(false, false, PhysicalKey.Space, false)]
-    [InlineData(true, false, PhysicalKey.Space, true)]
-    [InlineData(false, true, PhysicalKey.Space, true)]
-    [InlineData(true, true, PhysicalKey.Space, true)]
-    [InlineData(true, true, PhysicalKey.A, true)]
-    [InlineData(true, true, PhysicalKey.Enter, false)]
-    [InlineData(true, true, PhysicalKey.NumPadEnter, false)]
-    [InlineData(true, true, PhysicalKey.Tab, false)]
-    public void IgnoresVideoKeyEventsFromOrWhileImeBoxIsFocusedExceptEnterAndTab(
-        bool imeFocused, bool fromImeBox, PhysicalKey physicalKey, bool expected)
+    [InlineData(false, false, PhysicalKey.Space, KeyModifiers.None, false)]
+    [InlineData(true, false, PhysicalKey.Space, KeyModifiers.None, true)]
+    [InlineData(false, true, PhysicalKey.Space, KeyModifiers.None, true)]
+    [InlineData(true, true, PhysicalKey.Space, KeyModifiers.None, true)]
+    [InlineData(true, true, PhysicalKey.A, KeyModifiers.None, true)]
+    [InlineData(true, true, PhysicalKey.Enter, KeyModifiers.None, false)]
+    [InlineData(true, true, PhysicalKey.NumPadEnter, KeyModifiers.None, false)]
+    [InlineData(true, true, PhysicalKey.Tab, KeyModifiers.None, false)]
+    [InlineData(true, true, PhysicalKey.Enter, KeyModifiers.Shift, true)]
+    [InlineData(true, true, PhysicalKey.Enter, KeyModifiers.Control, true)]
+    [InlineData(true, true, PhysicalKey.Tab, KeyModifiers.Shift, true)]
+    public void IgnoresVideoKeyEventsFromOrWhileImeBoxIsFocusedExceptUnmodifiedEnterAndTab(
+        bool imeFocused, bool fromImeBox, PhysicalKey physicalKey, KeyModifiers modifiers, bool expected)
     {
         var filter = new SessionView.AndroidKeyInputFilter();
 
-        Assert.Equal(expected, filter.ShouldIgnoreVideoKey(imeFocused, fromImeBox, physicalKey));
+        Assert.Equal(expected, filter.ShouldIgnoreVideoKey(imeFocused, fromImeBox, physicalKey, modifiers));
     }
 
     [Fact]

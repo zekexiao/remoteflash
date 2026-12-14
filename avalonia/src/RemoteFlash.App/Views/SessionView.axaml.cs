@@ -815,7 +815,7 @@ public partial class SessionView : UserControl
     private void VideoArea_KeyDown(object? sender, KeyEventArgs e)
     {
         if (Vm is not { } vm || vm.WatchMode ||
-            _keyInputFilter.ShouldIgnoreVideoKey(_imeOn && ImeBox.IsFocused, ReferenceEquals(e.Source, ImeBox), e.PhysicalKey))
+            _keyInputFilter.ShouldIgnoreVideoKey(_imeOn && ImeBox.IsFocused, ReferenceEquals(e.Source, ImeBox), e.PhysicalKey, e.KeyModifiers))
             return;
         var usage = PhysicalKeyMap.ToHidUsage(e.PhysicalKey);
         if (usage == 0)
@@ -833,11 +833,13 @@ public partial class SessionView : UserControl
 
     private void VideoArea_KeyUp(object? sender, KeyEventArgs e)
     {
-        if (Vm is not { } vm || vm.WatchMode ||
-            _keyInputFilter.ShouldIgnoreVideoKey(_imeOn && ImeBox.IsFocused, ReferenceEquals(e.Source, ImeBox), e.PhysicalKey))
+        if (Vm is not { } vm || vm.WatchMode)
             return;
         var usage = PhysicalKeyMap.ToHidUsage(e.PhysicalKey);
         if (usage == 0)
+            return;
+        if (!_heldUsages.Contains(usage) &&
+            _keyInputFilter.ShouldIgnoreVideoKey(_imeOn && ImeBox.IsFocused, ReferenceEquals(e.Source, ImeBox), e.PhysicalKey, e.KeyModifiers))
             return;
         _keyInputFilter.Reset();
         if (_heldUsages.Remove(usage))
@@ -880,9 +882,14 @@ public partial class SessionView : UserControl
         private string? _suppressedText;
         private int _generation;
 
-        public bool ShouldIgnoreVideoKey(bool imeFocused, bool fromImeBox, PhysicalKey physicalKey) =>
+        public bool ShouldIgnoreVideoKey(
+            bool imeFocused,
+            bool fromImeBox,
+            PhysicalKey physicalKey,
+            KeyModifiers modifiers = KeyModifiers.None) =>
             (imeFocused || fromImeBox) &&
-            physicalKey is not (PhysicalKey.Enter or PhysicalKey.NumPadEnter or PhysicalKey.Tab);
+            !(modifiers == KeyModifiers.None &&
+              physicalKey is PhysicalKey.Enter or PhysicalKey.NumPadEnter or PhysicalKey.Tab);
 
         public int RecordHandledKeyDown(string? keySymbol, bool canUseKeyboard = true)
         {
