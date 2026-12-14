@@ -7,8 +7,7 @@ using Avalonia.Media;
 namespace RemoteFlash.App.Controls;
 
 // On-screen PC keyboard for Android. Scan codes are Set-1; extended keys carry
-// 0xE0 in the high byte, matching the host injector. Modifiers are sticky:
-// arming Ctrl and then tapping C sends Ctrl+C once and disarms.
+// 0xE0 in the high byte, matching the host injector.
 //
 // The keys share one column grid instead of flowing into a WrapPanel, so every
 // row is fixed the way a physical keyboard is: QWERTY always keeps its ten
@@ -178,7 +177,7 @@ public sealed class VirtualKeyboardView : UserControl
             VerticalContentAlignment = VerticalAlignment.Center,
         };
         button.Height = _keyHeight;
-        button.Click += (_, _) => Tap(scan);
+        button.Click += (_, _) => Tap(scan, button);
         _scanButtons.Add((scan, button));
         return button;
     }
@@ -309,9 +308,9 @@ public sealed class VirtualKeyboardView : UserControl
             button.Width = Math.Max(1, units * unitWidth - 2 * KeyMargin);
     }
 
-    private void Tap(int scan)
+    private void Tap(int scan, ToggleButton button)
     {
-        if (IsComboMode || IsModifier(scan))
+        if (IsComboMode)
         {
             if (!_selected.Remove(scan))
                 _selected.Add(scan);
@@ -319,8 +318,8 @@ public sealed class VirtualKeyboardView : UserControl
             return;
         }
 
-        SendChord([.. _selected, scan]);
-        ClearSelection();
+        button.IsChecked = false;
+        SendChord([scan]);
     }
 
     private static bool IsModifier(int scan) => scan is ScanCtrl or ScanShift or ScanAlt or ScanWin;

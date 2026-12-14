@@ -117,7 +117,7 @@ public sealed class SessionKeyboardPanelTests
     });
 
     [Fact]
-    public Task TurningComboOffDiscardsSelectionAndRestoresStickyModifiers() => RunOnUiThread(() =>
+    public Task TurningComboOffDiscardsSelection() => RunOnUiThread(() =>
     {
         var keyboard = new VirtualKeyboardView();
         var events = new List<(int Scan, bool Down)>();
@@ -143,13 +143,31 @@ public sealed class SessionKeyboardPanelTests
 
         Click(c);
         Assert.Equal(new[] { (0x2E, true), (0x2E, false) }, events);
+    });
+
+    [Theory]
+    [InlineData("Ctrl", 0x1D)]
+    [InlineData("Shift", 0x2A)]
+    [InlineData("Alt", 0x38)]
+    [InlineData("Win", 0xE05B)]
+    public Task ModifierTapSendsStandaloneKeyWhenComboIsOff(string label, int scan) => RunOnUiThread(() =>
+    {
+        var keyboard = new VirtualKeyboardView();
+        var events = new List<(int Scan, bool Down)>();
+        keyboard.SendKeyScan = (key, down) => events.Add((key, down));
+        var buttons = keyboard.GetLogicalDescendants().OfType<ToggleButton>()
+            .Where(button => Equals(button.Content, label)).ToArray();
+        Assert.NotEmpty(buttons);
+
+        var modifier = buttons[0];
+        modifier.IsChecked = true;
+        Click(modifier);
+        Assert.Equal(new[] { (scan, true), (scan, false) }, events);
+        Assert.All(buttons, button => Assert.False(button.IsChecked));
+
         events.Clear();
-        Click(shifts[0]);
-        Assert.Empty(events);
-        Assert.All(shifts, button => Assert.True(button.IsChecked));
-        Click(c);
-        Assert.Equal(new[] { (0x2A, true), (0x2E, true), (0x2E, false), (0x2A, false) }, events);
-        Assert.All(shifts, button => Assert.False(button.IsChecked));
+        Click(KeyboardButton<Button>(keyboard, "c"));
+        Assert.Equal(new[] { (0x2E, true), (0x2E, false) }, events);
     });
 
     [Theory]
