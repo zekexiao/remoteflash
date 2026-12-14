@@ -169,7 +169,7 @@
 
   <Style Selector="TextBox">
     <Setter Property="MinHeight" Value="36" />
-    <Setter Property="Padding" Value="12,6" />
+    <Setter Property="Padding" Value="12,0" />
     <Setter Property="FontSize" Value="13" />
     <Setter Property="FontWeight" Value="Normal" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
@@ -193,9 +193,12 @@
   </Style>
 
   <Style Selector="ComboBox">
+    <Setter Property="Height" Value="36" />
     <Setter Property="MinHeight" Value="36" />
-    <Setter Property="Padding" Value="12,6,0,6" />
+    <Setter Property="Padding" Value="12,0,0,0" />
     <Setter Property="FontSize" Value="13" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
     <Setter Property="CornerRadius" Value="{DynamicResource ControlRadius}" />
     <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
     <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
@@ -357,11 +360,16 @@
     <Setter Property="Stroke" Value="{DynamicResource MutedTextBrush}" />
   </Style>
 
-  <!-- Segmented control: one track, the selected segment is a raised pill. -->
+  <!-- Segmented control: one track matching standard control height (36px),
+       with the selected segment as a raised pill. -->
   <Style Selector="Border.segmentGroup">
-    <Setter Property="Background" Value="{DynamicResource ControlFillBrush}" />
+    <Setter Property="Background" Value="{DynamicResource SurfaceRaisedBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource HairlineBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="{DynamicResource ControlRadius}" />
     <Setter Property="Padding" Value="2" />
+    <Setter Property="Height" Value="36" />
+    <Setter Property="VerticalAlignment" Value="Center" />
     <Setter Property="HorizontalAlignment" Value="Left" />
   </Style>
 
@@ -369,8 +377,9 @@
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="BorderBrush" Value="Transparent" />
     <Setter Property="BorderThickness" Value="0" />
-    <Setter Property="CornerRadius" Value="{DynamicResource ItemRadius}" />
-    <Setter Property="MinHeight" Value="32" />
+    <Setter Property="CornerRadius" Value="6" />
+    <Setter Property="Height" Value="30" />
+    <Setter Property="MinHeight" Value="30" />
     <Setter Property="Padding" Value="12,0" />
     <Setter Property="FontSize" Value="13" />
     <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}" />
@@ -381,19 +390,32 @@
     <Setter Property="FontSize" Value="13" />
   </Style>
 
+  <Style Selector="Button.segment ic|FluentIcon">
+    <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}" />
+  </Style>
+
   <Style Selector="Button.segment:pointerover /template/ ContentPresenter">
     <Setter Property="Background" Value="{DynamicResource ControlHoverBrush}" />
   </Style>
 
-  <Style Selector="Button.segment.active /template/ ContentPresenter">
+  <Style Selector="Button.segment.active /template/ ContentPresenter, Button.segment.selected /template/ ContentPresenter">
     <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
     <Setter Property="BorderBrush" Value="{DynamicResource HairlineBrush}" />
     <Setter Property="BorderThickness" Value="1" />
   </Style>
 
-  <Style Selector="Button.segment.active TextBlock">
+  <Style Selector="Button.segment.active, Button.segment.selected">
     <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
-    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="FontWeight" Value="Medium" />
+  </Style>
+
+  <Style Selector="Button.segment.active TextBlock, Button.segment.selected TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+    <Setter Property="FontWeight" Value="Medium" />
+  </Style>
+
+  <Style Selector="Button.segment.active ic|FluentIcon, Button.segment.selected ic|FluentIcon">
+    <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
   </Style>
 
   <!-- Button variants on top of Fluent's template. -->
@@ -488,24 +510,21 @@
   </Style>
 
   <Style Selector="Button.sm">
+    <Setter Property="Height" Value="32" />
     <Setter Property="MinHeight" Value="32" />
-    <Setter Property="Padding" Value="10,0" />
+    <Setter Property="Padding" Value="12,0" />
     <Setter Property="FontSize" Value="13" />
   </Style>
 
-  <!-- Colour variants do not set dimensions. Primary actions stay full size
-       when an existing view also applies the compact modifier. -->
-  <Style Selector="Button.primary.sm">
-    <Setter Property="MinHeight" Value="36" />
-    <Setter Property="Padding" Value="14,0" />
-  </Style>
-
-  <Style Selector="Button.icon">
+  <Style Selector="Button.icon, ToggleButton.icon">
     <Setter Property="MinWidth" Value="32" />
     <Setter Property="MinHeight" Value="32" />
     <Setter Property="Width" Value="32" />
     <Setter Property="Height" Value="32" />
     <Setter Property="Padding" Value="0" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
     <Setter Property="CornerRadius" Value="{DynamicResource ControlRadius}" />
   </Style>
 
@@ -529,16 +548,28 @@
   </Style>
 
   <!-- Touch sizing is opt-in on the phone/mobile layout container. -->
-  <Style Selector=".phone Button:not(.chrome):not(.chromeDanger):not(.sessionTab):not(.tabClose):not(.captionButton), .mobile Button:not(.chrome):not(.chromeDanger):not(.sessionTab):not(.tabClose):not(.captionButton), .phone Button.primary.sm, .mobile Button.primary.sm">
+  <Style Selector=".phone Button:not(.chrome):not(.chromeDanger):not(.sessionTab):not(.tabClose):not(.captionButton):not(.segment), .mobile Button:not(.chrome):not(.chromeDanger):not(.sessionTab):not(.tabClose):not(.captionButton):not(.segment)">
     <Setter Property="MinHeight" Value="44" />
+  </Style>
+  <Style Selector=".phone Button.sm, .mobile Button.sm">
+    <Setter Property="Height" Value="44" />
+    <Setter Property="MinHeight" Value="44" />
+  </Style>
+  <Style Selector=".phone Border.segmentGroup, .mobile Border.segmentGroup">
+    <Setter Property="Height" Value="44" />
+  </Style>
+  <Style Selector=".phone Button.segment, .mobile Button.segment">
+    <Setter Property="Height" Value="38" />
+    <Setter Property="MinHeight" Value="38" />
   </Style>
   <Style Selector=".phone TextBox, .mobile TextBox">
     <Setter Property="MinHeight" Value="44" />
   </Style>
   <Style Selector=".phone ComboBox:not(.chrome), .mobile ComboBox:not(.chrome)">
+    <Setter Property="Height" Value="44" />
     <Setter Property="MinHeight" Value="44" />
   </Style>
-  <Style Selector=".phone Button.icon, .mobile Button.icon, .phone Button.primary.icon, .mobile Button.primary.icon">
+  <Style Selector=".phone Button.icon, .mobile Button.icon, .phone Button.primary.icon, .mobile Button.primary.icon, .phone ToggleButton.icon, .mobile ToggleButton.icon">
     <Setter Property="MinWidth" Value="44" />
     <Setter Property="MinHeight" Value="44" />
     <Setter Property="Width" Value="44" />
@@ -854,6 +885,7 @@
     <Setter Property="BorderBrush" Value="Transparent" />
     <Setter Property="BorderThickness" Value="0" />
     <Setter Property="CornerRadius" Value="{DynamicResource ItemRadius}" />
+    <Setter Property="Height" Value="26" />
     <Setter Property="MinHeight" Value="26" />
     <Setter Property="Padding" Value="10,0" />
     <Setter Property="FontSize" Value="12" />
@@ -923,6 +955,7 @@
     <Setter Property="BorderBrush" Value="Transparent" />
     <Setter Property="BorderThickness" Value="0" />
     <Setter Property="CornerRadius" Value="{DynamicResource ItemRadius}" />
+    <Setter Property="Height" Value="26" />
     <Setter Property="MinHeight" Value="26" />
     <Setter Property="Padding" Value="10,0" />
     <Setter Property="FontSize" Value="12" />
@@ -938,6 +971,7 @@
   </Style>
 
   <Style Selector="ComboBox.chrome">
+    <Setter Property="Height" Value="26" />
     <Setter Property="MinHeight" Value="26" />
     <Setter Property="Padding" Value="10,0,0,0" />
     <Setter Property="FontSize" Value="12" />

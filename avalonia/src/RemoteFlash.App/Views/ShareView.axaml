@@ -5,7 +5,7 @@
     <Grid RowDefinitions="Auto,*,Auto" RowSpacing="14">
       <Grid ColumnDefinitions="*,Auto">
         <TextBlock Text="{x:Static loc:Strings.ShareThisComputer}" Classes="sheetTitle" VerticalAlignment="Center" />
-        <Button Grid.Column="1" Classes="ghost sm" Width="32" Height="32" Padding="0" Click="GoSettings_Click" ToolTip.Tip="{x:Static loc:Strings.Settings}"
+        <Button Grid.Column="1" Classes="ghost icon" Click="GoSettings_Click" ToolTip.Tip="{x:Static loc:Strings.Settings}"
                 AutomationProperties.Name="{x:Static loc:Strings.Settings}">
           <Path Classes="icon" MaxWidth="16" MaxHeight="16" Stretch="Uniform" Data="M4 7h8 M16 7h4 M4 17h4 M12 17h8 M14 5a2 2 0 1 0 0 4 2 2 0 0 0 0-4z M10 15a2 2 0 1 0 0 4 2 2 0 0 0 0-4z" />
         </Button>
@@ -24,8 +24,8 @@
             <TextBox Text="{Binding SharePassword, Mode=OneWay}" IsReadOnly="True" PasswordChar="●" RevealPassword="{Binding #Reveal.IsChecked}"
                      FontSize="22" FontFamily="Consolas, Menlo, monospace" Background="Transparent" BorderThickness="0" Padding="0" />
           </StackPanel>
-          <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Spacing="2">
-            <ToggleButton Name="Reveal" Width="32" Height="32" Padding="0" ToolTip.Tip="{x:Static loc:Strings.HomeReveal}" AutomationProperties.Name="{x:Static loc:Strings.HomeReveal}">
+          <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Spacing="4">
+            <ToggleButton Name="Reveal" Classes="icon" ToolTip.Tip="{x:Static loc:Strings.HomeReveal}" AutomationProperties.Name="{x:Static loc:Strings.HomeReveal}">
               <Path MaxWidth="16" MaxHeight="16" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" Stroke="{DynamicResource SecondaryTextBrush}" StrokeThickness="1.6" Data="M2 12Q12-1 22 12Q12 25 2 12 M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0" />
             </ToggleButton>
             <Button Classes="ghost sm" Content="{x:Static loc:Strings.Copy}" Click="CopyPassword_Click" />
@@ -37,8 +37,8 @@
       <Border Grid.Row="2" BorderBrush="{DynamicResource HairlineBrush}" BorderThickness="0,1,0,0" Padding="0,12,0,0">
         <Grid ColumnDefinitions="*,Auto">
           <TextBlock Text="{Binding HostStatus}" Classes="muted" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,6,0" IsVisible="{Binding ShareRunning}" />
-          <Button Grid.Column="1" Classes="sm" MinHeight="32" Content="{x:Static loc:Strings.StartSharing}" Command="{Binding StartShareCommand}" IsVisible="{Binding !ShareRunning}" />
-          <Button Grid.Column="1" Classes="sm" MinHeight="32" Content="{x:Static loc:Strings.StopSharing}" Command="{Binding StopShareCommand}" IsVisible="{Binding ShareRunning}" />
+          <Button Grid.Column="1" Content="{x:Static loc:Strings.StartSharing}" Command="{Binding StartShareCommand}" IsVisible="{Binding !ShareRunning}" />
+          <Button Grid.Column="1" Content="{x:Static loc:Strings.StopSharing}" Command="{Binding StopShareCommand}" IsVisible="{Binding ShareRunning}" />
         </Grid>
       </Border>
     </Grid>
