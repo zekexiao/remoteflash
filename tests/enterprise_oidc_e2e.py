@@ -162,7 +162,7 @@ def managed_session(api, root, stack, bin_dir, relay, host, claim, org, admin, v
         control = grant(admin)
         start(control, 1)
         wait_for(lambda: ffi.rf_state(handle) & 1, "passwordless TCP control activation")
-        assert host_log_has("effective allow 0x47")
+        assert host_log_has("effective allow 0x7f")
         sid = control[159:175].hex()
         old_expiry = int.from_bytes(control[151:159], "little")
         confirm_host_status(sid, False)
@@ -183,16 +183,24 @@ def managed_session(api, root, stack, bin_dir, relay, host, claim, org, admin, v
         assert not ffi.rf_fill_media_info_v2(handle, legacy, 4) and legacy[:] == [-1] * 6
         assert ffi.rf_fill_media_info(handle, legacy) and legacy[:] == [codecs, chroma, fps, mbps, -1, -1]
         keyboard = 1  # kCapKeyPhysical
-        assert allowed & keyboard and fps > 1 and mbps != 1 and kbps != 500 and options == 7, baseline
+        versioned_paste = 1 << 5  # kCapPasteVersioned also requires keyboard permission
+        assert allowed & keyboard and allowed & versioned_paste and fps > 1 and mbps != 1 and kbps != 500 and options == 7, baseline
         reduced_fps = min(12, fps - 1)
-        restricted = ((codecs, chroma, reduced_fps, 1, 500, 0), allowed & ~keyboard)
+        restricted = ((codecs, chroma, reduced_fps, 1, 500, 0), allowed & ~(keyboard | versioned_paste))
+
+        def wait_policy(expected, label):
+            try:
+                wait_for(lambda: live_policy() == expected, label, 12)
+            except AssertionError as error:
+                raise AssertionError(f"{label}: expected {expected}, got {live_policy()}") from error
+
         try:
             override({"relayFps": reduced_fps, "relayVideoKbps": 500, "keyboard": False,
                       "originalResolution": False, "customQuality": False, "customFps": False})
-            wait_for(lambda: live_policy() == restricted, "live relay ceilings and keyboard revocation", 12)
+            wait_policy(restricted, "live relay ceilings and keyboard revocation")
         finally:
             override({})  # remove the test device's override, restoring inheritance
-        wait_for(lambda: live_policy() == baseline, "live MediaInfo and effective allow restoration", 12)
+        wait_policy(baseline, "live MediaInfo and effective allow restoration")
         wait_for(lambda: time() >= old_expiry + 1, "original lease deadline", 32)
         assert ffi.rf_state(handle) & 1
         assert lookup(control) == 4

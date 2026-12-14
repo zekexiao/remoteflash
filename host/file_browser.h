@@ -60,15 +60,17 @@ inline constexpr size_t kFileBrowserMaxPending = 4;
 inline constexpr uint64_t kFileBrowserTransferTtlUs = 60'000'000;
 
 inline bool downloadStale(bool paused, uint64_t lastTouchedUs, uint64_t nowUs, bool budgetWaiting = false) {
-    if (budgetWaiting) return false;
+    if (budgetWaiting)
+        return false;
     // Pause retains the open handle for 30 minutes. Resume resets the deadline.
     // This bounds resources without changing ordinary pause/continue behavior.
     return nowUs - lastTouchedUs > (paused ? 30ull * 60 * 1'000'000 : kFileBrowserTransferTtlUs);
 }
 
 inline bool transferExpired(bool paused, uint64_t& touched, uint64_t now, bool waiting) {
-    if (waiting && !paused) touched = now;
-    return downloadStale(paused,touched,now,waiting && !paused);
+    if (waiting && !paused)
+        touched = now;
+    return downloadStale(paused, touched, now, waiting && !paused);
 }
 
 // Bytes a listing page may spend on entries when the echoed path is

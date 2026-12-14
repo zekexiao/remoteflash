@@ -58,8 +58,10 @@ struct VideoBudget {
     uint64_t next = 0, rate = UINT64_MAX;
     bool reserve(size_t bytes, uint64_t now) {
         std::lock_guard lk(m);
-        if (!rate || now < next) return false;
-        if (rate != UINT64_MAX) next = now + (bytes * 8'000'000ull + rate - 1) / rate;
+        if (!rate || now < next)
+            return false;
+        if (rate != UINT64_MAX)
+            next = now + (bytes * 8'000'000ull + rate - 1) / rate;
         return true;
     }
 };
@@ -152,7 +154,8 @@ struct SendStore {
                 const auto i = static_cast<uint16_t>(byte * 8 + std::countr_zero(bits));
                 if (i >= fragCount)
                     break;
-                if (budget && !budget->reserve(kMaxDatagram,now)) continue;
+                if (budget && !budget->reserve(kMaxDatagram, now))
+                    continue;
                 if (!entry.allow(i, now))
                     continue;
                 const size_t n = buildFragment(buf, f.info, f.frameSize, i, f.fragCount, session, seq++, *f.data);
@@ -207,19 +210,23 @@ struct ClientState {
         return std::nullopt;
     }
     void captureLost(uint64_t now) {
-        if (!captureRecoveryUntilUs.load()) captureRecoveryUntilUs.store(now + 10'000'000);
+        if (!captureRecoveryUntilUs.load())
+            captureRecoveryUntilUs.store(now + 10'000'000);
     }
     void encodedKey(uint64_t generation) {
-        if (generation != policyGeneration.load()) return;
+        if (generation != policyGeneration.load())
+            return;
         captureRecoveryUntilUs.store(0);
         mediaFailedGeneration.store(0);
         mediaAppliedGeneration.store(generation);
     }
     std::optional<bool> mediaResultAt(bool active, bool timedOut, uint64_t now) const {
         const auto until = captureRecoveryUntilUs.load();
-        if (until && now < until) return std::nullopt;
-        if (until) return false;
-        return mediaResult(active,timedOut);
+        if (until && now < until)
+            return std::nullopt;
+        if (until)
+            return false;
+        return mediaResult(active, timedOut);
     }
     std::mutex m;
 #ifdef _WIN32

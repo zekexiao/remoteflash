@@ -149,7 +149,8 @@ void RelayLink::handleMasterRecord(const uint8_t* data, size_t n, bool tcp) {
         if (std::memcmp(bytes.data() + 4, deviceId.data(), relay::kIdSize))
             return;
         auto installed = host.applyPolicy(bytes);
-        if (!installed) return;
+        if (!installed)
+            return;
         if (!*installed) {
             sendPolicyAck(bytes, false, tcp);
             return;

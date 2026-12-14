@@ -29,7 +29,7 @@ public sealed class AccountClientTests
             "/v1/device/policy", """
             {"allow_control":true,"resourcePolicy":{"planId":"studio","name":"Studio","revision":7,"expiresAt":null,
             "limits":{"control":false,"maxDevices":null,"lanFps":120},"sources":{"lanFps":"custom-source"}},
-            "usage":{"sessions":[],"usage":[],"deliveries":[{"device":"123456789","revision":7,"status":0}]}}
+            "usage":{"sessions":[{}],"usage":[],"deliveries":[{"status":0,"sent":1700000000,"acknowledged":1700000001}]}}
             """);
         var details = PlanDetails.Read(response.ResourcePolicy, response.Usage);
         Assert.NotNull(details);
@@ -37,7 +37,10 @@ public sealed class AccountClientTests
         Assert.False(details.Control);
         Assert.Contains("120", details.Benefits);
         Assert.Contains("Custom-source", details.Benefits);
-        Assert.Contains("123456789", details.Usage);
+        Assert.Contains($"{Strings.PlanFieldSessions}  1", details.Usage);
+        var acknowledged = DateTimeOffset.FromUnixTimeSeconds(1700000001).LocalDateTime.ToString("g", AppLocalization.Culture);
+        Assert.Contains($"{Strings.PlanFieldDeliveries}  {Strings.PlanApplied} · {acknowledged}", details.Usage);
+        Assert.DoesNotContain("123456789", details.Usage);
     }
 
     private const string IssuerKey =

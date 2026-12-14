@@ -237,19 +237,28 @@ def main():
             rx.connect(("127.0.0.1", fwd_bj))
             for side in (tx, rx):
                 side.sendall(frame(MAGIC + bytes([BIND]) + token))
+            # Wait for both Binds to be processed before filling the paired write queue.
+            rx.sendall(frame(b"paired"))
+            assert read_record(tx) == b"paired"
             tx.setblocking(False)
-            chunk = frame(b"z" * 1200) * 128
+            chunk = memoryview(frame(b"z" * 1200) * 128)
             filled = 0
+            blocked_since = None
             deadline = time.monotonic() + 8
             while time.monotonic() < deadline:
                 if select.select([], [tx], [], 0.2)[1]:
                     try:
-                        filled += tx.send(chunk)
+                        filled += tx.send(chunk[filled % len(chunk):])
+                        blocked_since = None
                     except BlockingIOError:
                         pass
-                elif filled > 2 * 1024 * 1024:
+                elif blocked_since is None:
+                    blocked_since = time.monotonic()
+                elif time.monotonic() - blocked_since >= 1:
                     break
-            assert filled > 2 * 1024 * 1024, filled
+            else:
+                raise AssertionError(f"sender never stayed blocked after writing {filled} bytes")
+            assert filled > 0
             tx.shutdown(socket.SHUT_WR)
             started = time.monotonic()
             reverse_bytes = 0
