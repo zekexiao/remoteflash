@@ -1,7 +1,9 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
 using Avalonia.Interactivity;
+using Avalonia.LogicalTree;
 using RemoteFlash.App.Controls;
 using RemoteFlash.App.Views;
 using Xunit;
@@ -74,4 +76,109 @@ public sealed class SessionKeyboardPanelTests
 
     private static void Click(SessionView view, string buttonName) =>
         view.FindControl<Button>(buttonName)!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+    [Fact]
+    public Task ComboSendsModifiersFirstAndReleasesInReverseOrder() => RunOnUiThread(() =>
+    {
+        var keyboard = new VirtualKeyboardView();
+        var events = new List<(int Scan, bool Down)>();
+        keyboard.SendKeyScan = (scan, down) => events.Add((scan, down));
+        var send = KeyboardButton<Button>(keyboard, Strings.SendCombo);
+        Assert.False(send.IsVisible);
+        KeyboardButton<ToggleButton>(keyboard, Strings.ComboKeys).IsChecked = true;
+        Assert.True(send.IsVisible);
+        Assert.False(send.IsEnabled);
+
+        Click(KeyboardButton<Button>(keyboard, "c"));
+        Click(KeyboardButton<Button>(keyboard, "Ctrl"));
+        Click(KeyboardButton<Button>(keyboard, "F2"));
+        Click(KeyboardButton<Button>(keyboard, "Win"));
+        Click(KeyboardButton<Button>(keyboard, "c"));
+        Assert.False(KeyboardButton<ToggleButton>(keyboard, "c").IsChecked);
+        Click(KeyboardButton<Button>(keyboard, "←"));
+        Assert.True(KeyboardButton<ToggleButton>(keyboard, "←").IsChecked);
+        Assert.Empty(events);
+        Assert.True(send.IsEnabled);
+
+        Click(send);
+        Assert.Equal(new (int, bool)[]
+        {
+            (0x1D, true), (0xE05B, true), (0x3C, true), (0xE04B, true),
+            (0xE04B, false), (0x3C, false), (0xE05B, false), (0x1D, false),
+        }, events);
+        Assert.False(send.IsEnabled);
+        Assert.All(keyboard.GetLogicalDescendants().OfType<ToggleButton>()
+            .Where(button => !Equals(button.Content, Strings.ComboKeys)), button => Assert.False(button.IsChecked));
+
+        events.Clear();
+        Click(KeyboardButton<Button>(keyboard, "Alt"));
+        Click(send);
+        Assert.Equal(new[] { (0x38, true), (0x38, false) }, events);
+    });
+
+    [Fact]
+    public Task TurningComboOffDiscardsSelectionAndRestoresStickyModifiers() => RunOnUiThread(() =>
+    {
+        var keyboard = new VirtualKeyboardView();
+        var events = new List<(int Scan, bool Down)>();
+        keyboard.SendKeyScan = (scan, down) => events.Add((scan, down));
+        var mode = KeyboardButton<ToggleButton>(keyboard, Strings.ComboKeys);
+        var shifts = keyboard.GetLogicalDescendants().OfType<ToggleButton>()
+            .Where(button => Equals(button.Content, "Shift")).ToArray();
+        Assert.Equal(2, shifts.Length);
+        var c = KeyboardButton<ToggleButton>(keyboard, "c");
+
+        mode.IsChecked = true;
+        Click(shifts[0]);
+        Assert.All(shifts, button => Assert.True(button.IsChecked));
+        Click(shifts[1]);
+        Assert.All(shifts, button => Assert.False(button.IsChecked));
+        Click(shifts[1]);
+        Click(c);
+        mode.IsChecked = false;
+        Assert.Empty(events);
+        Assert.All(shifts, button => Assert.False(button.IsChecked));
+        Assert.False(c.IsChecked);
+        Assert.False(KeyboardButton<Button>(keyboard, Strings.SendCombo).IsVisible);
+
+        Click(c);
+        Assert.Equal(new[] { (0x2E, true), (0x2E, false) }, events);
+        events.Clear();
+        Click(shifts[0]);
+        Assert.Empty(events);
+        Assert.All(shifts, button => Assert.True(button.IsChecked));
+        Click(c);
+        Assert.Equal(new[] { (0x2A, true), (0x2E, true), (0x2E, false), (0x2A, false) }, events);
+        Assert.All(shifts, button => Assert.False(button.IsChecked));
+    });
+
+    [Theory]
+    [InlineData("CloseKeyboardPanelButton")]
+    [InlineData("ShortcutsButton")]
+    public Task LeavingFullKeyboardDiscardsComboSelection(string buttonName) => RunOnUiThread(() =>
+    {
+        var view = new SessionView();
+        Click(view, "FullKeyboardButton");
+        var keyboard = view.FindControl<VirtualKeyboardView>("KeyboardPanel")!;
+        var events = new List<(int Scan, bool Down)>();
+        keyboard.SendKeyScan = (scan, down) => events.Add((scan, down));
+        var mode = KeyboardButton<ToggleButton>(keyboard, Strings.ComboKeys);
+        var win = KeyboardButton<ToggleButton>(keyboard, "Win");
+        mode.IsChecked = true;
+        Click(win);
+        Assert.True(win.IsChecked);
+
+        Click(view, buttonName);
+        Assert.Empty(events);
+        Assert.False(mode.IsChecked);
+        Assert.False(win.IsChecked);
+        Click(view, "FullKeyboardButton");
+        mode.IsChecked = true;
+        Assert.False(KeyboardButton<Button>(keyboard, Strings.SendCombo).IsEnabled);
+    });
+
+    private static T KeyboardButton<T>(VirtualKeyboardView keyboard, string label) where T : Button =>
+        keyboard.GetLogicalDescendants().OfType<T>().Single(button => Equals(button.Content, label));
+
+    private static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 }
