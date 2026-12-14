@@ -64,6 +64,9 @@ internal static class NativeMethods
     internal static extern void rf_x11_destroy_video_window(nuint window);
 
     [DllImport(Library)]
+    internal static extern void rf_x11_move_resize_video_window(nuint window, int x, int y, int width, int height);
+
+    [DllImport(Library)]
     internal static extern void rf_x11_activate_window(nuint window);
 
     [DllImport(Library)]

@@ -1,6 +1,7 @@
 #include "cursor_overlay.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <iterator>
@@ -44,8 +45,10 @@ PixelRect CursorOverlay::draw(char* pixels, int stride, const PixelRect& picture
     if (!cursor.visible || picture.w <= 0 || picture.h <= 0)
         return {};
     const Sprite& sprite = cursor.shape == static_cast<int>(CursorShape::IBeam) ? kIBeam : kArrow;
-    const int left = picture.x + static_cast<int>(std::clamp(cursor.x, 0.0, 1.0) * picture.w) - sprite.hotX;
-    const int top = picture.y + static_cast<int>(std::clamp(cursor.y, 0.0, 1.0) * picture.h) - sprite.hotY;
+    const int left =
+        picture.x + static_cast<int>(std::lround(std::clamp(cursor.x, 0.0, 1.0) * (picture.w - 1))) - sprite.hotX;
+    const int top =
+        picture.y + static_cast<int>(std::lround(std::clamp(cursor.y, 0.0, 1.0) * (picture.h - 1))) - sprite.hotY;
     PixelRect r;
     r.x = std::max(left, picture.x);
     r.y = std::max(top, picture.y);

@@ -4,30 +4,22 @@ using Avalonia.Media;
 
 namespace RemoteFlash.App.Controls;
 
-// Draws the remote pointer over the video. Cursor position is normalized over
-// the decoded picture, so the overlay recomputes the same letterbox rect the
-// input mapper uses. Shapes are a small vocabulary from the wire protocol;
-// unknown cursors fall back to the arrow.
 public sealed class CursorOverlay : Control
 {
     private static readonly IBrush Fill = Brushes.White;
     private static readonly IPen Outline = new Pen(Brushes.Black, 1.4);
     private static readonly IPen Accent = new Pen(Brushes.White, 2.0);
-    private double _x = 0.5;
-    private double _y = 0.5;
+    private Point _anchor;
     private bool _visible;
     private int _shape;
-    private int _videoWidth;
-    private int _videoHeight;
+    private Rect _clip;
 
-    public void Update(double x, double y, bool visible, int shape, int videoWidth, int videoHeight)
+    public void Update(Point anchor, bool visible, int shape, Rect clip)
     {
-        _x = x;
-        _y = y;
+        _anchor = anchor;
         _visible = visible;
         _shape = shape;
-        _videoWidth = videoWidth;
-        _videoHeight = videoHeight;
+        _clip = clip;
         InvalidateVisual();
     }
 
@@ -37,21 +29,8 @@ public sealed class CursorOverlay : Control
         if (!_visible || Bounds.Width <= 0 || Bounds.Height <= 0)
             return;
 
-        var ratio = _videoWidth > 0 && _videoHeight > 0
-            ? (double)_videoWidth / _videoHeight
-            : Bounds.Width / Math.Max(1, Bounds.Height);
-        var pictureWidth = Bounds.Width;
-        var pictureHeight = pictureWidth / ratio;
-        if (pictureHeight > Bounds.Height)
-        {
-            pictureHeight = Bounds.Height;
-            pictureWidth = pictureHeight * ratio;
-        }
-
-        var x = (Bounds.Width - pictureWidth) / 2 + _x * pictureWidth;
-        var y = (Bounds.Height - pictureHeight) / 2 + _y * pictureHeight;
-
-        using (context.PushTransform(Matrix.CreateTranslation(x, y)))
+        using (context.PushClip(_clip))
+        using (context.PushTransform(Matrix.CreateTranslation(_anchor.X, _anchor.Y)))
             DrawShape(context, _shape switch
             {
                 >= 0 and <= 13 => _shape,

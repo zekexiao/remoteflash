@@ -30,8 +30,7 @@ public static class PlatformFeatures
 
 public interface ICursorOverlay : IDisposable
 {
-    void Update(double x, double y, bool visible, int shape, int videoWidth, int videoHeight, Rect screenRect,
-                double scaling);
+    void Update(Point anchor, int shape, Rect screenRect, double scaling);
     void Hide();
 }
 

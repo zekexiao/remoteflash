@@ -237,6 +237,7 @@ RF_API void rf_set_android_surface(void* h, void* jni_env, void* surface);
 // what rf_set_video_window takes on Linux. Returns 0 on failure.
 RF_API unsigned long rf_x11_create_video_window(unsigned long parent);
 RF_API void rf_x11_destroy_video_window(unsigned long window);
+RF_API void rf_x11_move_resize_video_window(unsigned long window, int x, int y, int width, int height);
 
 // Linux/X11: asks the window manager to raise and focus a top-level window
 // with a pager-sourced _NET_ACTIVE_WINDOW, which focus-stealing prevention
@@ -251,6 +252,7 @@ RF_API int rf_android_codec_caps(void);
 // NativeControlHost. The returned view is passed to rf_set_video_window.
 RF_API void* rf_mac_create_video_view(void* parent);
 RF_API void rf_mac_destroy_video_view(void* view);
+RF_API void rf_mac_set_video_rect(void* view, double x, double y, double width, double height);
 RF_API void rf_mac_display_frame(void* view, const uint8_t* bgra, int width, int height, int stride);
 
 #ifdef __cplusplus

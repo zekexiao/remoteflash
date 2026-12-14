@@ -1572,6 +1572,21 @@
   <data name="ShowRemoteCursor" xml:space="preserve">
     <value>显示远端鼠标</value>
   </data>
+  <data name="ViewMode" xml:space="preserve">
+    <value>显示模式</value>
+  </data>
+  <data name="FitToWindow" xml:space="preserve">
+    <value>适应窗口</value>
+  </data>
+  <data name="ActualSize" xml:space="preserve">
+    <value>实际大小（1:1）</value>
+  </data>
+  <data name="ScrollVideoHorizontally" xml:space="preserve">
+    <value>水平滚动画面</value>
+  </data>
+  <data name="ScrollVideoVertically" xml:space="preserve">
+    <value>垂直滚动画面</value>
+  </data>
   <data name="SyncClipboard" xml:space="preserve">
     <value>同步剪贴板</value>
   </data>

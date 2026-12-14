@@ -24,7 +24,6 @@ extern "C" {
 #include <libavutil/frame.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/opt.h>
-#include <libswscale/swscale.h>
 }
 
 #include "ffmpeg_common.h"
@@ -32,6 +31,7 @@ extern "C" {
 #include "remoteflash/clock.h"
 #include "remoteflash/log.h"
 #include "remoteflash/x11_error_trap.h"
+#include "x11_scale_filter.h"
 
 namespace remoteflash::media {
 
@@ -305,8 +305,8 @@ public:
         if (!sws_ || format != dstFormat_) {
             sws_freeContext(sws_);
             dstFormat_ = format;
-            sws_ = sws_getContext(srcW_, srcH_, AV_PIX_FMT_BGR0, dstW_, dstH_, format, SWS_POINT, nullptr, nullptr,
-                                  nullptr);
+            sws_ = sws_getContext(srcW_, srcH_, AV_PIX_FMT_BGR0, dstW_, dstH_, format,
+                                  x11ScaleFilter(srcW_, srcH_, dstW_, dstH_), nullptr, nullptr, nullptr);
             if (!sws_)
                 return false;
             // Full-range RGB in, limited-range BT.709 out, as signalled by the encoder.

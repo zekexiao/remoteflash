@@ -82,9 +82,8 @@ void flush() {
 void moveAbsolute(uint16_t px, uint16_t py, const media::DisplayBounds& mon) {
     if (!x().usable)
         return;
-    const int mw = std::max(0, mon.right - mon.left - 1), mh = std::max(0, mon.bottom - mon.top - 1);
-    const int ax = mon.left + static_cast<int>(static_cast<int64_t>(px) * mw / 65535);
-    const int ay = mon.top + static_cast<int>(static_cast<int64_t>(py) * mh / 65535);
+    const int ax = mon.left + pointerPixel(px, mon.right - mon.left);
+    const int ay = mon.top + pointerPixel(py, mon.bottom - mon.top);
     // Screen -1 means "the screen the pointer is on"; root coordinates span
     // every monitor of the X screen.
     XTestFakeMotionEvent(x().dpy.get(), -1, ax, ay, CurrentTime);
