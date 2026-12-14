@@ -1818,6 +1818,9 @@ RTT {3} ms · {4} · quality {5}/1000 · loss {6:F1}%
   <data name="PlanSummary" xml:space="preserve"><value>{0} · r{1} · {2}</value></data>
   <data name="PlanUsagePeriod" xml:space="preserve"><value>{0}  {1:N0} s  ·  {2}  {3:N0} B (UTC)</value></data>
   <data name="PlanPathField" xml:space="preserve"><value>{0} · {1}</value></data>
+  <data name="VirtualMouse" xml:space="preserve"><value>Virtual mouse</value></data>
+  <data name="MouseLeft" xml:space="preserve"><value>Left</value></data>
+  <data name="MouseRight" xml:space="preserve"><value>Right</value></data>
   <data name="IncomingConnectionsTitle" xml:space="preserve"><value>Incoming connections</value></data>
   <data name="IncomingConnectionsCount" xml:space="preserve"><value>Incoming ({0})</value></data>
   <data name="IncomingRelayClient" xml:space="preserve"><value>Relayed client</value></data>

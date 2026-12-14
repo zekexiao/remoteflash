@@ -1818,6 +1818,9 @@
   <data name="PlanSummary" xml:space="preserve"><value>{0} · 修订 {1} · {2}</value></data>
   <data name="PlanUsagePeriod" xml:space="preserve"><value>{0}  {1:N0} s  ·  {2}  {3:N0} B (UTC)</value></data>
   <data name="PlanPathField" xml:space="preserve"><value>{0} · {1}</value></data>
+  <data name="VirtualMouse" xml:space="preserve"><value>虚拟鼠标</value></data>
+  <data name="MouseLeft" xml:space="preserve"><value>左键</value></data>
+  <data name="MouseRight" xml:space="preserve"><value>右键</value></data>
   <data name="IncomingConnectionsTitle" xml:space="preserve"><value>传入连接</value></data>
   <data name="IncomingConnectionsCount" xml:space="preserve"><value>传入连接（{0}）</value></data>
   <data name="IncomingRelayClient" xml:space="preserve"><value>中继客户端</value></data>

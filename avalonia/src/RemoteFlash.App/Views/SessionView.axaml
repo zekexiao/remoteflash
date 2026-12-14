@@ -81,12 +81,13 @@
                 GotFocus="VideoArea_GotFocus"
                 TextInput="VideoArea_TextInput"
                 LostFocus="VideoArea_LostFocus">
-          <Grid>
+          <Grid Name="VideoContent">
             <controls:VideoViewportPanel Name="VideoViewport">
               <ContentControl Name="VideoSlot"
                               HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
             </controls:VideoViewportPanel>
             <controls:CursorOverlay Name="RemoteCursor" IsHitTestVisible="False" />
+            <controls:CursorOverlay Name="VirtualCursor" IsHitTestVisible="False" IsVisible="False" />
 
             <!-- A 1x1 offscreen TextBox is how Avalonia's Android backend raises
                  the soft keyboard. Its committed text is diffed against the last
@@ -114,6 +115,15 @@
                             DataContext="{Binding HudState}"
                             HorizontalAlignment="Left" VerticalAlignment="Top"
                             Margin="12" />
+
+
+      <!-- Virtual mouse (phone, toggled in the more menu): a control card
+           that keeps a fixed offset from VirtualCursor; near the bottom or
+           right edge VideoContent pans so the card still fits. Touches on the
+           picture also drive the cursor like a touchpad. -->
+      <Canvas Grid.Row="2" ClipToBounds="True">
+        <controls:VirtualMouseView Name="VirtualMousePanel" IsVisible="False" />
+      </Canvas>
 
       <Border Grid.Row="3" Background="{DynamicResource SessionBarBrush}" Padding="14,8"
               IsVisible="{Binding FileProgressText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
