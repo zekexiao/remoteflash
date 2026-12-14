@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 
+#include "detail_refresh.h"
 #include "remoteflash/protocol.h"
 
 namespace remoteflash::media {
@@ -113,6 +114,9 @@ public:
     virtual std::string captureMethod() const { return {}; }
     // Ask for the current image even if the desktop has not changed.
     virtual void requestRefresh() noexcept {}
+    // Returns whether damage metadata will be available for captures.
+    virtual bool setDamageTracking(bool) { return false; }
+    virtual std::span<const DamageRect> damageRects() const { return {}; }
 
     // A returned frame remains valid until the next acquire() or release().
     virtual CaptureStatus acquire(int timeoutMs, FramePtr& frame) = 0;
@@ -147,14 +151,19 @@ public:
     virtual void close() = 0;
 
     // The returned frame is owned by the caller and belongs to the encoder's
-    // texture pool. It may be submitted again later to resend a key frame.
+    // texture pool. It may be submitted again later to refresh the picture.
     // A null result means the pool is exhausted (frames are still in flight);
     // the caller should drop this capture, not rebuild the pipeline.
     virtual FramePtr acquireFrame() = 0;
     virtual bool submit(Frame& frame, bool forceKey, uint64_t captureTsUs) = 0;
+    virtual bool supportsRegionOfInterest() const { return false; }
+    virtual bool submitWithRoi(Frame& frame, bool forceKey, uint64_t captureTsUs, std::span<const RegionOfInterest>) {
+        return submit(frame, forceKey, captureTsUs);
+    }
     virtual bool poll(const Output& output) = 0;
     virtual int inFlight() const = 0;
     virtual bool supportsRuntimeBitrate() const = 0;
+    virtual bool runtimeBitrateMayForceKey() const { return false; }
     virtual bool setBitrate(int64_t bitrate) = 0;
     virtual const std::string& name() const = 0;
 };

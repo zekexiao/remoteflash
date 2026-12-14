@@ -6,6 +6,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "media.h"
 
@@ -29,6 +30,8 @@ public:
     bool restart() override;
     const CaptureFormat& format() const noexcept override { return format_; }
     std::string captureMethod() const override { return wgc_ ? "WGC" : "DXGI"; }
+    bool setDamageTracking(bool enabled) override { return trackDamage_ = enabled && dup_.Get() != nullptr; }
+    std::span<const DamageRect> damageRects() const override { return damageRects_; }
     CaptureStatus acquire(int timeoutMs, FramePtr& frame) override;
     void release() noexcept override;
 
@@ -36,6 +39,7 @@ public:
     ID3D11DeviceContext* context() const { return context_.Get(); }
 
 private:
+    void readDamage(UINT metadataSize);
     struct WgcCapture;
     std::unique_ptr<WgcCapture> wgc_;
     bool preferWgc_ = false;
@@ -45,6 +49,10 @@ private:
     Microsoft::WRL::ComPtr<IDXGIOutputDuplication> dup_;
     CaptureFormat format_;
     bool held_ = false;
+    bool trackDamage_ = false;
+    std::vector<DamageRect> damageRects_;
+    std::vector<RECT> dirtyRects_;
+    std::vector<DXGI_OUTDUPL_MOVE_RECT> moveRects_;
 };
 
 }  // namespace remoteflash::media::windows
