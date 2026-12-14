@@ -1497,12 +1497,10 @@ public partial class SessionView : UserControl
                 VideoArea.Bounds.Size);
             SetVideoPan(VirtualMousePanel.Pan);
         }
-        var geometry = VideoViewport.Geometry;
-        var scaling = VideoViewport.Scaling;
-        var visibleRect = geometry.Visible;
-        VirtualCursor.Update(geometry.MapCursor(_virtualMouse.X, _virtualMouse.Y, scaling), true,
-            vm.RemotePointer?.Shape ?? 0,
-            new Rect(visibleRect.X / scaling, visibleRect.Y / scaling, visibleRect.Width / scaling, visibleRect.Height / scaling));
+        // Only the hotspot is limited to the picture; the arrow may extend into
+        // the rest of VideoArea so it stays visible at the right/bottom edge.
+        VirtualCursor.Update(VideoViewport.Geometry.MapCursor(_virtualMouse.X, _virtualMouse.Y, VideoViewport.Scaling),
+            true, vm.RemotePointer?.Shape ?? 0, new Rect(new Point(-_videoPan.X, -_videoPan.Y), VideoArea.Bounds.Size));
     }
 
     private void SetVideoPan(Vector pan)
