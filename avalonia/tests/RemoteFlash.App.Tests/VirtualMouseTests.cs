@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Interactivity;
+using Avalonia.Layout;
 using RemoteFlash.App.Controls;
 using RemoteFlash.App.Views;
 using Xunit;
@@ -223,9 +224,11 @@ public sealed class VirtualMouseTests
     [Fact]
     public Task MouseSitsNextToThePointerAndFlipsAtTheEdges() => RunOnUiThread(() =>
     {
-        var panel = new VirtualMouseView();
-        panel.Measure(Size.Infinity);
-        panel.Arrange(new Rect(panel.DesiredSize));
+        var panel = new VirtualMouseView { HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
+        var window = new Window { Width = 800, Height = 400, Content = panel };
+        window.Show();
+        window.UpdateLayout();
+        Assert.True(panel.Bounds.Height > 100);
         var area = new Size(800, 400);
         var gap = VirtualMouseView.Gap;
 
@@ -236,6 +239,11 @@ public sealed class VirtualMouseTests
         Assert.True(panel.Offset.X + gap <= 790);
         Assert.True(panel.Offset.Y + gap <= 390);
         Assert.True(panel.Offset.X >= 0 && panel.Offset.Y >= 0);
+        Assert.Equal(1, panel.Scale);
+
+        panel.PlaceNear(new Point(100, 50), new Size(800, 100));
+        Assert.True(panel.Scale < 1);
+        Assert.Equal(0, panel.Offset.Y);
     });
 
     private static async Task RunOnUiThread(Action action)

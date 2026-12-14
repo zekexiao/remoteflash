@@ -24,11 +24,13 @@ public sealed class VirtualMouseView : UserControl
         "M0,-12 L-4,-7 L4,-7 Z M0,12 L-4,7 L4,7 Z M-12,0 L-7,-4 L-7,4 Z M12,0 L7,-4 L7,4 Z " +
         "M-1,-7 L1,-7 L1,7 L-1,7 Z M-7,-1 L7,-1 L7,1 L-7,1 Z");
 
+    private readonly ScaleTransform _scale = new();
     private readonly TranslateTransform _offset = new();
     private readonly Border _body;
     private readonly Border _wheel;
     private readonly Border _hint;
     private Point? _moveFrom;
+    private IPointer? _movePointer;
     private Point? _wheelFrom;
     private double _wheelTravel;
     private Point _pointer;
@@ -36,7 +38,7 @@ public sealed class VirtualMouseView : UserControl
 
     public VirtualMouseView()
     {
-        RenderTransform = _offset;
+        RenderTransform = new TransformGroup { Children = { _scale, _offset } };
         RenderTransformOrigin = RelativePoint.TopLeft;
 
         var left = CreateButton("MouseLeftButton", VirtualMouse.Left, new CornerRadius(40, 4, 4, 4));
@@ -85,6 +87,8 @@ public sealed class VirtualMouseView : UserControl
         _body.PointerMoved += Body_PointerMoved;
         _body.PointerReleased += (_, e) =>
         {
+            if (e.Pointer != _movePointer)
+                return;
             _moveFrom = null;
             e.Pointer.Capture(null);
         };
@@ -127,8 +131,12 @@ public sealed class VirtualMouseView : UserControl
 
     internal Vector Offset => new(_offset.X, _offset.Y);
 
+    internal double Scale => _scale.ScaleX;
+
     // Puts the mouse just below and right of the pointer, flipping to the other
-    // side near the right or bottom edge so it never covers the pointer.
+    // side near the right or bottom edge so it never covers the pointer, and
+    // shrinks it when the picture is shorter than the mouse (e.g. landscape
+    // with the full keyboard open) so the wheel stays reachable.
     public void PlaceNear(Point pointer, Size area)
     {
         _pointer = pointer;
@@ -139,6 +147,9 @@ public sealed class VirtualMouseView : UserControl
     private void Place()
     {
         var size = _body.Bounds.Size is { Width: > 0 } laid ? laid : _body.DesiredSize;
+        var scale = size.Height > 0 && _area.Height > 0 ? Math.Min(1, _area.Height / size.Height) : 1;
+        _scale.ScaleX = _scale.ScaleY = scale;
+        size *= scale;
         var x = _pointer.X + Gap;
         if (x + size.Width > _area.Width)
             x = _pointer.X - Gap - size.Width;
@@ -158,12 +169,14 @@ public sealed class VirtualMouseView : UserControl
         e.Handled = true;
         e.Pointer.Capture(_body);
         HintVisible = false;
+        _movePointer = e.Pointer;
         _moveFrom = e.GetPosition(Space);
     }
 
     private void Body_PointerMoved(object? sender, PointerEventArgs e)
     {
-        if (_moveFrom is not { } from)
+        // A finger holding a button bubbles its moves up here too.
+        if (_moveFrom is not { } from || e.Pointer != _movePointer)
             return;
         var at = e.GetPosition(Space);
         _moveFrom = at;
