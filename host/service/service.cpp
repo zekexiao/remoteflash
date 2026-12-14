@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <string_view>
 #include <utility>
 
 #include "../device_id.h"
@@ -527,8 +528,12 @@ void ServiceRuntime::broadcast(const std::string& line) {
 void ServiceRuntime::sendSnapshotLocked(PipeClient* client) {
     for (const auto& line : logRing_)
         enqueueLocked(client, line);
-    for (const auto& [name, value] : lastEvents_)
+    for (const auto& [name, value] : lastEvents_) {
+        if (name == "incoming" &&
+            (client->session != hostSession_ || client->session != WTSGetActiveConsoleSessionId()))
+            continue;
         enqueueLocked(client, value.empty() ? "@event " + name : "@event " + name + " " + value);
+    }
     const char* state = hostRunning_ ? "running" : (cfg_.wanted ? "starting" : "stopped");
     enqueueLocked(client, std::string("@event service ") + state);
 }
@@ -760,6 +765,10 @@ void ServiceRuntime::handleCommand(const std::string& line, bool elevated) {
         writeHostStdin("rotate\n");
         return;
     }
+    if (line.starts_with("disconnect ")) {
+        writeHostStdin(line + "\n");
+        return;
+    }
     if (line.rfind("permanent ", 0) == 0) {
         setPermanent(line.substr(std::strlen("permanent ")));
         return;
@@ -779,6 +788,18 @@ void ServiceRuntime::handleCommand(const std::string& line, bool elevated) {
 void ServiceRuntime::handleHostLine(const std::string& line) {
     if (line.empty())
         return;
+    const std::string_view incoming = "@event incoming";
+    if (line == incoming || (line.starts_with(incoming) && line[incoming.size()] == ' ')) {
+        std::lock_guard out(outputMutex_);
+        if (hostSession_ == 0xFFFFFFFF || hostSession_ != WTSGetActiveConsoleSessionId())
+            return;
+        updateEvent(lastEvents_, line);
+        std::lock_guard lk(clientsMutex_);
+        for (const auto& client : clients_)
+            if (client->session == hostSession_)
+                enqueueLocked(client.get(), line);
+        return;
+    }
     if (line.rfind(remoteflash::log::kEventPrefix, 0) == 0) {
         std::lock_guard lk(outputMutex_);
         updateEvent(lastEvents_, line);
@@ -1010,7 +1031,10 @@ bool ServiceRuntime::launchHost(std::string& error) {
     }
     hostStdout_ = std::exchange(outRead, nullptr);
     resources.close();
-    hostSession_ = session;
+    {
+        std::lock_guard lk(outputMutex_);
+        hostSession_ = session;
+    }
     hostRunning_ = true;
     startedUs_ = remoteflash::nowUs();
     hostReader_ = std::thread(&ServiceRuntime::readHostLoop, this);
@@ -1041,12 +1065,20 @@ DWORD ServiceRuntime::reapHost() {
     CloseHandle(hostPi_.hProcess);
     hostPi_ = {};
     hostRunning_ = false;
+    clearIncomingSessions();
     return code;
+}
+
+void ServiceRuntime::clearIncomingSessions() {
+    std::lock_guard lk(outputMutex_);
+    hostSession_ = 0xFFFFFFFF;
+    std::erase_if(lastEvents_, [](const auto& event) { return event.first == "incoming"; });
 }
 
 void ServiceRuntime::stopHost(bool graceful) {
     if (!hostPi_.hProcess)
         return;
+    clearIncomingSessions();
     if (graceful)
         writeHostStdin("quit\n");
     if (WaitForSingleObject(hostPi_.hProcess, graceful ? 2000 : 0) != WAIT_OBJECT_0) {

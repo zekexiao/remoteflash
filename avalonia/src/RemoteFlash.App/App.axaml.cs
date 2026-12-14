@@ -29,10 +29,14 @@ public partial class App : Application
             var window = new MainWindow { DataContext = Main };
             desktop.MainWindow = window;
             desktop.ShutdownMode = ShutdownMode.OnMainWindowClose;
+            var incoming = OperatingSystem.IsWindows() || OperatingSystem.IsLinux()
+                ? new IncomingConnectionsWindow(Main.Sharing.Hosting)
+                : null;
             if (OperatingSystem.IsWindows())
                 DesktopTray.Attach(this, window);
             desktop.Exit += (_, _) =>
             {
+                incoming?.Dispose();
                 DesktopTray.Detach();
                 Main?.Dispose();
                 Main = null;

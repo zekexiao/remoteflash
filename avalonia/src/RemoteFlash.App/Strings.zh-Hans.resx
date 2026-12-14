@@ -1818,4 +1818,16 @@
   <data name="PlanSummary" xml:space="preserve"><value>{0} · 修订 {1} · {2}</value></data>
   <data name="PlanUsagePeriod" xml:space="preserve"><value>{0}  {1:N0} s  ·  {2}  {3:N0} B (UTC)</value></data>
   <data name="PlanPathField" xml:space="preserve"><value>{0} · {1}</value></data>
+  <data name="IncomingConnectionsTitle" xml:space="preserve"><value>传入连接</value></data>
+  <data name="IncomingConnectionsCount" xml:space="preserve"><value>传入连接（{0}）</value></data>
+  <data name="IncomingRelayClient" xml:space="preserve"><value>中继客户端</value></data>
+  <data name="IncomingDisconnectPeer" xml:space="preserve"><value>断开 {0}</value></data>
+  <data name="IncomingViewPermission" xml:space="preserve"><value>查看</value></data>
+  <data name="IncomingControlPermission" xml:space="preserve"><value>控制</value></data>
+  <data name="IncomingClipboardPermission" xml:space="preserve"><value>剪贴板</value></data>
+  <data name="IncomingUploadPermission" xml:space="preserve"><value>上传文件</value></data>
+  <data name="IncomingBrowsePermission" xml:space="preserve"><value>浏览文件</value></data>
+  <data name="IncomingModifyPermission" xml:space="preserve"><value>修改文件</value></data>
+  <data name="IncomingDisplayPermission" xml:space="preserve"><value>虚拟显示器</value></data>
+  <data name="DisconnectedByHost" xml:space="preserve"><value>被控端已断开连接。</value></data>
 </root>

@@ -91,6 +91,7 @@ private:
     bool launchHost(std::string& error);
     void stopHost(bool graceful);
     DWORD reapHost();
+    void clearIncomingSessions();
     void writeHostStdin(const std::string& line);
     void readHostLoop();
 
@@ -137,7 +138,7 @@ private:
     HANDLE hostStdout_ = nullptr;
     std::mutex stdinMutex_;
     std::thread hostReader_;
-    DWORD hostSession_ = 0;
+    DWORD hostSession_ = 0xFFFFFFFF;  // writes and pipe-thread reads under outputMutex_
     DWORD lastConsoleSession_ = 0xFFFFFFFF;
     int restartIndex_ = 0;
     uint64_t nextRestartUs_ = 0;

@@ -2433,6 +2433,17 @@ static void testHeartbeatAndSwitchMessages() {
     CHECK(r4.get<uint8_t>() == static_cast<uint8_t>(ControlType::SwitchAck));
     const SwitchAckMsg aout = readSwitchAck(r4);
     CHECK(r4.ok() && aout.nonce == sw.nonce && aout.status == kSwitchAccepted);
+
+    ByteWriter legacyBye(buf);
+    write(legacyBye, Bye{});
+    CHECK(legacyBye.size() == 1 && buf[0] == 11);
+    ByteReader legacyBody({});
+    CHECK(!readBye(legacyBody).disconnectedByHost);
+    ByteWriter localBye(buf);
+    write(localBye, Bye{true});
+    CHECK(localBye.size() == 2 && buf[0] == 11 && buf[1] == 1);
+    ByteReader localBody({buf + 1, 1});
+    CHECK(readBye(localBody).disconnectedByHost);
 }
 
 static void testPathQuality() {

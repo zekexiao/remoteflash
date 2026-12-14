@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -1212,6 +1213,16 @@ int main(int argc, char** argv) {
                 line.pop_back();
             if (line == "quit") {
                 g_shared.run = false;
+            } else if (line.starts_with("disconnect ")) {
+                uint64_t id = 0;
+                const auto end = line.data() + line.size();
+                const auto [ptr, error] = std::from_chars(line.data() + 11, end, id);
+                if (error == std::errc{} && ptr == end && id) {
+                    std::lock_guard lk(g_shared.disconnectMutex);
+                    auto& requests = g_shared.disconnectRequests;
+                    if (requests.size() < 32)
+                        requests.push_back(id);
+                }
             } else if (passwordless) {
                 return;
             } else if (line == "rotate") {

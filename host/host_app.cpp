@@ -140,6 +140,10 @@ void HostNetwork::handleSessionOpen(HostPath& p, std::vector<uint8_t>& msg) {
         dropPath(p, "SessionOpen allow outside caps");
         return;
     }
+    if (std::find(locallyDisconnected.begin(), locallyDisconnected.end(), request.nonce) != locallyDisconnected.end()) {
+        terminatePath(p, "disconnected by host", true);
+        return;
+    }
     if (HostSession* existing = sessionForPath(p)) {
         if (grant && existing->grant) {
             const auto& current = *existing->grant;

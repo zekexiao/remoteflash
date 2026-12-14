@@ -996,6 +996,13 @@ public sealed partial class SessionViewModel : ObservableObject
         }
         PromptVisible = false;
 
+        if (Session.FailReason == (int)SessionFail.DisconnectedByHost)
+        {
+            Error = Strings.DisconnectedByHost;
+            _ = CloseSessionAsync(true);
+            return;
+        }
+
         if (Session.Connected)
         {
             if (!_connected)
