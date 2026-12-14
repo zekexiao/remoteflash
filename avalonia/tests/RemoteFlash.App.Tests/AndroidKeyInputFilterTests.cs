@@ -101,4 +101,15 @@ public sealed class AndroidKeyInputFilterTests
 
         Assert.Equal(expected, filter.ShouldIgnoreVideoKey(imeFocused, fromImeBox, physicalKey));
     }
+
+    [Fact]
+    public void TextOnlySessionDoesNotSuppressPairedTextInput()
+    {
+        var filter = new SessionView.AndroidKeyInputFilter();
+
+        Assert.Equal(0, filter.RecordHandledKeyDown("a", canUseKeyboard: false));
+        Assert.False(filter.ConsumeSuppressedText("a"));
+        Assert.Equal(0, filter.RecordHandledKeyDown(" ", canUseKeyboard: false));
+        Assert.False(filter.ConsumeSuppressedText(" "));
+    }
 }

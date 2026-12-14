@@ -824,7 +824,7 @@ public partial class SessionView : UserControl
             vm.Session.KeyHid(PhysicalKeyMap.KeyboardPage, usage, true);
         if (OperatingSystem.IsAndroid())
         {
-            var generation = _keyInputFilter.RecordHandledKeyDown(e.KeySymbol);
+            var generation = _keyInputFilter.RecordHandledKeyDown(e.KeySymbol, vm.CanUseKeyboard);
             if (generation != 0)
                 Dispatcher.UIThread.Post(() => _keyInputFilter.ClearIfGeneration(generation), DispatcherPriority.Input);
         }
@@ -884,9 +884,9 @@ public partial class SessionView : UserControl
             (imeFocused || fromImeBox) &&
             physicalKey is not (PhysicalKey.Enter or PhysicalKey.NumPadEnter or PhysicalKey.Tab);
 
-        public int RecordHandledKeyDown(string? keySymbol)
+        public int RecordHandledKeyDown(string? keySymbol, bool canUseKeyboard = true)
         {
-            if (!string.IsNullOrEmpty(keySymbol) && keySymbol[0] >= ' ')
+            if (canUseKeyboard && !string.IsNullOrEmpty(keySymbol) && keySymbol[0] >= ' ')
             {
                 _suppressedText = keySymbol;
                 return ++_generation;
