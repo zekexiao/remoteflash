@@ -12,8 +12,10 @@
 #include "cursor_shape.h"
 #include "file_access.h"
 #include "file_browser.h"
+#include "ended_grants.h"
 #include "file_receiver.h"
 #include "host_network.h"
+#include "session_iteration.h"
 #include "input_backend.h"
 
 using namespace remoteflash;
@@ -262,6 +264,10 @@ namespace {
 // inspected here.
 class FakeFileTransport final : public FileBrowserTransport {
 public:
+    uint64_t maxSize = UINT64_MAX;
+    bool paced = false;
+    bool allowDownload(uint64_t size) override { return size <= maxSize; }
+    bool readyForData(size_t) override { return !paced; }
     bool queueMessage(std::span<const uint8_t> msg) override {
         if (refuse)
             return false;  // a full reliable window
@@ -622,8 +628,17 @@ void testFileBrowserDownload() {
     FileGetMsg get;
     get.transferId = 5;
     get.path = utf8Path(path);
+    tx.maxSize = content.size() - 1;
     browser.onFileGet(get, 1, tx);
-
+    FileGetMetaMsg denied;
+    CHECK(tx.messages.size() == 1 && parseFileGetMeta(tx.messages[0], denied));
+    CHECK(denied.status == static_cast<uint8_t>(FileGetStatus::Denied) && browser.downloadCount(1) == 0);
+    tx.messages.clear();
+    tx.maxSize = content.size();
+    browser.onFileGet(get, 1, tx);
+    tx.paced = true;
+    browser.pump(1, tx);
+    tx.paced = false;
     CHECK(tx.messages.size() == 1);
     FileGetMetaMsg meta;
     CHECK(parseFileGetMeta(tx.messages[0], meta));
@@ -844,6 +859,24 @@ void testVideoRetransmitHistory() {
     CHECK(request(64, b) == 3);
     CHECK(request(127, a) == 3);
     CHECK(store.retransmits == 15);
+    auto budget = std::make_shared<VideoBudget>();
+    budget->rate = 8;
+    budget->next = UINT64_MAX;
+    CHECK(store.retransmit(127,9,mask,{},socket,1,seq,{},b,budget) == 0);
+    budget->next = 0;
+    CHECK(store.retransmit(127,9,mask,{},socket,1,seq,{},b,budget) == 1);
+    CHECK(!budget->reserve(100,nowUs()));
+    budget->next = 0;
+    uint64_t logicalTime = 1;
+    unsigned packets = 0;
+    CHECK(packetizeFrame({128},data,1,seq,[&](std::span<uint8_t> packet) {
+        logicalTime = std::max(logicalTime,budget->next);
+        CHECK(budget->reserve(packet.size()+kAeadTagSize,logicalTime));
+        CHECK(!budget->reserve(1,logicalTime));
+        ++packets;
+    },4));
+    CHECK(packets > 9); // data plus FEC, every packet consumed the same budget
+
 }
 
 void testFileBrowserHeldBack() {
@@ -876,7 +909,141 @@ void testFileBrowserHeldBack() {
 
 }  // namespace
 
+static void testResourceLimits() {
+    using P = ResourcePolicy;
+    P p;
+    CHECK(p.allow() == kCapsDefined);
+    p.flags &= ~((1u << P::Keyboard) | (1u << P::ClipboardRead) | (1u << P::Hevc) | (1u << P::Chroma444) |
+                 (1u << P::RelayAudio));
+    CHECK(!(p.allow() & (kCapKeyPhysical | kCapPasteVersioned | kCapClipFromHost)));
+    CHECK((p.allow() & grantAllow(kGrantView)) == 0);
+    CHECK((p.allow() & grantAllow(kGrantInput)) == (kCapPointer | kCapTextEdit));
+    CHECK(p.audio(0) && !p.audio(2));
+    p.paths[2] = {2500, 24, 1280, 720, 800};
+    const MediaInfoMsg info{kCodecCapH264 | kCodecCapHevc, kChromaCapYuv420 | kChromaCapYuv444, 60, 10};
+    CHECK(p.media(info, 0).maxFps == 60 && p.media(info, 0).maxBitrateMbps == 10);
+    const auto capped = p.media(info, 2);
+    CHECK(capped.maxFps == 24 && capped.maxBitrateMbps == 2);
+    CHECK(capped.maxVideoKbps == 2500 && capped.policyOptions == 7);
+    CHECK(p.media(info, 0).maxVideoKbps == 10000);
+    P menu;
+    menu.paths[1].video = 35500;
+    menu.flags &= ~(1u << P::Original);
+    CHECK(menu.media({}, 1).maxVideoKbps == 35500 && menu.media({}, 1).policyOptions == 6);
+    CHECK(menu.media(info, 1).maxVideoKbps == 10000);
+    menu.flags &= ~(1u << P::Quality);
+    CHECK(menu.media({}, 1).policyOptions == 4);
+    menu.flags &= ~(1u << P::CustomFps);
+    CHECK(menu.media({}, 1).policyOptions == 0);
+    CHECK(menu.media({}, 0).maxVideoKbps == 0);
+    CHECK(menu.videoEnabled(0));
+    menu.paths[0].video = 0;
+    CHECK(!menu.videoEnabled(0));
+    menu.limits[P::SessionKbps] = 0;
+    CHECK(!menu.videoEnabled(2));
+    CHECK(capped.codecCaps == kCodecCapH264 && capped.chromaCaps == kChromaCapYuv420);
+    p.limits[P::SessionKbps] = 700;
+    CHECK(p.media(info, 2).maxVideoKbps == 700);
+    CHECK(p.ceiling(2).video == 700 && p.ceiling(0).video == UINT32_MAX);
+    const auto [width, height] = p.ceiling(2).scaledSize(2560, 1600);
+    CHECK(width == 1152 && height == 720);
+    p.flags &= ~(1u << P::Original);
+    const auto [smallWidth, smallHeight] = p.ceiling(0).scaledSize(1920, 1080);
+    CHECK(smallWidth == 1920 && smallHeight == 1080);
+    p.limits[P::UploadKbps] = 400;
+    p.limits[P::DailyBytes] = 5000;
+    p.limits[P::MonthlyBytes] = 6000;
+    p.limits[P::BatchBytes] = 4000;
+    FileBudget b;
+    b.roll(86400);
+    CHECK(b.permits(p, 0, 4000) && !b.permits(p, 1, 4000));
+    const auto checkpoint = (makeTempDir() / "quota").string();
+    b.checkpoint = checkpoint;
+    CHECK(b.charge(p, 2, true, 4000, 1000, 34));
+    FileBudget immediate;
+    CHECK(immediate.load(checkpoint) && immediate.daily == 4000 && immediate.monthly == 4000);
+    immediate.checkpoint = checkpoint + "/bad";
+    CHECK(!immediate.charge(p, 2, false, 10, 90000, 34) && immediate.failed);
+    immediate.checkpoint = checkpoint;
+    CHECK(!immediate.charge(p, 2, false, 10, 100000, 34));
+    ClientState state;
+    state.policyGeneration = 2;
+    state.mediaAppliedGeneration = 1;
+    CHECK(!state.mediaResult(true, false).has_value());
+    CHECK(state.mediaResult(true, true) == false);
+    state.mediaAppliedGeneration = 2;
+    CHECK(state.mediaResult(true, false) == true);
+    state.mediaFailedGeneration = 2;
+    CHECK(state.mediaResult(true, false) == false);
+    CHECK(state.mediaResult(false, false) == true);
+    CHECK(!b.ready(2, false, 40999) && b.ready(2, false, 41000));
+    CHECK(!b.ready(0, true, 80999) && b.ready(2, true, 81000));
+    CHECK(!b.permits(p, 0, 1001));
+    CHECK(b.save(34) && !b.save(32) && b.save(35));
+    FileBudget restored;
+    CHECK(restored.load(checkpoint) && restored.serialFloor == 35 && restored.daily == 4000);
+    CHECK(!restored.permits(p, 0, 1001));
+    b.roll(2 * 86400);
+    CHECK(b.permits(p, 0, 2000) && !b.permits(p, 0, 2001));
+    b.roll(32 * 86400);
+    CHECK(b.permits(p, 0, 4000));
+}
+
 int main() {
+    testResourceLimits();
+    uint64_t touched = 1;
+    CHECK(!transferExpired(false,touched,459'000'000,true));
+    CHECK(touched == 459'000'000);
+    CHECK(!transferExpired(false,touched,459'000'001,false));
+    CHECK(transferExpired(false,touched,520'000'001,false));
+    struct TestSession { uint64_t id; };
+    std::vector<std::unique_ptr<TestSession>> staging;
+    staging.push_back(std::make_unique<TestSession>(TestSession{1}));
+    staging.push_back(std::make_unique<TestSession>(TestSession{2}));
+    int after = 0;
+    visitSessionsSafely(staging,[&](auto& s) {
+        if (s.id == 1) staging.erase(staging.begin());
+    },[&](auto& s) { CHECK(s.id == 2); ++after; });
+    CHECK(after == 1);
+    ResourcePolicy isolated;
+    isolated.flags &= ~(1u << ResourcePolicy::H264);
+    MediaInfoMsg hostInfo{kCodecCapH264 | kCodecCapHevc,kChromaCapYuv420,60,0};
+    CHECK(!isolated.clientCompatible(hostInfo,0,kCodecCapH264));
+    CHECK(isolated.clientCompatible(hostInfo,0,kCodecCapHevc));
+    ClientState recovery;
+    recovery.policyGeneration = 4;
+    recovery.mediaFailedGeneration = 4;
+    recovery.captureLost(100);
+    CHECK(!recovery.mediaResultAt(true,true,10'000'099).has_value());
+    CHECK(recovery.mediaResultAt(true,false,10'000'100) == false);
+    recovery.encodedKey(3);
+    CHECK(recovery.mediaFailedGeneration == 4);
+    recovery.encodedKey(4);
+    CHECK(recovery.mediaResultAt(true,false,10'000'101) == true);
+    CHECK(recovery.mediaFailedGeneration == 0);
+    CHECK(!downloadStale(true,0,30ull*60*1'000'000));
+    CHECK(downloadStale(true,0,30ull*60*1'000'000+1));
+    CHECK(!downloadStale(false,0,459'000'000,true));
+    CHECK(downloadStale(false,0,459'000'000,false));
+    VideoBudget sharedBudget;
+    sharedBudget.rate = 8000;
+    CHECK(sharedBudget.reserve(1000,1000));
+    CHECK(!sharedBudget.reserve(1000,1001));
+    CHECK(!sharedBudget.reserve(1000,1000999));
+    CHECK(sharedBudget.reserve(1000,1001000));
+    sharedBudget.rate = 0;
+    CHECK(!sharedBudget.reserve(1,2000000));
+    EndedGrants ledger, restarted;
+    const auto path = (makeTempDir() / "ended").string();
+    relay::Jti a{}, b{};
+    b[0] = 42;
+    CHECK(ledger.load(path, 100));
+    CHECK(ledger.end(a, 100) && ledger.end(a, 110));
+    CHECK(ledger.blocked(a, 130) && !ledger.blocked(b, 130));
+    CHECK(restarted.load(path, 131) && restarted.blocked(a, 131) && !restarted.blocked(b, 131));
+    CHECK(!restarted.blocked(a, 160));
+    restarted.path = path + "/invalid";
+    CHECK(!restarted.end(b, 161) && restarted.blocked(b, 161));
     testVideoRetransmitHistory();
     testInputSessions();
     testClipboard();

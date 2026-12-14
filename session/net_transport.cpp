@@ -65,6 +65,7 @@ void StreamClient::NetSession::resetCandidateKeys(Candidate& c) {
     c.pingTs = 0;
     c.host.reset();
     c.stagedAllow.reset();
+    c.stagedMedia.reset();
 }
 
 void StreamClient::NetSession::closeCandidateTcp(Candidate& c) {

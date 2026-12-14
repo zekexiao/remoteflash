@@ -12,7 +12,7 @@ public sealed class SessionController : IDisposable
     private readonly long[] _counters = new long[22];
     private readonly long[] _cursorCounters = new long[4];
     private readonly long[] _fileCounters = new long[3];
-    private readonly long[] _mediaInfo = new long[4];
+    private readonly long[] _mediaInfo = new long[6];
     private IntPtr _handle;
     private bool _disposed;
     private NativeMethods.RelayProxyResolver? _relayProxyResolver;
@@ -322,18 +322,24 @@ public sealed class SessionController : IDisposable
     public void SetClipboardSyncEnabled(bool enabled) =>
         Guard(h => NativeMethods.rf_set_clipboard_sync_enabled(h, enabled ? 1 : 0));
 
+    public uint EffectiveAllow => _disposed || _handle == IntPtr.Zero ? 0 : NativeMethods.rf_effective_allow(_handle);
+
     // Host encoder/capture ceilings from MediaInfo. False until the host has
     // answered SessionOpen. codecCaps/chromaCaps are kCodecCap* / kChromaCap*.
-    public bool TryGetMediaInfo(out int codecCaps, out int chromaCaps, out int maxFps, out int maxBitrateMbps)
+    public bool TryGetMediaInfo(out int codecCaps, out int chromaCaps, out int maxFps, out int maxBitrateMbps,
+        out uint maxVideoKbps, out byte policyOptions)
     {
+        maxVideoKbps = policyOptions = 0;
         codecCaps = chromaCaps = maxFps = maxBitrateMbps = 0;
         var handle = _handle;
-        if (handle == IntPtr.Zero || _disposed || NativeMethods.rf_fill_media_info(handle, _mediaInfo) == 0)
+        if (handle == IntPtr.Zero || _disposed || NativeMethods.rf_fill_media_info_v2(handle, _mediaInfo, _mediaInfo.Length) == 0)
             return false;
         codecCaps = (int)_mediaInfo[0];
         chromaCaps = (int)_mediaInfo[1];
         maxFps = (int)_mediaInfo[2];
         maxBitrateMbps = (int)_mediaInfo[3];
+        maxVideoKbps = (uint)_mediaInfo[4];
+        policyOptions = (byte)_mediaInfo[5];
         return true;
     }
 

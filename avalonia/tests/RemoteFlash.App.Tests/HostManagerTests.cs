@@ -117,7 +117,8 @@ public sealed class HostManagerTests
             const string deviceId = "123456789";
             const string refresh = "test_refresh-token";
             const long expiry = 2_000_000_000;
-            var cert = new byte[140];
+            var cert = new byte[138];
+            cert[0] = 2;
             BinaryPrimitives.WriteInt64LittleEndian(cert.AsSpan(66), expiry);
             Assert.False(await manager.WriteAccountCertificateAsync(cert, deviceId, "bad token"));
             Assert.False(File.Exists(Path.Combine(state.FullName, "account.cert")));

@@ -1,4 +1,5 @@
 #include "host_network_impl.h"
+#include "session_iteration.h"
 #include "platform.h"
 
 #include <algorithm>
@@ -12,6 +13,8 @@
 #include "remoteflash/clock.h"
 #include "remoteflash/log.h"
 #include "shared_state.h"
+#include "common/state_dir.h"
+#include "remoteflash/relay_auth.h"
 
 HostNetwork::HostNetwork(UvSocket& sock, uint16_t hostPort, ClientState& state, SendStore& store, uint16_t session,
                          remoteflash::media::DisplayBounds monRect, Passwords& passwords,
@@ -32,8 +35,131 @@ HostNetwork::HostNetwork(UvSocket& sock, uint16_t hostPort, ClientState& state, 
       relay(sock, *this, identity, std::move(deviceId), std::move(relayEp), forceRelay, std::move(relayKey),
             std::move(accountCert), passwords) {}
 
+bool HostNetwork::policyAllows(const HostSession& s, uint64_t now) const {
+    using P = ResourcePolicy;
+    if (!managed)
+        return true;
+    const auto caps = s.activePath->hello.codecCaps;
+    if (fileBudget.failed || failedSerial == policy.serial || !policy.live(relay::authNowSec()) ||
+        !policy.has(P::Accept) || !policy.videoEnabled(s.route) || !policy.clientCompatible(mediaInfo,s.route,caps) ||
+        (now - s.openedUs) / 1'000'000 >= policy.limits[P::Duration] ||
+        (now - s.activityUs) / 1'000'000 >= policy.limits[P::Idle])
+        return false;
+    // Only Master can select survivors across devices. A positive count
+    // is not a local eviction order; zero remains an explicit prohibition.
+    return policy.limits[P::Incoming] && policy.limits[P::PerDevice] &&
+           (s.route != 2 || (policy.limits[P::RelaySessions] && policy.limits[P::SessionKbps]));
+}
+
+void HostNetwork::publishPolicy(HostSession& s) {
+    auto& tx = s.activePath->ch.rtx;
+    uint8_t buf[1 + std::max(kAllowUpdateBodySize, kMediaInfoBodySize)];
+    if (tx.inFlight() > 6)
+        return;
+    const size_t n = buildAllowUpdate(buf, s.hostAllowRev, s.hostAllow);
+    if (!tx.queue({buf, n}))
+        return;
+    const size_t len = buildMediaInfo(buf, policy.media(mediaInfo, s.route));
+    if (len && tx.queue({buf, len}))
+        s.notifyPolicy = false;
+}
+
+unsigned HostNetwork::routeFor(const HostPath& p) const {
+    const auto* ip = reinterpret_cast<const unsigned char*>(&p.peerIp);
+    const bool local = ip[0] == 10 || ip[0] == 127 || (ip[0] == 192 && ip[1] == 168) ||
+                       (ip[0] == 172 && ip[1] >= 16 && ip[1] <= 31) || (ip[0] == 169 && ip[1] == 254);
+    return p.kind == HostPath::Kind::Tcp || relay.isForwarder(p.udp) ? 2 : local ? 0 : 1;
+}
+
+bool HostNetwork::configurePolicy(HostSession& s, const ResourcePolicy* previous) {
+    auto& p = *s.activePath;
+    s.route = routeFor(p);
+    if (!policyAllows(s, nowUs())) {
+        terminatePath(p, "resource policy denied session");
+        return false;
+    }
+    const auto oldAllow = s.hostAllow;
+    s.hostAllow = kHostAllow & grantAllow(s.grant->permissions) & policy.allow();
+    if (!policy.paths[s.route].file)
+        s.hostAllow &= ~kCapFileUpload;
+    if (!s.slot.reply().empty() && oldAllow != s.hostAllow) {
+        ++s.hostAllowRev;
+        onInputAuthorizationChanged(s);
+#ifdef _WIN32
+        if (!canSwitchDisplay(s))
+            revokeDisplay(s.id);
+#endif
+        s.clipPngRx.reset();
+        s.clipPngTx.reset();
+        {
+            std::lock_guard lk(clip.m);
+            std::erase_if(clip.incoming, [&](const IncomingClip& item) { return item.sessionId == s.id; });
+        }
+        p.ch.rtx.discardPayloadTag(static_cast<uint8_t>(ReliableApp::ClipUpdate));
+        if (!(s.hostAllow & kCapFileUpload))
+            closeIncomingFiles(files, uploadOwner(s.nonce, s.id));
+    }
+    if (!s.slot.reply().empty()) {
+        using P = ResourcePolicy;
+        if (!policy.has(P::Browse) || !policy.has(P::Download) || !policy.paths[s.route].file ||
+            !policy.limits[P::DownloadKbps] ||
+            (previous && policy.limits[P::FileBytes] < previous->limits[P::FileBytes])) {
+            for (auto tag : {ReliableApp::DirListResult, ReliableApp::FileData, ReliableApp::FileGetMeta})
+                p.ch.rtx.discardPayloadTag(static_cast<uint8_t>(tag));
+            browser.closeSession(s.id);
+        }
+        p.ch.rtx.discardPayloadTag(static_cast<uint8_t>(ReliableApp::MediaInfo));
+        p.ch.rtx.discardPayloadTag(static_cast<uint8_t>(ReliableApp::AllowUpdate));
+        s.notifyPolicy = true;
+        publishPolicy(s);
+    }
+    syncVideoTarget(s, true);
+    return true;
+}
+
+std::optional<bool> HostNetwork::applyPolicy(std::span<const uint8_t> bytes) {
+    const auto previous = policy;
+    if (!managed)
+        return std::nullopt;
+    return policy.applyAuthenticated(
+        bytes, *managed, relay::authNowSec(), fileBudget.serialFloor, [&](const ResourcePolicy& next) {
+            if (fileBudget.failed || (next.serial != previous.serial && !fileBudget.save(next.serial))) {
+                fileBudget.failed = true;
+                remoteflash::log::error("cannot persist resource policy version\n");
+                return false;
+            }
+            policy = next;
+            const auto formats = policy.media(mediaInfo, 0);
+            if (!formats.codecCaps || !formats.chromaCaps)
+                failedSerial = policy.serial;
+            if (previous.flags != policy.flags || previous.paths != policy.paths || previous.limits != policy.limits) {
+                for (size_t i = 0; i < sessions.size();) {
+                    if (configurePolicy(*sessions[i], &previous))
+                        ++i;
+                }
+                remoteflash::log::info("resource policy %llu installed\n",
+                                       static_cast<unsigned long long>(policy.serial));
+            }
+            return failedSerial != policy.serial;
+        });
+}
+
+std::optional<bool> HostNetwork::resourcePolicyResult(uint64_t serial, bool timeout) {
+    if (serial != policy.serial || failedSerial == serial || !policy.live(relay::authNowSec()))
+        return false;
+    auto result =
+        state.mediaResultAt(!sessions.empty(), timeout || (mediaDeadline && nowUs() >= mediaDeadline), nowUs());
+    if (result == false || fileBudget.failed) {
+        failedSerial = serial;
+        while (!sessions.empty())
+            terminatePath(*sessions.back()->activePath, "resource application failed");
+        return false;
+    }
+    return result;
+}
+
 uint32_t HostNetwork::effective(const HostSession& s) const {
-    if (!s.activePath || (s.grant && nowUs() >= s.leaseDeadlineUs))
+    if (!s.activePath || (s.grant && (nowUs() >= s.leaseDeadlineUs || !policyAllows(s, nowUs()))))
         return 0;
     const AuthzSnapshot local{kHostCaps, s.hostAllow, s.hostAllowRev};
     return remoteflash::effectiveAllow(local, s.clientAuthz.snapshot());
@@ -89,6 +215,27 @@ void HostNetwork::syncVideoTarget(const HostSession& s, bool requestKey) {
     else
         t->sink.udp = p.udp;
     t->media = s.media;
+    if (managed) {
+        t->ceiling = policy.ceiling(s.route);
+        {
+            std::lock_guard budgetLock(t->budget->m);
+            t->budget->rate = t->ceiling.video == UINT32_MAX ? UINT64_MAX : uint64_t{t->ceiling.video} * 1000;
+        }
+        t->policyFlags = policy.flags;
+        if (!policy.has(ResourcePolicy::Quality)) {
+            t->media.capBitrateMbps = 0;
+            t->media.chromaPref = kMediaChromaAuto;
+            t->media.codecPref = kMediaCodecAuto;
+        }
+        if (!policy.has(ResourcePolicy::CustomFps))
+            t->media.capFps = 0;
+        if (requestKey) {
+            ++state.policyGeneration;
+            mediaDeadline = nowUs() + 3'000'000;
+            std::lock_guard history(store.m);
+            store.frames = {};
+        }
+    }
     t->clientNatType = p.hello.natType;
     t->lastFrameId = (p.hello.flags & kHelloHasLastFrame) ? std::optional<uint32_t>(p.hello.lastFrameId) : std::nullopt;
     t->lastHelloUs = p.lastHelloUs ? p.lastHelloUs : nowUs();
@@ -98,6 +245,10 @@ void HostNetwork::syncVideoTarget(const HostSession& s, bool requestKey) {
 
 void HostNetwork::removeVideoTarget(uint64_t sessionId) {
     std::lock_guard lk(state.m);
+    if (managed) {
+        ++state.policyGeneration;
+        mediaDeadline = nowUs() + 3'000'000;
+    }
     state.targets.erase(std::remove_if(state.targets.begin(), state.targets.end(),
                                        [sessionId](const VideoTarget& t) { return t.sessionId == sessionId; }),
                         state.targets.end());
@@ -124,7 +275,32 @@ void HostNetwork::resetPathKeys(HostPath& p) {
     p.trialsLeft = 0;
 }
 
+void HostNetwork::finishGrant(const SessionGrant& grant) {
+    if (!ended.end(grant.jti, relay::authNowSec())) {
+        remoteflash::log::error("cannot persist ended grant; managed opens disabled\n");
+        return;
+    }
+    relay.grantStatus(grant, false);
+}
+
+void HostNetwork::revokeGrant(std::span<const uint8_t> record) {
+    SessionGrant target;
+    if (!managed || !relay::readRevocation(record, *managed, relay::authNowSec(), target.jti))
+        return;
+    target.device = managed->device;
+    for (auto& s : sessions) {
+        if (s->grant && s->grant->jti == target.jti) {
+            terminatePath(*s->activePath, "grant revoked by master");
+            return;
+        }
+    }
+    // Revocation can precede the first ManagedOpen. Duplicates only resend
+    // confirmation, never extend a lease or disturb another controller.
+    finishGrant(target);
+}
+
 void HostNetwork::endSession(HostSession& s, const char* why, bool announce, bool keepFiles) {
+    const auto closingGrant = keepFiles ? std::nullopt : s.grant;
     const uint64_t sid = s.id;
 #ifdef _WIN32
     revokeDisplay(sid);
@@ -160,6 +336,8 @@ void HostNetwork::endSession(HostSession& s, const char* why, bool announce, boo
         s.activePath = nullptr;
     }
     removeVideoTarget(sid);
+    if (closingGrant)
+        finishGrant(*closingGrant);
 
     sessions.erase(std::remove_if(sessions.begin(), sessions.end(), [sid](const auto& ptr) { return ptr->id == sid; }),
                    sessions.end());
@@ -235,7 +413,11 @@ bool HostNetwork::activatePath(HostSession& s, HostPath& p, const SessionOpenMsg
     s.clipPngTx.reset();
     s.cursorSent = false;
     s.hostStatusDelivery = {};
-    syncVideoTarget(s, /*requestKey=*/true);
+    if (managed) {
+        if (!configurePolicy(s))
+            return false;
+    } else
+        syncVideoTarget(s, /*requestKey=*/true);
     const uint32_t eff = effective(s);
     remoteflash::log::info("session %llu activated over %s, effective allow 0x%x (clients: %zu)\n",
                            static_cast<unsigned long long>(s.id), p.kind == HostPath::Kind::Tcp ? "tcp" : "udp", eff,
@@ -249,7 +431,10 @@ bool HostNetwork::activatePath(HostSession& s, HostPath& p, const SessionOpenMsg
 void HostNetwork::housekeeping() {
     const uint64_t now = nowUs();
     std::erase_if(grantReplay, [now](const auto& entry) { return entry.second <= now; });
+
     relay.pump(now);
+    if (managed)
+        fileBudget.roll(relay::authNowSec());
     // Input injection and cursor polling are desktop-scoped: on the
     // lock/UAC desktop this thread has to be attached to it or every
     // SendInput silently lands nowhere. Throttled internally.
@@ -264,7 +449,8 @@ void HostNetwork::housekeeping() {
         if (p->drop)
             continue;
         if (p->isActive()) {
-            if (const auto* s = sessionForPath(*p); s && s->grant && now >= s->leaseDeadlineUs) {
+            if (const auto* s = sessionForPath(*p);
+                s && s->grant && (now >= s->leaseDeadlineUs || !policyAllows(*s, now))) {
                 terminatePath(*p, "managed session lease expired");
                 continue;
             }
@@ -276,9 +462,17 @@ void HostNetwork::housekeeping() {
             dropPath(*p, "candidate expired");
             continue;
         }
+        if (auto* s = sessionForPath(*p); s && s->notifyPolicy)
+            publishPolicy(*s);
         pumpReliable(*p, now);
     }
 
+    if (managed && now - lastGrantStatusUs >= 5'000'000) {
+        lastGrantStatusUs = now;
+        for (const auto& s : sessions)
+            if (s->grant)
+                relay.grantStatus(*s->grant, true);
+    }
     // Run each session's input pipeline; a fatal gap terminates only that session.
     for (size_t i = 0; i < sessions.size();) {
         const uint64_t sid = sessions[i]->id;
@@ -317,12 +511,20 @@ void HostNetwork::housekeeping() {
 
     // The file browser advances its listings and downloads here: the work
     // per tick is bounded, so the network loop keeps its latency.
-    for (auto& s : sessions) {
-        if (!s->activePath || s->activePath->drop)
-            continue;
-        SessionFileTransport tx(*s->activePath);
-        browser.pump(s->id, tx);
-    }
+    visitSessionsSafely(sessions, [&](HostSession& value) {
+        auto* s = &value;
+        if (!s->activePath || s->activePath->drop) return;
+        if (!s->uploads.empty() && fileBudget.ready(s->route, true, now) && s->activePath->ch.rtx.inFlight() < 8) {
+            auto item = std::move(s->uploads.front());
+            s->uploads.pop_front();
+            sendTo(*s->activePath, item.ack, true);
+            handleFileMessage(*s, item.message, false);
+        }
+    }, [&](HostSession& s) {
+        if (!s.activePath || s.activePath->drop) return;
+        SessionFileTransport tx(s, policy, fileBudget);
+        browser.pump(s.id, tx);
+    });
 
     {
         uint64_t currentHostInfoRev = 0;
@@ -346,7 +548,12 @@ void HostNetwork::housekeeping() {
         constexpr uint64_t kRetiredFileTtlUs = 10ull * 60 * 1000 * 1000;  // reconnect/resume window
         for (auto it = files.begin(); it != files.end();) {
             const uint64_t ttl = it->second.retiredAtUs != 0 ? kRetiredFileTtlUs : kLiveFileTtlUs;
-            if (now - it->second.lastTouchedUs > ttl) {
+            bool budgetWaiting = false;
+            for (const auto& s : sessions)
+                if (!it->second.retiredAtUs && uploadOwner(s->nonce,s->id) == it->second.owner &&
+                    !fileBudget.ready(s->route,true,now)) budgetWaiting = true;
+            if (budgetWaiting && !it->second.retiredAtUs) it->second.lastTouchedUs = now;
+            if (!budgetWaiting && now - it->second.lastTouchedUs > ttl) {
                 if (it->second.received == it->second.chunkCount)
                     remoteflash::log::debug("file transfer: %s completion record expired\n",
                                             it->second.displayName.c_str());
@@ -366,6 +573,25 @@ void HostNetwork::housekeeping() {
 }
 
 void HostNetwork::run() {
+    if (managed) {
+        const auto issuer = grantHash(managed->issuerKey);
+        std::string name = "resources-";
+        constexpr char hex[] = "0123456789abcdef";
+        for (size_t i = 0; i < 16; ++i) {
+            name += hex[issuer[i] >> 4];
+            name += hex[issuer[i] & 15];
+        }
+        name += '-';
+        name.append(managed->device.begin(), managed->device.end());
+        if (!relay::validId(name.c_str() + name.size() - relay::kIdSize) ||
+            !fileBudget.load(remoteflash::state::file(name.c_str())) ||
+            !ended.load(fileBudget.checkpoint + ".ended", relay::authNowSec())) {
+            remoteflash::log::error("cannot load resource policy state\n");
+            g_shared.run = false;
+            return;
+        }
+        fileBudget.roll(relay::authNowSec());
+    }
     relay.start(nowUs());
 
     sock.setHousekeeping([this] { housekeeping(); }, 2);
@@ -388,6 +614,8 @@ void HostNetwork::run() {
     sock.post([&] {
         shutdownRequested.store(true);
         for (auto& s : sessions) {
+            if (s->grant)
+                finishGrant(*s->grant);
             if (s->activePath && s->activePath->ch.encrypted) {
                 for (int i = 0; i < 3; ++i)
                     sendMessage(*s->activePath, Bye{});

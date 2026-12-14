@@ -342,6 +342,8 @@ bool StreamClient::postClipboardText(std::string text) {
     if (!cfgClipboard_)
         return false;
     std::lock_guard lk(clipMutex_);
+    if (!(effectiveAllow_.load() & kCapClipToHost))
+        return false;
     const auto mode = static_cast<uint8_t>(ClipMode::Text);
     if (clipOut_.empty() || clipOut_.back().mode != mode || clipOut_.back().data != text)
         clipOut_.push_back({0, mode, std::move(text)});
@@ -359,6 +361,8 @@ int StreamClient::postClipboardPng(std::string png) {
     if (!cfgClipboard_)
         return 0;
     std::lock_guard lk(clipMutex_);
+    if (!(effectiveAllow_.load() & kCapClipToHost))
+        return 0;
     const auto mode = static_cast<uint8_t>(ClipMode::Png);
     std::erase_if(clipOut_, [mode](const auto& item) { return item.mode == mode; });
     clipOut_.push_back({0, mode, std::move(png)});

@@ -107,6 +107,10 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
     internal const int MaxListedEntries = 2000;
 
     private readonly IFileTransferSession _session;
+    private readonly SessionViewModel? _owner;
+    private uint? _lastPermissions;
+    internal bool BrowseAllowed => _owner?.CanBrowseFiles != false;
+    internal bool ModifyAllowed => _owner?.CanModifyFiles != false;
     private readonly Func<bool>? _sessionAlive;
     private readonly DispatcherTimer _timer;
     private readonly Dictionary<uint, FileTransferRow> _rows = new();
@@ -124,6 +128,8 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
     public FileTransferViewModel(SessionViewModel owner)
         : this(new NativeFileTransferSession(owner.Session), () => owner.InSession)
     {
+        _owner = owner;
+        _lastPermissions = owner.EffectivePermissions;
     }
 
     internal FileTransferViewModel(IFileTransferSession session, Func<bool>? sessionAlive = null)
@@ -179,10 +185,10 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
 
     public bool IsRootView => FileTransferPaths.IsRootView(CurrentPath);
     public bool CanGoUp => FileTransferPaths.Parent(CurrentPath) is not null;
-    public bool CanUpload => !IsRootView;
-    public bool CanDelete => SelectedEntry is not null;
-    public bool CanRename => SelectedEntry is not null;
-    public bool CanDownload => SelectedEntry is { IsDirectory: false };
+    public bool CanUpload => !IsRootView && _owner?.CanSendFiles != false;
+    public bool CanDelete => ModifyAllowed && SelectedEntry is not null;
+    public bool CanRename => ModifyAllowed && SelectedEntry is not null;
+    public bool CanDownload => BrowseAllowed && SelectedEntry is { IsDirectory: false };
     public bool HasEntries => Entries.Count > 0;
     public string PathText => IsRootView ? Strings.FileTransferRootView : CurrentPath;
 
@@ -325,7 +331,21 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
             _timer.Stop();
             return;
         }
-        if (_session.TryTakeDirectoryListing() is { } listing)
+        if (_lastPermissions != _owner?.EffectivePermissions)
+        {
+            _lastPermissions = _owner?.EffectivePermissions;
+            if (!BrowseAllowed)
+            {
+                Remote.Replace("", []);
+                CurrentPath = "";
+                ErrorText = Strings.FileTransferAccessDenied;
+            }
+            else if (!_hidden) RequestListing(CurrentPath);
+            Local.Changed();
+            Remote.Changed();
+            OnPropertyChanged(string.Empty);
+        }
+        if (_session.TryTakeDirectoryListing() is { } listing && BrowseAllowed)
             ApplyListing(listing);
         while (_session.TryTakeFileOpResult(out var requestId, out var status))
             ApplyOperationResult(requestId, status);
@@ -648,6 +668,11 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
 
     internal void RequestListing(string path)
     {
+        if (!BrowseAllowed)
+        {
+            ErrorText = Strings.FileTransferAccessDenied;
+            return;
+        }
         _lastListingRequest = _session.RequestDirectoryListing(path);
         // The host answers 0 when it could not queue the request at all.
         if (_lastListingRequest == 0)

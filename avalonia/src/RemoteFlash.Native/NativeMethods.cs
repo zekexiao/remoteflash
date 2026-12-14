@@ -100,7 +100,10 @@ internal static class NativeMethods
     internal static extern void rf_set_clipboard_sync_enabled(IntPtr handle, int enabled);
 
     [DllImport(Library)]
-    internal static extern int rf_fill_media_info(IntPtr handle, [Out] long[] info);
+    internal static extern int rf_fill_media_info_v2(IntPtr handle, [Out] long[] info, int count);
+
+    [DllImport(Library)]
+    internal static extern uint rf_effective_allow(IntPtr handle);
 
     [DllImport(Library)]
     internal static extern IntPtr rf_session_details(IntPtr handle);

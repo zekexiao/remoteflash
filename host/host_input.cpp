@@ -30,6 +30,8 @@ void HostNetwork::executeOp(HostSession& s, const std::vector<uint8_t>& msg) {
     InputOpMsg op;
     if (!parseInputOp(msg, op))
         return;
+    if (op.kind != InputOpKind::ReleaseAll)
+        s.activityUs = nowUs();
     if (op.kind == InputOpKind::Paste) {
         queuePasteResult(s, op.seq, doPaste(s, op.clock));
         return;
@@ -97,6 +99,7 @@ void HostNetwork::handlePointerMove(HostPath& p, const PointerMoveMsg& move) {
         return;
     if (move.pointerSeq <= s->lastPointerSeq)
         return;
+    s->activityUs = nowUs();
     s->lastPointerSeq = move.pointerSeq;
     if (move.afterOp == 0 || move.afterOp <= s->lastConsumedSeq) {
         injectPointerMove(move.x, move.y, monRect);

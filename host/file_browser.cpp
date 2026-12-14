@@ -242,6 +242,11 @@ void FileBrowser::onFileGet(const FileGetMsg& msg, uint64_t sessionId, FileBrows
             sendFileMeta(sessionId, meta, tx);
             return;
         }
+        if (!tx.allowDownload(size)) {
+            meta.status = static_cast<uint8_t>(FileGetStatus::Denied);
+            sendFileMeta(sessionId, meta, tx);
+            return;
+        }
         if (size > kFileBrowserMaxBytes) {
             sendFileMeta(sessionId, meta, tx);
             return;
@@ -338,6 +343,7 @@ void FileBrowser::onFileCtl(const FileCtlMsg& msg, uint64_t sessionId) {
         // The handle stays open: a paused transfer continues on the same
         // file when it resumes.
         d.paused = true;
+        d.lastTouchedUs = nowUs();
         return;
     case FileCtlAction::Resume:
         // Everything from the first unconfirmed chunk on is sent again.
@@ -556,7 +562,8 @@ void FileBrowser::pumpDownloads(uint64_t sessionId, FileBrowserTransport& tx) {
     for (auto entry = it->second.begin(); entry != it->second.end();) {
         // A transfer that the client neither confirms nor cancels is dropped
         // after a minute, so a vanished client does not keep a handle open.
-        const bool stale = downloadStale(entry->second.paused, entry->second.lastTouchedUs, now);
+        const bool waiting = !entry->second.paused && !tx.readyForData(1);
+        const bool stale = transferExpired(entry->second.paused,entry->second.lastTouchedUs,now,waiting);
         if (entry->second.failed || stale) {
             if (stale)
                 remoteflash::log::warn("file browser: download of %s timed out\n", entry->second.displayName.c_str());
@@ -575,6 +582,8 @@ FileBrowser::ChunkResult FileBrowser::sendChunk(Download& d, FileBrowserTranspor
     if (offset >= d.fileSize)
         return ChunkResult::Complete;  // everything is on the wire
     const size_t want = static_cast<size_t>(std::min<uint64_t>(kFileChunkSize, d.fileSize - offset));
+    if (!tx.readyForData(want))
+        return ChunkResult::Blocked;
     chunkBuf_.resize(1 + kFileDataHeaderSize + want);
     d.in.clear();
     d.in.seekg(static_cast<std::streamoff>(offset));

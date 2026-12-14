@@ -65,6 +65,20 @@ public sealed partial class SessionViewModel : ObservableObject
     internal EnterpriseFailure ManagedFailure { get; set; }
     private byte[]? _managedController;
     private ManagedSessionGrant? _managedGrant;
+    private ManagedSessionGrant? _leaseOwner;
+    private SettingsViewModel.LeaseScope? _leaseScope;
+
+    internal Task EndLeaseScopeAsync(SettingsViewModel.LeaseScope scope)
+    {
+        if (_leaseScope != scope) return Task.CompletedTask;
+        if (!InSession)
+        {
+            CancelPendingConnect();
+            return Task.CompletedTask;
+        }
+        Error = Strings.SignedOutSessionEnded;
+        return CloseSessionAsync(true);
+    }
     private bool _renewingManagedGrant;
 
     internal async Task RenewManagedLeaseAsync()
@@ -77,8 +91,9 @@ public sealed partial class SessionViewModel : ObservableObject
         _renewingManagedGrant = true;
         try
         {
-            var id = Convert.ToHexStringLower(grant.Bytes.AsSpan(159, 16));
-            var (renewed, failure) = await Main.Preferences.GetManagedGrantAsync(profile.DeviceId, controller, id);
+            var id = grant.SessionId;
+            if (_leaseScope is not { Draining: false } scope) return;
+            var (renewed, failure) = await Main.Preferences.GetManagedGrantAsync(scope, profile.DeviceId, controller, id);
             if (_closing || !ReferenceEquals(_managedGrant, grant))
                 return;
             if (renewed is not null && renewed.ExpiresAt > grant.ExpiresAt)
@@ -86,7 +101,7 @@ public sealed partial class SessionViewModel : ObservableObject
                 _managedGrant = renewed;
                 Session.SetAccountTicket(renewed.Bytes);
             }
-            else if (failure is EnterpriseFailure.LeaseEnded or EnterpriseFailure.SignInRequired)
+            else if (failure is EnterpriseFailure.LeaseEnded or EnterpriseFailure.SignInRequired or EnterpriseFailure.ResourceLimit)
             {
                 ShowManagedFailure(failure);
                 await CloseSessionAsync(true);
@@ -105,7 +120,7 @@ public sealed partial class SessionViewModel : ObservableObject
     }
 
     private string DescribeSessionTimeout(int stage) => SessionMessages.DescribeTimeout(stage, ManagedAttempt is not null);
-    internal bool CanCaptureKeyboard => InSession && SessionConnected && !WatchMode && !_closing && IsPresented;
+    internal bool CanCaptureKeyboard => InSession && SessionConnected && CanUseKeyboard && !WatchMode && !_closing && IsPresented;
     internal ConnectionProfile? ActiveProfile => _activeProfile;
 
     internal void SetConnectMode(DeviceConnectMode mode) => _pendingConnectMode = mode;
@@ -147,6 +162,9 @@ public sealed partial class SessionViewModel : ObservableObject
 
     internal void DisposeSession()
     {
+        _cancelPending = true;
+        _leaseOwner?.Release();
+        _leaseOwner = null;
         // Dispose synchronously joins the native writer before destroying its
         // handle. Reconcile final files without waiting on the UI dispatcher.
         _session?.Dispose();
@@ -252,7 +270,12 @@ public sealed partial class SessionViewModel : ObservableObject
 
     // Closing a tab that is still before rf_start: let ConnectAsync stop at its
     // next await instead of starting a session nobody is looking at.
-    internal void CancelPendingConnect() => _cancelPending = true;
+    internal void CancelPendingConnect()
+    {
+        if (InSession) return;
+        _cancelPending = true;
+        _leaseOwner?.Release();
+    }
 
     internal void RequestSendFile()
     {
@@ -267,6 +290,7 @@ public sealed partial class SessionViewModel : ObservableObject
     // inside the session page.
     private void RequestFileTransferPage()
     {
+        if (!CanBrowseFiles) return;
         if (Main.IsAndroid)
         {
             OpenFileTransfer();
@@ -392,8 +416,11 @@ public sealed partial class SessionViewModel : ObservableObject
 
     partial void OnSessionConnectedChanged(bool value)
     {
+        EffectivePermissions = value ? Session.EffectiveAllow : 0;
+        OnPropertyChanged(nameof(RestrictionText));
         if (!value)
         {
+            HostLimits = null;
             LatencyText = "";
             ResetHudMetrics();
         }
@@ -429,7 +456,8 @@ public sealed partial class SessionViewModel : ObservableObject
     {
         get
         {
-            var idx = Math.Clamp(SelectedQuality, 0, QualityOptions.Count - 1);
+            var idx = EffectiveQuality;
+            if (idx < 0) return Strings.Auto;
             if (idx != SessionQuality.CustomIndex)
                 return QualityOptions[idx];
             var cfg = ResolveCurrentQuality();
@@ -474,6 +502,7 @@ public sealed partial class SessionViewModel : ObservableObject
 
     partial void OnWatchModeChanged(bool value)
     {
+        OnPropertyChanged(nameof(RestrictionText));
         Session.SetVirtualDisplayWatchMode(value);
         if (!value)
             return;
@@ -525,19 +554,68 @@ public sealed partial class SessionViewModel : ObservableObject
             OnPropertyChanged(nameof(HudState));
     }
 
-    public MediaQualityConfig ResolveCurrentQuality() =>
+    private MediaQualityConfig RequestedQuality =>
         IsCustomQuality ? _customQuality : SessionQuality.Preset(SelectedQuality);
+
+    public int EffectiveQuality => HostLimits?.Allows(SelectedQuality) == true ? SelectedQuality : -1;
+    public MediaQualityConfig ResolveCurrentQuality() =>
+        HostLimits?.Resolve(SelectedQuality, RequestedQuality) ?? SessionQuality.Auto;
+
+    internal void ChooseQuality(int index)
+    {
+        if (HostLimits?.Allows(index) == true) SelectedQuality = index;
+    }
+
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(QualityButtonText), nameof(RestrictionText))]
+    private MediaLimits? _hostLimits;
+
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(CanUseKeyboard), nameof(CanUseIme), nameof(CanSendFiles),
+        nameof(CanBrowseFiles), nameof(CanReadClipboard), nameof(CanWriteClipboard), nameof(RestrictionText))]
+    private uint _effectivePermissions;
+
+    // protocol.h kCap* bits, after intersecting both peers' capabilities and allow revisions.
+    public bool CanUseKeyboard => (EffectivePermissions & 1) != 0;
+    public bool CanUseIme => (EffectivePermissions & 2) != 0;
+    public bool CanWriteClipboard => SyncClipboard && (EffectivePermissions & 8) != 0;
+    public bool CanReadClipboard => SyncClipboard && (EffectivePermissions & 16) != 0;
+    public bool CanSendFiles => (EffectivePermissions & 64) != 0;
+    public bool CanBrowseFiles => (EffectivePermissions & 256) != 0;
+    public bool CanModifyFiles => (EffectivePermissions & 512) != 0;
+
+    public string RestrictionText
+    {
+        get
+        {
+            if (!SessionConnected) return "";
+            var denied = new List<string>();
+            if (!WatchMode && !CanUseKeyboard) denied.Add(Strings.Keyboard);
+            if (!WatchMode && (EffectivePermissions & 4) == 0) denied.Add(Strings.PlanPointer);
+            if (!CanUseIme) denied.Add("IME");
+            if (SyncClipboard && !CanReadClipboard) denied.Add(Strings.ReadRemoteClipboard);
+            if (SyncClipboard && !CanWriteClipboard) denied.Add(Strings.SendLocalClipboard);
+            if (!CanSendFiles) denied.Add(Strings.FileTransferUpload);
+            if (!CanBrowseFiles) denied.Add(Strings.Files);
+            else if (!CanModifyFiles) denied.Add(Strings.PlanModify);
+            if (HostLimits is { } limits && (EffectiveQuality < 0 || RequestedQuality != ResolveCurrentQuality()))
+                denied.Add($"{Strings.Quality} · {limits.RateLabel}");
+            return denied.Count == 0 ? "" : Strings.Format(Strings.SessionRestricted, string.Join(" · ", denied));
+        }
+    }
 
     public void ApplyCustomQuality(int bitrateMbps, int fpsIndex, int chromaIndex, int codecIndex)
     {
+        if (HostLimits is not { Custom: true } limits) return;
+        var requested = new MediaQualityConfig(
+            SessionQuality.ClampBitrate(bitrateMbps),
+            SessionQuality.FpsValues[Math.Clamp(fpsIndex, 0, SessionQuality.FpsValues.Length - 1)],
+            SessionQuality.CodecValues[Math.Clamp(codecIndex, 0, SessionQuality.CodecValues.Length - 1)],
+            SessionQuality.ChromaValues[Math.Clamp(chromaIndex, 0, SessionQuality.ChromaValues.Length - 1)]);
+        var permitted = limits.CustomFps ? requested : requested with { Fps = 0 };
+        if (limits.Apply(permitted) != permitted) return;
         _suppressQualitySync = true;
         try
         {
-            SetCustomQuality(new(
-                SessionQuality.ClampBitrate(bitrateMbps),
-                SessionQuality.FpsValues[Math.Clamp(fpsIndex, 0, SessionQuality.FpsValues.Length - 1)],
-                SessionQuality.CodecValues[Math.Clamp(codecIndex, 0, SessionQuality.CodecValues.Length - 1)],
-                SessionQuality.ChromaValues[Math.Clamp(chromaIndex, 0, SessionQuality.ChromaValues.Length - 1)]));
+            SetCustomQuality(limits.CustomFps ? requested : requested with { Fps = _customQuality.Fps });
             SelectedQuality = SessionQuality.CustomIndex;
         }
         finally
@@ -547,11 +625,25 @@ public sealed partial class SessionViewModel : ObservableObject
         OnQualityChanged();
     }
 
+    public void ApplyCustomFps(int fpsIndex)
+    {
+        if (HostLimits is not { } limits || fpsIndex < 0 || fpsIndex >= SessionQuality.FpsValues.Length ||
+            !limits.TryChangeFps(_customQuality, SessionQuality.FpsValues[fpsIndex], out var updated)) return;
+        _suppressQualitySync = true;
+        try
+        {
+            SetCustomQuality(updated);
+            SelectedQuality = SessionQuality.CustomIndex;
+        }
+        finally { _suppressQualitySync = false; }
+        OnQualityChanged();
+    }
+
     [RelayCommand]
     private void SelectQualityPreset(string? parameter)
     {
         if (int.TryParse(parameter, NumberStyles.Integer, CultureInfo.InvariantCulture, out var index))
-            SelectedQuality = Math.Clamp(index, 0, SessionQuality.CustomIndex);
+            ChooseQuality(index);
     }
 
     [RelayCommand]
@@ -561,6 +653,9 @@ public sealed partial class SessionViewModel : ObservableObject
 
     partial void OnSyncClipboardChanged(bool value)
     {
+        OnPropertyChanged(nameof(RestrictionText));
+        OnPropertyChanged(nameof(CanReadClipboard));
+        OnPropertyChanged(nameof(CanWriteClipboard));
         Session.SetClipboardSyncEnabled(value);
         SaveSessionOptions();
     }
@@ -576,6 +671,7 @@ public sealed partial class SessionViewModel : ObservableObject
 
     private void OnQualityChanged()
     {
+        OnPropertyChanged(nameof(RestrictionText));
         if (_suppressQualitySync)
             return;
         SaveSessionOptions();
@@ -589,18 +685,19 @@ public sealed partial class SessionViewModel : ObservableObject
             return;
         var options = new SessionOptions(SelectedQuality, _customQuality.BitrateMbps, _customQuality.Fps,
             _customQuality.Codec, _customQuality.Chroma, ShowHud, ShowRemoteCursor, SyncClipboard);
+        if (EffectiveQuality < 0)
+        {
+            var previous = Main.Settings.GetSessionOptions(target);
+            options = previous with { ShowHud = ShowHud, ShowRemoteCursor = ShowRemoteCursor, SyncClipboard = SyncClipboard };
+        }
         if (Main.Settings.RememberSessionOptions(target, options))
             Main.Settings.Save();
     }
 
     private void ApplyQuality()
     {
-        if (Throttled)
-        {
-            Session.SetConfig(1, 5, -1, -1);
-            return;
-        }
-        var cfg = ResolveCurrentQuality();
+        var cfg = Throttled && HostLimits is { } limits
+            ? limits.Apply(new MediaQualityConfig(1, 5, -1, -1)) : ResolveCurrentQuality();
         Session.SetConfig(cfg.BitrateMbps, cfg.Fps, cfg.Codec, cfg.Chroma);
     }
 
@@ -670,18 +767,37 @@ public sealed partial class SessionViewModel : ObservableObject
         TargetText = target.IsDeviceId ? Strings.Format(Strings.DeviceLabel, target.DeviceId) : $"{target.Host}:{target.Port}";
         IsBusy = true;
         Status = Strings.Starting;
+        try
+        {
+            await StartConnectionAsync(target, server, serverMode, deploymentId);
+        }
+        finally
+        {
+            if (!InSession)
+            {
+                _leaseOwner?.Release();
+                _leaseOwner = null;
+            }
+        }
+    }
+
+    private async Task StartConnectionAsync(ConnectionTarget target, ServerProfile server, ServerMode serverMode, string deploymentId)
+    {
         byte[]? accountTicket = null;
         byte[]? managedController = null;
         ManagedSessionGrant? managedGrant = null;
         var grantFailure = EnterpriseFailure.RequestFailed;
+        _leaseScope = serverMode == ServerMode.Enterprise ? Main.Preferences.CurrentLeaseScope() : null;
         if (serverMode == ServerMode.Enterprise)
         {
             Status = Strings.RequestingASessionTicket;
             managedController = await Session.PrepareManagedControllerAsync();
-            if (managedController is not null)
-                (managedGrant, grantFailure) = await Main.Preferences.GetManagedGrantAsync(target.DeviceId, managedController, "");
+            if (!_cancelPending && _leaseScope is { Draining: false } scope && managedController is not null && server == Main.Preferences.Server &&
+                deploymentId == Main.Preferences.DeploymentId)
+                (managedGrant, grantFailure) = await Main.Preferences.GetManagedGrantAsync(scope, target.DeviceId, managedController, "");
+            _leaseOwner = managedGrant;
             accountTicket = managedGrant?.Bytes;
-            if (_cancelPending)
+            if (_cancelPending || _leaseScope is { Draining: true })
             {
                 IsBusy = false;
                 Status = Strings.NotConnected;
@@ -904,6 +1020,8 @@ public sealed partial class SessionViewModel : ObservableObject
                     _ = RunInputSelfTestAsync();
                 }
             }
+            EffectivePermissions = Session.EffectiveAllow;
+            RefreshMediaLimits();
             PollVirtualDisplay();
             return;
         }
@@ -1068,6 +1186,16 @@ public sealed partial class SessionViewModel : ObservableObject
             RemotePointer = Session.RefreshCursor();
     }
 
+    private void RefreshMediaLimits()
+    {
+        MediaLimits? limits = Session.TryGetMediaInfo(out var codecs, out var chroma, out var fps, out _,
+            out var kbps, out var options) ? new MediaLimits(codecs, chroma, fps, kbps, options) : null;
+        if (HostLimits == limits) return;
+        HostLimits = limits;
+        ApplyQuality();
+        OnPropertyChanged(nameof(HudState));
+    }
+
     private void PollStats()
     {
         if (!InSession || !Session.Refresh())
@@ -1110,14 +1238,15 @@ public sealed partial class SessionViewModel : ObservableObject
         StatsText = Strings.Format(Strings.SessionStatistics, s.DecodedFps, s.MegabitsPerSecond,
             s.DecodeMs, rtt, path, s.QualityScore, lossPct,
             s.PacketsLost, s.NacksSent, s.BacklogDrops);
-        if (Session.TryGetMediaInfo(out var codecCaps, out _, out var hostMaxFps, out var hostMaxMbps))
+        if (SessionConnected && HostLimits is { } limits)
         {
-            // kCodecCapHevc = 1 << 1 in protocol.h.
-            var codecs = (codecCaps & 2) != 0 ? "HEVC" : "H.264";
-            _hudHostSummary = hostMaxFps > 0 ? $"{codecs} · ≤{hostMaxFps}fps" : codecs;
+            var codecCaps = limits.CodecCaps;
+            var hostMaxFps = limits.Fps;
+            var codecs = (codecCaps & 3) switch { 3 => "H.264 / HEVC", 2 => "HEVC", 1 => "H.264", _ => "—" };
+            _hudHostSummary = (hostMaxFps > 0 ? $"{codecs} · ≤{hostMaxFps}fps" : codecs) + $" · {limits.RateLabel}";
             StatsText += "\n" + Strings.Format(Strings.HostStatistics, codecs, hostMaxFps) +
-                         (hostMaxMbps > 0
-                             ? Strings.Format(Strings.HostBitrateCeiling, hostMaxMbps)
+                         (limits.MaxVideoKbps > 0
+                             ? $" · ≤{limits.RateLabel}"
                              : Strings.HostBitrateAdaptive);
         }
         else
@@ -1161,6 +1290,9 @@ public sealed partial class SessionViewModel : ObservableObject
         if (_closing)
             return;
         _closing = true;
+        if (!InSession) _cancelPending = true;
+        _leaseOwner?.Release();
+        _leaseOwner = null;
         // The disconnect confirmation belongs to the session, so whatever ends
         // it (the sheet button, a timeout or an auth failure) must take the
         // sheet down too; otherwise it stays over the device list.
@@ -1229,10 +1361,10 @@ public sealed partial class SessionViewModel : ObservableObject
         _initialProbe = default;
     }
 
-    public ClipboardUpdate? TakeRemoteClipboard() => SyncClipboard ? Session.FetchClipboard() : null;
+    public ClipboardUpdate? TakeRemoteClipboard() => CanReadClipboard ? Session.FetchClipboard() : null;
 
     public int SendClipboard(ClipboardUpdate update) =>
-        SyncClipboard ? Session.PostClipboard(update.Mode, update.Data) : 0;
+        CanWriteClipboard ? Session.PostClipboard(update.Mode, update.Data) : 0;
 
     public void ReportClipboardResult(ClipboardUpdate update, bool applied) =>
         Session.ReportClipboardResult(update.Clock, applied);

@@ -125,6 +125,7 @@ void HostNetwork::handleSessionOpen(HostPath& p, std::vector<uint8_t>& msg) {
         reply.version = kManagedProtocolVersion;
         const auto now = relay::authNowSec();
         if (!parseManagedOpen(msg, request, bytes, proof) || !validateSessionGrant(bytes, *managed, now, *grant) ||
+            ended.blocked(grant->jti, now) ||
             !verifyGrantProof(proof, bytes, request, grantHandshakeHash(p.clientPublic, reply),
                               grant->controller.data())) {
             terminatePath(p, "invalid managed session grant");
@@ -153,6 +154,10 @@ void HostNetwork::handleSessionOpen(HostPath& p, std::vector<uint8_t>& msg) {
                 existing->leaseDeadlineUs = deadline;
                 grantReplay[grant->jti] = deadline;
             }
+            if (existing->hostAllowRev > 1) {
+                existing->notifyPolicy = true;
+                return;
+            }
             if (!existing->slot.reply().empty())
                 p.ch.rtx.queue(existing->slot.reply());
             return;
@@ -166,10 +171,6 @@ void HostNetwork::handleSessionOpen(HostPath& p, std::vector<uint8_t>& msg) {
             p.ch.rtx.queue(existing->slot.reply());
         return;
     }
-    // A second candidate from a client whose session is already active on
-    // another path must use SwitchPath rather than opening a duplicate session.
-    if (request.nonce != 0 && sessionForNonce(request.nonce) != nullptr)
-        return;
     if (p.sessionUsedTemp && p.tempKeyGen != tempKeyGen) {
         const auto it = tempGenOwnerNonce.find(p.tempKeyGen);
         if (it == tempGenOwnerNonce.end() || it->second != request.nonce || request.nonce == 0) {
@@ -188,6 +189,34 @@ void HostNetwork::handleSessionOpen(HostPath& p, std::vector<uint8_t>& msg) {
         }
     }
 #endif
+    uint64_t switchOpened = 0, switchActivity = 0, switchBytes = 0;
+    if (auto* prior = sessionForNonce(request.nonce)) {
+        // A managed switch needs a fresh proof bound to the candidate's KEM
+        // transcript. A bare nonce or a replay of the old proof is insufficient.
+        if (!grant || !prior->grant || prior->grant->jti != grant->jti || prior->grant->actor != grant->actor ||
+            prior->grant->controller != grant->controller || prior->grant->permissions != grant->permissions ||
+            prior->grant->expires > grant->expires || nowUs() >= prior->leaseDeadlineUs)
+            return;
+        HostSession candidate;
+        candidate.id = prior->id;
+        candidate.activePath = &p;
+        candidate.route = routeFor(p);
+        candidate.openedUs = prior->openedUs;
+        candidate.activityUs = prior->activityUs;
+        if (!policyAllows(candidate, nowUs())) {
+            terminatePath(p, "managed switch denied by policy");
+            return;
+        }
+        switchBytes = prior->batchBytes;
+        auto* old = prior->activePath;
+        const auto opened = prior->openedUs, activity = prior->activityUs;
+        endSession(*prior, "authenticated path switch", false, true);
+        if (old)
+            dropPath(*old, "superseded managed path");
+        grantReplay.erase(grant->jti);
+        switchOpened = opened;
+        switchActivity = activity;
+    }
     if (sessions.size() >= kMaxSessions) {
         remoteflash::log::warn("host session limit (%zu) reached, ignoring SessionOpen on path %llu\n", kMaxSessions,
                                static_cast<unsigned long long>(p.id));
@@ -199,6 +228,11 @@ void HostNetwork::handleSessionOpen(HostPath& p, std::vector<uint8_t>& msg) {
     }
 
     auto created = std::make_unique<HostSession>();
+    if (switchOpened) {
+        created->batchBytes = switchBytes;
+        created->openedUs = switchOpened;
+        created->activityUs = switchActivity;
+    }
     created->grant = grant;
     created->leaseDeadlineUs = deadline;
     created->id = nextSessionId++;
@@ -210,6 +244,8 @@ void HostNetwork::handleSessionOpen(HostPath& p, std::vector<uint8_t>& msg) {
     if (!activatePath(*s, p, request))
         return;
     s->nonce = request.nonce;
+    if (s->grant)
+        relay.grantStatus(*s->grant, true);
     // Rotation happens once, when the host first accepts this candidate's
     // SessionOpen - not on the handshake proof.
     if (p.sessionUsedTemp) {
@@ -244,8 +280,8 @@ void HostNetwork::handleSessionOpen(HostPath& p, std::vector<uint8_t>& msg) {
     p.ch.rtx.queue({reply, n});
     // Capabilities follow the SessionOpen reply in the same ordered stream, so
     // the client has them before it picks its first media requirement.
-    uint8_t info[16];
-    if (const size_t infoLen = buildMediaInfo(info, mediaInfo); infoLen)
+    uint8_t info[1 + kMediaInfoBodySize];
+    if (const size_t infoLen = buildMediaInfo(info, policy.media(mediaInfo, s->route)); infoLen)
         p.ch.rtx.queue({info, infoLen});
     queueHostInfo(*s, p);
     flushPendingApps(*s);
@@ -454,8 +490,35 @@ void HostNetwork::handleFileMessage(HostSession& s, std::vector<uint8_t>& msg, b
     } else if (!(effective(s) & kCapFileUpload)) {
         r.status = FileStatus::Rejected;
     } else {
-        r = meta ? handleFileMeta(files, uploadOwner(s.nonce, s.id), msg)
-                 : handleFileChunk(files, uploadOwner(s.nonce, s.id), msg);
+        const auto owner = uploadOwner(s.nonce, s.id);
+        const auto it = files.find(FileKey{owner, r.fileId});
+        FileMetaMsg header;
+        FileChunkMsg chunk;
+        const bool known = it != files.end();
+        const auto maximum = policy.limits[ResourcePolicy::FileBytes];
+        if (meta) {
+            if (!managed || (parseFileMeta(msg, header) && header.fileSize <= maximum &&
+                             fileBudget.permits(policy, s.batchBytes, known ? 0 : header.fileSize)))
+                r = handleFileMeta(files, owner, msg);
+        } else if (!managed) {
+            r = handleFileChunk(files, owner, msg);
+        } else if (known && it->second.fileSize <= maximum && parseFileChunk(msg, chunk) &&
+                   chunk.chunkIndex < it->second.chunkCount) {
+            const bool duplicate = it->second.bitmap[chunk.chunkIndex / 64] & (1ull << (chunk.chunkIndex % 64));
+            if (duplicate || (fileBudget.ready(s.route, true, nowUs()) &&
+                              fileBudget.permits(policy, s.batchBytes, chunk.data.size()))) {
+                if (!duplicate) {
+                    s.activityUs = nowUs();
+                    if (!fileBudget.charge(policy, s.route, true, chunk.data.size(), s.activityUs, policy.serial)) {
+                        // Housekeeping closes sessions outside the upload queue iteration.
+                        remoteflash::log::error("cannot persist file quota\n");
+                        return;
+                    }
+                    s.batchBytes += chunk.data.size();
+                }
+                r = handleFileChunk(files, owner, msg);
+            }
+        }
     }
     if (!s.activePath)
         return;
@@ -503,9 +566,9 @@ void HostNetwork::handleDirListMessage(HostSession& s, std::vector<uint8_t>& msg
     }
     if (!s.activePath)
         return;
-    SessionFileTransport tx(*s.activePath);
+    SessionFileTransport tx(s, policy, fileBudget);
     if (req.auth.senderAllowRev < s.clientAuthz.revision() || req.auth.receiverAllowRev < s.hostAllowRev ||
-        !(effective(s) & kCapFileBrowse)) {
+        !(effective(s) & kCapFileBrowse) || !policy.has(ResourcePolicy::Browse)) {
         browser.denyDirList(s.id, req.requestId, tx);
         return;
     }
@@ -522,9 +585,10 @@ void HostNetwork::handleFileGetMessage(HostSession& s, std::vector<uint8_t>& msg
     }
     if (!s.activePath)
         return;
-    SessionFileTransport tx(*s.activePath);
+    SessionFileTransport tx(s, policy, fileBudget);
     if (req.auth.senderAllowRev < s.clientAuthz.revision() || req.auth.receiverAllowRev < s.hostAllowRev ||
-        !(effective(s) & kCapFileBrowse)) {
+        !(effective(s) & kCapFileBrowse) || !policy.has(ResourcePolicy::Download) ||
+        !policy.limits[ResourcePolicy::DownloadKbps] || !policy.paths[s.route].file) {
         browser.denyFileGet(s.id, req.transferId, tx);
         return;
     }
@@ -575,9 +639,9 @@ void HostNetwork::handleFileOpMessage(HostSession& s, std::vector<uint8_t>& msg)
     }
     if (!s.activePath)
         return;
-    SessionFileTransport tx(*s.activePath);
+    SessionFileTransport tx(s, policy, fileBudget);
     if (req.auth.senderAllowRev < s.clientAuthz.revision() || req.auth.receiverAllowRev < s.hostAllowRev ||
-        !(effective(s) & kCapFileModify)) {
+        !(effective(s) & kCapFileModify) || !policy.has(ResourcePolicy::RemoveFile + req.op - 1)) {
         browser.denyFileOp(s.id, req.requestId, tx);
         return;
     }

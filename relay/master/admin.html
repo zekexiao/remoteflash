@@ -55,6 +55,7 @@
       <button class="tab active" data-tab="overview" role="tab" aria-selected="true">概览</button>
       <button class="tab" data-tab="relay" role="tab" aria-selected="false">中继</button>
       <button class="tab" data-tab="accounts" role="tab" aria-selected="false">账号</button>
+      <button class="tab" data-tab="plans" role="tab" aria-selected="false" data-account hidden>套餐与权益</button>
       <button class="tab" data-tab="auth" role="tab" aria-selected="false" data-account hidden>身份认证</button>
       <button class="tab" data-tab="join" role="tab" aria-selected="false" data-enterprise hidden>注册链接</button>
       <button class="tab" data-tab="audit" role="tab" aria-selected="false">审计</button>
@@ -172,7 +173,7 @@
         <div class="toolbar">
           <input data-filter="account.query" type="search" aria-label="搜索账号" placeholder="搜索邮箱、用户名、手机号、角色或设备…">
           <select data-filter="account.plan" aria-label="套餐筛选">
-            <option value="">全部套餐</option><option value="free">free</option><option value="pro">pro</option>
+            <option value="">全部套餐</option>
           </select>
           <select data-filter="account.status" aria-label="状态筛选">
             <option value="">全部状态</option><option value="active">正常</option><option value="disabled">停用</option>
@@ -191,6 +192,24 @@
             <button class="btn small" type="button" data-dir="-1">上一页</button><span></span><button class="btn small" type="button" data-dir="1">下一页</button>
           </div>
         </div>
+      </div>
+    </section>
+
+    <section id="view-plans" class="view" role="tabpanel" hidden>
+      <div class="toolbar">
+        <button class="btn primary" data-plan-op="new">新建套餐</button>
+        <button class="btn" data-plan-op="assign">批量分配与续期</button>
+        <button class="btn" data-plan-op="override">全局、组织、账号与设备限制</button>
+        <button class="btn" data-plan-op="audit">套餐审计</button>
+      </div>
+      <form class="panel" id="planEditor" hidden></form>
+      <div class="panel"><h2>套餐列表</h2><div id="planList"></div></div>
+      <div class="panel" id="planRecords"></div>
+      <div class="panel">
+        <h2>实时会话与策略确认</h2>
+        <div class="toolbar"><select id="resourceUser" aria-label="查看账号"></select>
+          <select id="resourceDevice" aria-label="查看设备"></select><span id="resourceTime" role="status"></span></div>
+        <div id="resourceStats"></div>
       </div>
     </section>
 
@@ -219,9 +238,11 @@
         <input data-filter="audit.query" type="search" aria-label="搜索审计" placeholder="搜索主体、详情或来源…">
         <select data-filter="audit.kind" aria-label="事件类型">
           <option value="">全部事件</option><option value="login_ok">登录成功</option><option value="login_fail">登录失败</option>
+          <option value="plan">套餐变更</option>
           <option value="login_blocked">登录封禁</option><option value="join_claim">注册链接登记</option><option value="admin">管理员操作</option>
         </select>
         <span class="muted" data-stat="auditSummary">—</span>
+        <span class="muted">展开套餐变更可查看操作编号、目标和实际配置。</span>
       </div>
       <div class="panel">
         <table><thead><tr><th>时间</th><th>类型</th><th>主体</th><th>详情</th><th>来源</th></tr></thead><tbody id="auditRows"></tbody></table>

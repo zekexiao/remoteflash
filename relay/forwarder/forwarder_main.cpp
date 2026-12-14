@@ -37,6 +37,7 @@
 #include <vector>
 
 #include "common.h"
+#include "relay_credit.h"
 #include "standalone_rendezvous.h"
 
 namespace {
@@ -76,6 +77,7 @@ struct Slot {
 struct Binding {
     Slot a, b;
     Clock::time_point created;
+    Token token{};
     bool paired() const { return b.address.sin_family == AF_INET; }
 };
 
@@ -93,6 +95,12 @@ struct TcpPair {
     Clock::time_point since;
     std::vector<uint8_t> backlog;
     size_t records = 0;
+    std::vector<uint8_t> reverse;
+    bool reverseNext = false;
+    struct WriteProgress {
+        uint64_t completed = 0;
+        Clock::time_point stalled{};
+    } progress[2];
 };
 
 struct Server {
@@ -102,6 +110,8 @@ struct Server {
     bool tcpActive = false;
     uv_timer_t sweepTimer{};
     uv_timer_t heartbeatTimer{};
+    uv_timer_t creditTimer{};
+    std::map<Token, relayd::RelayCredit> credits;
     sockaddr_in master{};
     std::string masterSecret;  // registration credential, must match the master's --forwarder-secret
     uint16_t listenPort = remoteflash::relay::kDefaultForwarderPort;
@@ -154,6 +164,79 @@ void removeRoute(Server& srv, const Binding& binding, const Slot& slot) {
         srv.routes.erase(route);
 }
 
+void drain(TcpPair& pair, relayd::RelayCredit& credit) {
+    std::vector<uint8_t>* queues[] = {&pair.backlog, &pair.reverse};
+    TcpStream* destinations[] = {pair.first->peer, pair.first};
+    size_t sent[2]{};
+    auto ready = [&](int i) {
+        return sent[i] < queues[i]->size() && !destinations[i]->closing &&
+               destinations[i]->inflightBytes + sent[i] < relayd::kTcpHighWater;
+    };
+    // Rotate on successful records, not timer ticks: a low-rate bucket can
+    // take many ticks to refill. Preserve the turn even for a larger frame.
+    while (ready(0) || ready(1)) {
+        int i = pair.reverseNext ? 1 : 0;
+        if (!ready(i))
+            i ^= 1;
+        const auto* head = queues[i]->data() + sent[i];
+        const size_t n = head[0] | (size_t(head[1]) << 8);
+        if (!credit.spend(n))
+            break;
+        sent[i] += n + 2;
+        pair.reverseNext = i == 0;
+    }
+    for (int i : {0, 1}) {
+        if (!sent[i])
+            continue;
+        auto& queue = *queues[i];
+        auto& to = *destinations[i];
+        relayd::tcpWrite(to, std::vector<uint8_t>(queue.begin(), queue.begin() + sent[i]));
+        queue.erase(queue.begin(), queue.begin() + sent[i]);
+        if (queue.size() < relayd::kTcpLowWater && to.peer)
+            relayd::tcpQuotaPause(*to.peer, false);
+    }
+}
+
+void serviceCredits(uv_timer_t* timer) {
+    auto& srv = *static_cast<Server*>(timer->data);
+    const auto now = Clock::now();
+    for (auto it = srv.credits.begin(); it != srv.credits.end();) {
+        auto& [token, credit] = *it;
+        if (credit.closed && now >= credit.retire) {
+            it = srv.credits.erase(it);
+            continue;
+        }
+        if (credit.tcp && !credit.closed) {
+            auto& pair = srv.tcpPairs.at(token);
+            if (pair.first->peer) {
+                drain(pair, credit);
+                // A write completion, unlike reverse-direction traffic or
+                // moving bytes into uv_write, proves this direction advanced.
+                TcpStream* targets[] = {pair.first->peer, pair.first};
+                for (int direction : {0, 1}) {
+                    auto& target = *targets[direction];
+                    auto& progress = pair.progress[direction];
+                    if (!target.inflightBytes) progress.stalled = {};
+                    else if (progress.stalled == Clock::time_point{} ||
+                             progress.completed != target.completedWriteBytes)
+                        progress.stalled = now;
+                    progress.completed = target.completedWriteBytes;
+                    if (progress.stalled != Clock::time_point{} &&
+                        now - progress.stalled >= std::chrono::seconds(15))
+                        relayd::tcpClose(*pair.first);
+                }
+                if (credit.blocked != Clock::time_point{} && now - credit.blocked >= std::chrono::seconds(10))
+                    relayd::tcpClose(*pair.first);
+            }
+        }
+        if (now >= credit.next) {
+            const auto msg = credit.request(token, srv.masterSecret);
+            relayd::sendTo(srv.socket, msg.data(), msg.size(), reinterpret_cast<const sockaddr*>(&srv.master));
+        }
+        ++it;
+    }
+}
+
 void sweep(uv_timer_t* timer) {
     auto& srv = *static_cast<Server*>(timer->data);
     const auto t = Clock::now();
@@ -169,6 +252,8 @@ void sweep(uv_timer_t* timer) {
             (!srv.discovery || b.paired() || t - b.created < kTcpPairWaitTtl))
             return false;
         removeRoute(srv, b, b.a);
+        if (!srv.discovery)
+            srv.credits.at(entry.first).close();
         if (b.paired())
             removeRoute(srv, b, b.b);
         return true;
@@ -192,11 +277,9 @@ void sendDiscovery(Server& srv, const std::vector<Rendezvous::Record>& records) 
 bool validateBind(Server& srv, const uint8_t* data, size_t size, const Rendezvous::Peer& peer, bool established) {
     if (srv.discovery)
         return srv.discovery->validateBind(data, size, peer, established);
-    return size >= wire::kBindSize &&
-           (srv.masterSecret.empty() ||
-            (size >= wire::kBindMacSize &&
-             wire::verifyTokenMac(data + wire::kHeaderSize, data + wire::kHeaderSize + wire::kTokenSize,
-                                  srv.masterSecret)));
+    return size == wire::kBindMacSize &&
+           wire::verifyCreditTokenMac(data + wire::kHeaderSize, data + wire::kHeaderSize + wire::kTokenSize,
+                                      srv.masterSecret);
 }
 
 // Relays with both sides attached, reported to the master as this node's load.
@@ -263,10 +346,12 @@ void onBind(Server& srv, const uint8_t* data, size_t size, const sockaddr_in& fr
             return;
     }
     if (it == srv.bindings.end()) {
-        if (srv.bindings.size() >= kMaxBindings || !newBindingAllowed(srv, from))
+        if (srv.credits.contains(token) || srv.bindings.size() >= kMaxBindings || !newBindingAllowed(srv, from))
             return;
         auto& binding = srv.bindings[token];
-        binding = {{from, t}, {}, t};
+        binding = {{from, t}, {}, t, token};
+        if (!srv.discovery)
+            srv.credits.try_emplace(token, false);
         srv.routes[key] = &binding;
         return;
     }
@@ -306,7 +391,12 @@ void onRecv(uv_udp_t* handle, ssize_t nread, const uv_buf_t* buf, const sockaddr
             return;
         const auto type = static_cast<wire::Type>(data[4]);
         const auto& address = *reinterpret_cast<const sockaddr_in*>(from);
-        if (srv.discovery && type == wire::Type::NatProbe) {
+        if (!srv.discovery && data[4] == relayd::RelayCredit::grant && size == relayd::RelayCredit::size &&
+            endpointKey(address) == endpointKey(srv.master)) {
+            auto it = srv.credits.find(readToken(data));
+            if (it != srv.credits.end())
+                it->second.apply(data, srv.masterSecret);
+        } else if (srv.discovery && type == wire::Type::NatProbe) {
             if (size != wire::kNatProbeSize || !srv.discovery->allowRequest(address))
                 return;
             uint8_t reply[wire::kNatReplySize];
@@ -333,10 +423,13 @@ void onRecv(uv_udp_t* handle, ssize_t nread, const uv_buf_t* buf, const sockaddr
     if (route == srv.routes.end() || !route->second->paired())
         return;
     auto& b = *route->second;
+    if (!srv.discovery && !srv.credits.at(b.token).spend(size))
+        return;
     const bool isA = endpointKey(b.a.address) == key;
     (isA ? b.a : b.b).lastActive = Clock::now();
     const auto& peer = isA ? b.b : b.a;
-    relayd::sendTo(srv.socket, data, size, reinterpret_cast<const sockaddr*>(&peer.address));
+    if (!relayd::sendTo(srv.socket, data, size, reinterpret_cast<const sockaddr*>(&peer.address)) && !srv.discovery)
+        srv.credits.at(b.token).refund(size);
 }
 
 // ---------------------------------------------------------------------------
@@ -349,6 +442,15 @@ void onTcpRecord(TcpStream& conn, const uint8_t* rec, size_t n) {
     auto& srv = *static_cast<Server*>(conn.handle.loop->data);
     if (conn.token) {
         auto& pair = srv.tcpPairs.at(*conn.token);
+        if (conn.peer) {
+            auto& q = pair.first == &conn ? pair.backlog : pair.reverse;
+            relayd::appendRecord(q, rec, n);
+            // uv_read_stop cannot cancel the remaining frames in this 64 KiB
+            // read. Reserve headroom for them and a preceding partial frame.
+            if (q.size() >= kTcpBacklogBytes - 65536 - remoteflash::kMaxRecordSize - 2)
+                relayd::tcpQuotaPause(conn, true);
+            return;
+        }
         if (pair.records >= kTcpBacklogRecords ||
             pair.backlog.size() + remoteflash::kRecordLenSize + n > kTcpBacklogBytes) {
             relayd::tcpClose(conn);
@@ -402,11 +504,13 @@ void onTcpRecord(TcpStream& conn, const uint8_t* rec, size_t n) {
     const auto token = readToken(rec);
     auto it = srv.tcpPairs.find(token);
     if (it == srv.tcpPairs.end()) {
-        if (srv.tcpPairs.size() >= kMaxBindings || !tcpNewBindingAllowed(srv, conn)) {
+        if (srv.credits.contains(token) || srv.tcpPairs.size() >= kMaxBindings || !tcpNewBindingAllowed(srv, conn)) {
             relayd::tcpClose(conn);
             return;
         }
         conn.token = token;
+        if (!srv.discovery)
+            srv.credits.try_emplace(token, true);
         srv.tcpPairs.emplace(token, TcpPair{&conn, t, {}});
         return;
     }
@@ -421,7 +525,10 @@ void onTcpRecord(TcpStream& conn, const uint8_t* rec, size_t n) {
     conn.peer = pair.first;
     pair.first->peer = &conn;
     std::printf("tcp paired\n");
-    relayd::tcpWrite(conn, std::move(pair.backlog));
+    if (srv.discovery)
+        relayd::tcpWrite(conn, std::move(pair.backlog));
+    else
+        conn.metered = pair.first->metered = true;
 }
 
 void onTcpClosed(TcpStream& conn) {
@@ -440,6 +547,8 @@ void onTcpClosed(TcpStream& conn) {
             srv.streams.erase(entry);
         }
     }
+    if (conn.token && !srv.discovery)
+        srv.credits.at(*conn.token).close();
     if (conn.token)
         srv.tcpPairs.erase(*conn.token);
     if (conn.peer) {
@@ -600,6 +709,8 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "cannot read a nonempty master secret file\n");
             return 1;
         }
+        if (srv.masterSecret.empty())
+            return usage();
         if (!relayd::resolveEndpoint(masterSpec.c_str(), wire::kDefaultPort, &srv.master)) {
             std::fprintf(stderr, "cannot resolve master %s\n", masterSpec.c_str());
             return 1;
@@ -646,6 +757,9 @@ int main(int argc, char** argv) {
     // observes exactly the address endpoints will use. The TCP hello rides a
     // persistent outbound connection re-dialed on failure.
     if (!standalone) {
+        uv_timer_init(loop, &srv.creditTimer);
+        srv.creditTimer.data = &srv;
+        uv_timer_start(&srv.creditTimer, serviceCredits, 0, 10);
         uv_timer_init(loop, &srv.heartbeatTimer);
         srv.heartbeatTimer.data = &srv;
         uv_timer_start(&srv.heartbeatTimer, heartbeat, 0, 5000);

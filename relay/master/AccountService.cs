@@ -8,6 +8,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Org.BouncyCastle.Crypto.Parameters;
@@ -50,7 +51,7 @@ public sealed class AccountUser
     [JsonPropertyName("password_hash")] public byte[] PasswordHash { get; set; } = [];
     [JsonPropertyName("password_iterations")] public int PasswordIterations { get; set; }
     [JsonPropertyName("tenant_id")] public byte[] TenantId { get; set; } = [];
-    [JsonPropertyName("plan")] public string Plan { get; set; } = "free";
+    [JsonPropertyName("plan")] public string Plan { get; set; } = "";
     [JsonPropertyName("created_at")] public long CreatedAt { get; set; }
     [JsonPropertyName("status")] public string Status { get; set; } = "active";
 }
@@ -71,11 +72,6 @@ public sealed class AccountDevice
     [JsonPropertyName("refresh_hash")] public string RefreshHash { get; set; } = "";
     [JsonPropertyName("created_at")] public long CreatedAt { get; set; }
     [JsonPropertyName("last_seen")] public long LastSeen { get; set; }
-}
-
-public sealed class AccountPlan(ushort maxBitrateMbps)
-{
-    public ushort MaxBitrateMbps { get; } = maxBitrateMbps;
 }
 
 public sealed class AccountClaim
@@ -143,11 +139,9 @@ public sealed partial class AccountService
     public const string KeyFilename = "account.ed25519";
     public const string PublicFilename = "account.pub";
 
-    public static readonly Dictionary<string, AccountPlan> Plans = new(StringComparer.Ordinal)
-    {
-        ["free"] = new(2),
-        ["pro"] = new(20),
-    };
+    internal Store Store => _store;
+    public PlanService Plans { get; }
+    public ResourceService Resources { get; }
 
     [GeneratedRegex(@"^[^@\s]+@[^@\s]+\.[^@\s]+$")]
     private static partial Regex EmailPattern();
@@ -181,6 +175,8 @@ public sealed partial class AccountService
         Auth = new AccountAuth(store, this, new AuthSettingsCipher(_private.GetEncoded()), issuer, client);
         // Load sessions only after the first-provider transaction has committed.
         _data = store.LoadAccount();
+        Plans = new PlanService(store, _data, _gate);
+        Resources = new ResourceService(this);
         if (PruneLocked())
         {
             try
@@ -296,9 +292,6 @@ public sealed partial class AccountService
 
     public static string Sha256Hex(string value) => Sha256Hex(Encoding.UTF8.GetBytes(value));
 
-    public static ushort MaxBitrateForPlan(string plan) =>
-        (Plans.TryGetValue(plan, out AccountPlan? value) ? value : Plans["free"]).MaxBitrateMbps;
-
     /// <summary>PBKDF2-HMAC-SHA256, 32-byte output.</summary>
     public static byte[] Pbkdf2Sha256(byte[] password, byte[] salt, int iterations, int keyLength = 32)
     {
@@ -325,6 +318,8 @@ public sealed partial class AccountService
     {
         string token = Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
         long now = Now();
+        if (Plans.AtCapacity(userId, "maxLogins", _data.Sessions.Values.Where(s => s.ExpiresAt > now).Select(s => s.UserId)))
+            throw new AccountException(403, "login_limit", "Login limit reached");
         _data.Sessions[Sha256Hex(token)] = new AccountSession
         {
             UserId = userId,
@@ -366,7 +361,7 @@ public sealed partial class AccountService
             PasswordHash = HashPassword(password, salt, _iterations),
             PasswordIterations = _iterations,
             TenantId = RandomNumberGenerator.GetBytes(16),
-            Plan = "free",
+            Plan = Plans.DefaultId,
             CreatedAt = Now(),
             Status = "active",
         };
@@ -388,6 +383,7 @@ public sealed partial class AccountService
     {
         lock (_gate)
         {
+            user.Plan = Plans.DefaultId;
             if (FindUserByEmailLocked(user.Email) is not null)
                 throw new AccountException(409, "email_taken", "该邮箱已注册");
             var result = _store.EnterpriseTransaction(db =>
@@ -515,7 +511,7 @@ public sealed partial class AccountService
             byte[] raw = RandomNumberGenerator.GetBytes(4);
             uint value = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(raw) % 900_000_000u;
             string id = (100_000_000 + value).ToString("D9");
-            if (!_data.Devices.ContainsKey(id))
+            if (!_data.Devices.ContainsKey(id) && !_data.RevokedDevices.ContainsKey(id))
             {
                 return id;
             }
@@ -552,6 +548,8 @@ public sealed partial class AccountService
             {
                 throw new AccountException(403, "disabled", "账号已停用");
             }
+            if (Plans.AtCapacity(ownerId, "maxDevices", _data.Devices.Values.Select(d => d.UserId)))
+                throw new AccountException(403, "device_limit", "Device limit reached");
             byte[] tenantId = DeviceTenant(user, organizations);
             string deviceId = NewDeviceIdLocked();
             string refresh = Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
@@ -574,7 +572,7 @@ public sealed partial class AccountService
                 _data.Devices.Remove(deviceId);
                 throw;
             }
-            byte[] cert = MakeDeviceCert(deviceId, hostKey, tenantId, MaxBitrateForPlan(user.Plan));
+            byte[] cert = MakeDeviceCert(deviceId, hostKey, tenantId);
             return new AccountClaim
             {
                 DeviceId = deviceId,
@@ -582,7 +580,7 @@ public sealed partial class AccountService
                 RefreshToken = refresh,
                 UserId = user.Id,
                 TenantId = Convert.ToBase64String(tenantId),
-                Plan = user.Plan,
+                Plan = Plans.EffectiveId(user.Id),
             };
         }
     }
@@ -613,9 +611,9 @@ public sealed partial class AccountService
             }
             byte[] tenant = DeviceTenant(user, organizations);
             device.LastSeen = Now();
-            string plan = user.Plan;
+            string plan = Plans.EffectiveId(user.Id);
             SaveLocked();
-            byte[] cert = MakeDeviceCert(deviceId, hostKey, tenant, MaxBitrateForPlan(plan));
+            byte[] cert = MakeDeviceCert(deviceId, hostKey, tenant);
             return new AccountRefreshResult
             {
                 DeviceId = deviceId,
@@ -637,7 +635,9 @@ public sealed partial class AccountService
             return _data.Devices.TryGetValue(deviceId, out AccountDevice? device) &&
                    device.RefreshHash == Sha256Hex(refresh) &&
                    hostKey.Length == device.HostKey.Length &&
-                   CryptographicOperations.FixedTimeEquals(hostKey, device.HostKey);
+                   CryptographicOperations.FixedTimeEquals(hostKey, device.HostKey) &&
+                   _data.Users.TryGetValue(device.UserId, out var owner) && owner.Status == "active" &&
+                   _store.EnterpriseTransaction(db => EnterpriseDirectory.OrganizationFor(db, owner.Id) != null);
         }
     }
 
@@ -668,22 +668,10 @@ public sealed partial class AccountService
         return cutoffs.TryGetValue(key, out long cutoff) && issuedAt < (ulong)cutoff;
     }
 
-    public void SetPlan(string userId, string plan)
+    public void SetPlan(string userId, string plan) => Plans.Apply(new JsonObject
     {
-        if (!Plans.ContainsKey(plan))
-        {
-            throw new AccountException(400, "bad_plan", "未知套餐");
-        }
-        lock (_gate)
-        {
-            if (!_data.Users.TryGetValue(userId, out AccountUser? user))
-            {
-                throw new AccountException(404, "not_found", "账号不存在");
-            }
-            user.Plan = plan;
-            SaveLocked();
-        }
-    }
+        ["action"] = "assign", ["planId"] = plan, ["userIds"] = new JsonArray(userId)
+    });
 
     public void SetStatus(string userId, string status, PasswordSignIn? signin = null)
     {
@@ -811,7 +799,6 @@ public sealed partial class AccountService
                 throw new AccountException(404, "not_found", "设备不存在");
             }
             DeleteDeviceLocked(deviceId);
-            SaveLocked();
         }
     }
 
@@ -825,7 +812,6 @@ public sealed partial class AccountService
                 throw new AccountException(404, "not_found", "设备不存在");
             }
             DeleteDeviceLocked(deviceId);
-            SaveLocked();
         }
     }
 
@@ -842,14 +828,17 @@ public sealed partial class AccountService
                 return false;
             }
             DeleteDeviceLocked(deviceId);
-            SaveLocked();
             return true;
         }
     }
 
     private void DeleteDeviceLocked(string deviceId)
     {
-        _data.RevokedDevices[deviceId] = Now() + 1;
+        long cutoff = Math.Max(Now() + 1, _data.RevokedDevices.GetValueOrDefault(deviceId));
+        Resources.DeleteWithDelivery(deviceId, () => _store.DeleteAccountDevice(deviceId, cutoff));
+        Plans.ForgetDevice(deviceId);
+        _policySerials.Remove(deviceId);
+        _data.RevokedDevices[deviceId] = cutoff;
         _data.Devices.Remove(deviceId);
     }
 
@@ -862,7 +851,7 @@ public sealed partial class AccountService
             foreach (AccountUser user in _data.Users.Values)
             {
                 var profile = profiles.GetValueOrDefault(user.Id);
-                users.Add(new AccountAdminUser(user.Id, user.Email, user.Plan, user.Status,
+                users.Add(new AccountAdminUser(user.Id, user.Email, Plans.EffectiveId(user.Id), user.Status,
                     user.CreatedAt, Convert.ToBase64String(user.TenantId), profile?.Username ?? "",
                     profile?.Phone ?? "", profile?.Role ?? "", profile?.Oidc ?? false));
             }
@@ -886,11 +875,15 @@ public sealed partial class AccountService
         }
     }
 
-    public AccountPublicUser PublicUser(AccountUser user) =>
-        new(user.Id, user.Email, user.Plan, Convert.ToBase64String(user.TenantId),
-            MaxBitrateForPlan(user.Plan));
+    public AccountPublicUser PublicUser(AccountUser user)
+    {
+        var policy = Plans.Resolve(user.Id);
+        long kbps = policy["limits"]!["relayVideoKbps"]?.Deserialize<long>() ?? 0;
+        return new(user.Id, user.Email, policy["planId"]!.GetValue<string>(), Convert.ToBase64String(user.TenantId),
+            (ushort)Math.Min(ushort.MaxValue, kbps / 1000));
+    }
 
-    public byte[] MakeDeviceCert(string deviceId, ReadOnlySpan<byte> hostKey, ReadOnlySpan<byte> tenant, ushort maxBitrate)
+    public byte[] MakeDeviceCert(string deviceId, ReadOnlySpan<byte> hostKey, ReadOnlySpan<byte> tenant)
     {
         long issued = Now();
         byte[] output = new byte[Wire.DeviceCertSize];
@@ -901,7 +894,6 @@ public sealed partial class AccountService
         int offset = 1 + Wire.IdSize + Wire.IdentityKeySize + 16;
         System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(output.AsSpan(offset), (ulong)issued);
         System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(output.AsSpan(offset + 8), (ulong)(issued + DeviceCertTtl));
-        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(output.AsSpan(offset + 16), maxBitrate);
         Sign(output.AsSpan(0, Wire.DeviceCertSignedSize)).CopyTo(output.AsSpan(Wire.DeviceCertSignedSize));
         return output;
     }
@@ -910,14 +902,15 @@ public sealed partial class AccountService
         byte[] jti, byte[] controller)
     {
         byte[] unsigned = SessionGrant.EncodeUnsigned(PublicKey, deployment, target.Organization, device, target.HostKey,
-            actor, target.Permissions, issued, issued + SessionGrant.MaxLeaseSeconds, jti, controller);
+            actor, target.Permissions, issued, target.Expires == 0 ? issued + SessionGrant.MaxLeaseSeconds : target.Expires,
+            jti, controller);
         byte[] result = new byte[SessionGrant.Size];
         unsigned.CopyTo(result, 0);
         Sign(unsigned).CopyTo(result, SessionGrant.SignedSize);
         return result;
     }
 
-    private byte[] Sign(ReadOnlySpan<byte> data)
+    internal byte[] Sign(ReadOnlySpan<byte> data)
     {
         var signer = new Ed25519Signer();
         signer.Init(true, _private);
@@ -994,7 +987,7 @@ public sealed partial class AccountService
         return builder.ToString();
     }
 
-    private static AccountUser Clone(AccountUser user) => new()
+    private AccountUser Clone(AccountUser user) => new()
     {
         AuthRevision = user.AuthRevision,
         Id = user.Id,
@@ -1003,7 +996,7 @@ public sealed partial class AccountService
         PasswordHash = (byte[])user.PasswordHash.Clone(),
         PasswordIterations = user.PasswordIterations,
         TenantId = (byte[])user.TenantId.Clone(),
-        Plan = user.Plan,
+        Plan = Plans.EffectiveId(user.Id),
         CreatedAt = user.CreatedAt,
         Status = user.Status,
     };

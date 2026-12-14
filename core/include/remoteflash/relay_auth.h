@@ -137,6 +137,27 @@ inline bool verifyAuth(const uint8_t* msg, size_t size, size_t baseLen, std::str
     return false;
 }
 
+// Worker Binds use a separate MAC domain: even with the same deployment
+// secret a legacy worker cannot accept a credit-bound authorization.
+inline void buildCreditTokenMac(uint8_t out[kRelayTokenMacSize], const uint8_t token[kTokenSize],
+                                std::string_view secret) {
+    constexpr std::string_view domain = "RF-credit-v2:";
+    uint8_t input[domain.size() + kTokenSize];
+    std::memcpy(input, domain.data(), domain.size());
+    std::memcpy(input + domain.size(), token, kTokenSize);
+    hmacSha256(out, secret, input, sizeof(input));
+}
+
+inline bool verifyCreditTokenMac(const uint8_t token[kTokenSize], const uint8_t mac[kRelayTokenMacSize],
+                                 std::string_view secret) {
+    if (secret.empty())
+        return false;
+    uint8_t expect[kRelayTokenMacSize];
+    buildCreditTokenMac(expect, token, secret);
+    return sodium_memcmp(expect, mac, sizeof(expect)) == 0;
+}
+
+// Standalone rendezvous retains its locally issued token format.
 inline void buildTokenMac(uint8_t out[kRelayTokenMacSize], const uint8_t token[kTokenSize], std::string_view secret) {
     hmacSha256(out, secret, token, kTokenSize);
 }

@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import shutil
 import socket
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -52,6 +53,12 @@ def managed_session(api, root, stack, bin_dir, relay, host, claim, org, admin, v
     ffi = ctypes.CDLL(sys.argv[2])
     ptr, integer, string = ctypes.c_void_p, ctypes.c_int, ctypes.c_char_p
     ffi.rf_create.restype = ptr
+    ffi.rf_fill_media_info.argtypes = [ptr, ctypes.POINTER(ctypes.c_int64)]
+    ffi.rf_fill_media_info.restype = integer
+    ffi.rf_fill_media_info_v2.argtypes = [ptr, ctypes.POINTER(ctypes.c_int64), integer]
+    ffi.rf_fill_media_info_v2.restype = integer
+    ffi.rf_effective_allow.argtypes = [ptr]
+    ffi.rf_effective_allow.restype = ctypes.c_uint32
     ffi.rf_start_v2.argtypes = [ptr, string, integer, string, string, string, string, ptr, integer,
                                integer, integer, integer, string, integer, integer, ptr, integer, string]
     for function in (ffi.rf_destroy, ffi.rf_stop, ffi.rf_state):
@@ -91,6 +98,33 @@ def managed_session(api, root, stack, bin_dir, relay, host, claim, org, admin, v
         assert process.poll() is None, f"host exited: {host_log.read_text()}"
         return snippet in host_log.read_text()
 
+    def live_policy():
+        assert ffi.rf_state(handle) & 1, "control session disconnected during policy update"
+        media = (ctypes.c_int64 * 6)()
+        if not ffi.rf_fill_media_info_v2(handle, media, len(media)):
+            return None
+        return tuple(media), ffi.rf_effective_allow(handle)
+
+    def override(limits):
+        status, body = api("/v1/admin/plans", "POST", {
+            "action": "override", "scope": "device", "targetId": device, "limits": limits,
+        }, key=True)
+        assert status == 200, (status, body)
+
+    def confirm_host_status(sid, ended):
+        # SQLite exposes the signed host report separately from admin revocation.
+        # The single-seat admission check below runs against both databases.
+        if os.environ.get("REMOTEFLASH_TEST_POSTGRES_OIDC"):
+            return
+        db = sqlite3.connect((root / "master.db").resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            def reported():
+                return db.execute("SELECT host_active, host_ended FROM enterprise_session_leases "
+                                  "WHERE id = ? AND device = ?", (sid, device)).fetchone() == (1, int(ended))
+            wait_for(reported, f"signed host status (ended={ended})")
+        finally:
+            db.close()
+
     try:
         wait_for(lambda: host_log_has("@event relay registered"), "Enterprise host registration")
         # The discovery ticket of the self-service flow is gone: only a session
@@ -113,11 +147,16 @@ def managed_session(api, root, stack, bin_dir, relay, host, claim, org, admin, v
         wait_for(lambda: ffi.rf_state(handle) & 1, "passwordless view-only activation")
         assert host_log_has("effective allow 0x0")
         assert not host_log_has("@event password")
+        view_sid = view[159:175].hex()
+        confirm_host_status(view_sid, False)
         ffi.rf_stop(handle)
-        start(view, 1)
-        wait_for(lambda: host_log_has("managed session replay rejected"), "same grant on a different handshake")
+        # No client release: the signed end must invalidate this unexpired
+        # JTI at discovery, before a second handshake even reaches the host.
+        confirm_host_status(view_sid, True)
+        wait_for(lambda: lookup(view) == 4, "discovery rejection of ended view JTI")
+        assert issue(viewer, view_sid)[0] == 403
+        assert time() < int.from_bytes(view[151:159], "little"), "view grant expired before replay check"
         assert not ffi.rf_state(handle) & 1
-        ffi.rf_stop(handle)
 
         assert ffi.rf_prepare_managed_controller(handle, controller, 32)
         control = grant(admin)
@@ -126,20 +165,63 @@ def managed_session(api, root, stack, bin_dir, relay, host, claim, org, admin, v
         assert host_log_has("effective allow 0x47")
         sid = control[159:175].hex()
         old_expiry = int.from_bytes(control[151:159], "little")
-        wait_for(lambda: time() >= old_expiry - 24, "renewal interval")
+        confirm_host_status(sid, False)
+        # Leave ample time after the first deadline to distinguish revocation
+        # from natural expiry of the newer ticket.
+        wait_for(lambda: time() >= old_expiry - 12, "renewal interval", 22)
         renewed = grant(admin, sid)
         assert renewed[159:175] == control[159:175]
         new_expiry = int.from_bytes(renewed[151:159], "little")
-        assert new_expiry > old_expiry
+        assert new_expiry > old_expiry + 12
         ffi.rf_set_account_ticket(handle, renewed, len(renewed))
+        # Keep the same TCP session and JTI throughout. Read the actual host
+        # ceilings, not the requested plan or the client's video statistics.
+        wait_for(live_policy, "initial control MediaInfo")
+        baseline = live_policy()
+        (codecs, chroma, fps, mbps, kbps, options), allowed = baseline
+        legacy = (ctypes.c_int64 * 6)(*([-1] * 6))
+        assert not ffi.rf_fill_media_info_v2(handle, legacy, 4) and legacy[:] == [-1] * 6
+        assert ffi.rf_fill_media_info(handle, legacy) and legacy[:] == [codecs, chroma, fps, mbps, -1, -1]
+        keyboard = 1  # kCapKeyPhysical
+        assert allowed & keyboard and fps > 1 and mbps != 1 and kbps != 500 and options == 7, baseline
+        reduced_fps = min(12, fps - 1)
+        restricted = ((codecs, chroma, reduced_fps, 1, 500, 0), allowed & ~keyboard)
+        try:
+            override({"relayFps": reduced_fps, "relayVideoKbps": 500, "keyboard": False,
+                      "originalResolution": False, "customQuality": False, "customFps": False})
+            wait_for(lambda: live_policy() == restricted, "live relay ceilings and keyboard revocation", 12)
+        finally:
+            override({})  # remove the test device's override, restoring inheritance
+        wait_for(lambda: live_policy() == baseline, "live MediaInfo and effective allow restoration", 12)
         wait_for(lambda: time() >= old_expiry + 1, "original lease deadline", 32)
         assert ffi.rf_state(handle) & 1
         assert lookup(control) == 4
-        status, body = api(org + "/sessions/" + sid + "/revoke", "POST", {}, token=admin)
-        assert status == 200, (status, body)
-        assert issue(admin, sid)[0] == 403 and lookup(renewed) == 4
-        wait_for(lambda: host_log_has("managed session lease expired"), "host revoked session teardown", 32)
-        wait_for(lambda: not ffi.rf_state(handle) & 1, "client deactivation")
+        try:
+            # Earlier fixture grants have now expired. The active JTI must be
+            # the only occupant, and must remain counted until host confirmation.
+            override({"maxPerDevice": 1})
+            assert issue(admin)[0] == 429
+            assert lookup(renewed) == 0 and ffi.rf_state(handle) & 1
+            status, body = api(org + "/sessions/" + sid + "/revoke", "POST", {}, token=admin)
+            assert status == 200, (status, body)
+            assert issue(admin, sid)[0] == 403 and lookup(renewed) == 4
+            wait_for(lambda: host_log_has("grant revoked by master"), "targeted host revocation")
+            wait_for(lambda: not ffi.rf_state(handle) & 1, "client deactivation")
+            confirm_host_status(sid, True)
+
+            def seat_released():
+                status, body = issue(admin)
+                if status == 429:
+                    return False
+                assert status == 201, (status, body)
+                replacement = base64.b64decode(body["grant"])[159:175].hex()
+                assert len(replacement) == 32 and replacement != sid and time() < new_expiry
+                assert api(f"/v2/session-grants/{replacement}/release", "POST", {}, token=admin, admin=False)[0] == 200
+                return True
+
+            wait_for(seat_released, "host-confirmed seat release before renewed lease expiry")
+        finally:
+            override({})
     except BaseException:
         print(host_log.read_text(), worker_log.read_text(), file=sys.stderr)
         raise

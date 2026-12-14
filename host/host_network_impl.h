@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "file_browser.h"
+#include "ended_grants.h"
 #include "file_receiver.h"
 #include "host_network.h"
 #include "host_path.h"
@@ -85,6 +86,15 @@ struct HostSession {
     uint64_t nonce = 0;  // client-chosen, from the accepted SessionOpen
     std::optional<SessionGrant> grant;
     uint64_t leaseDeadlineUs = 0;
+    uint64_t openedUs = nowUs(), activityUs = openedUs;
+    unsigned route = 0;
+    bool notifyPolicy = false;
+    uint64_t batchBytes = 0;
+    struct PendingUpload {
+        uint32_t id;
+        std::vector<uint8_t> message, ack;
+    };
+    std::deque<PendingUpload> uploads;
     HostPath* activePath = nullptr;
 
     // Session authorization mirrored from SessionOpen/AllowUpdate, plus the
@@ -127,13 +137,32 @@ struct HostSession {
 // transport internals.
 class SessionFileTransport final : public FileBrowserTransport {
 public:
-    explicit SessionFileTransport(HostPath& p) : path_(&p) {}
-
-    bool queueMessage(std::span<const uint8_t> msg) override { return path_->ch.rtx.queue(msg).has_value(); }
-    size_t inFlight() const override { return path_->ch.rtx.inFlight(); }
+    SessionFileTransport(HostSession& s, const ResourcePolicy& policy, FileBudget& usage)
+        : session(s), policy(policy), usage(usage) {}
+    bool allowDownload(uint64_t size) override {
+        return size <= policy.limits[ResourcePolicy::FileBytes] && usage.permits(policy, session.batchBytes, size);
+    }
+    bool readyForData(size_t bytes) override {
+        return !session.grant ||
+               (usage.ready(session.route, false, nowUs()) && usage.permits(policy, session.batchBytes, bytes));
+    }
+    bool queueMessage(std::span<const uint8_t> msg) override {
+        if (session.activePath->ch.rtx.inFlight() >= 8) return false;
+        if (session.grant && msg.front() == static_cast<uint8_t>(ReliableApp::FileData)) {
+            const auto bytes = msg.size() - 1 - kFileDataHeaderSize;
+            session.activityUs = nowUs();
+            if (!usage.charge(policy, session.route, false, bytes, session.activityUs, policy.serial))
+                return false;
+            session.batchBytes += bytes;
+        }
+        return session.activePath->ch.rtx.queue(msg).has_value();
+    }
+    size_t inFlight() const override { return session.activePath->ch.rtx.inFlight(); }
 
 private:
-    HostPath* path_;
+    HostSession& session;
+    const ResourcePolicy& policy;
+    FileBudget& usage;
 };
 
 // The host network state machine. Everything here runs on the UvSocket loop
@@ -156,6 +185,19 @@ private:
     HostSession* sessionForPath(const HostPath& p);
     HostSession* sessionById(uint64_t id);
     HostSession* sessionForNonce(uint64_t nonce);
+    EndedGrants ended;
+    uint64_t lastGrantStatusUs = 0;
+    void revokeGrant(std::span<const uint8_t> record) override;
+    void finishGrant(const SessionGrant& grant);
+    ResourcePolicy policy;
+    FileBudget fileBudget;
+    uint64_t failedSerial = 0, mediaDeadline = 0;
+    std::optional<bool> applyPolicy(std::span<const uint8_t> bytes) override;
+    std::optional<bool> resourcePolicyResult(uint64_t serial, bool timeout) override;
+    unsigned routeFor(const HostPath& p) const;
+    bool configurePolicy(HostSession& s, const ResourcePolicy* previous = nullptr);
+    bool policyAllows(const HostSession& s, uint64_t now) const;
+    void publishPolicy(HostSession& s);
     void syncVideoTarget(const HostSession& s, bool requestKey = false);
     void removeVideoTarget(uint64_t sessionId);
     bool sendTo(HostPath& p, std::span<const uint8_t> payload, bool encrypt);

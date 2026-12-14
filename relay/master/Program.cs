@@ -46,6 +46,7 @@ internal static class Program
             // plane verifies device certificates and session grants with the
             // public half, so it is filled in here instead of on the command line.
             var account = new AccountService(config.AccountDir, store, config.OidcIssuer, config.OidcClient);
+            Log.Info("loaded account plans", ("default", account.Plans.DefaultId), ("schema", Store.SchemaVersion));
             config.AccountPublicKey = account.PublicKey;
             Console.WriteLine(
                 $"account control plane enabled (public key {Convert.ToBase64String(account.PublicKey)})");

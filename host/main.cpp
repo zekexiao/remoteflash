@@ -258,9 +258,12 @@ struct HostPipeline {
     bool relinquishSettings = false;
     uint64_t captureGeneration = 0;
 #endif
+    uint64_t policyGeneration = 0;
+    ResourcePolicy restrictions;
+    ResourcePolicy::Path ceiling;
     const int hostMaxFps;
     const uint64_t maxBitrate;
-    const AdaptiveConfig adaptiveCfg;
+    AdaptiveConfig adaptiveCfg;
     std::unordered_map<uint64_t, SessionAdapt> sessionAdapt;
     ClientMediaNeed aggregatedMedia;
     uint64_t targetBitrate;
@@ -284,6 +287,7 @@ struct HostPipeline {
     // in the pacer instead of capturing - capping throughput far below what
     // the encoder and the link can do.
     struct PendingFrame {
+        uint64_t policyGeneration = 0;
 #ifdef _WIN32
         uint64_t generation = 0;
 #endif
@@ -305,6 +309,7 @@ struct HostPipeline {
 
     static AdaptiveConfig makeAdaptiveConfig(uint64_t maxBitrate, int maxFps) {
         AdaptiveConfig adaptiveCfg;
+        adaptiveCfg.minBitrate = std::min(adaptiveCfg.minBitrate, maxBitrate);
         adaptiveCfg.maxBitrate = maxBitrate;
         adaptiveCfg.initialBitrate = std::min<uint64_t>(maxBitrate, 8'000'000);
         adaptiveCfg.maxFps = maxFps;
@@ -495,10 +500,9 @@ struct HostPipeline {
             if (!snapshotSessions(targets))
                 continue;
             updateTargets(targets);
-            if (!adaptEncoder())
+            if (!adaptEncoder() || !ensurePipeline()) {
                 continue;
-            if (!ensurePipeline())
-                continue;
+            }
             captureAndSubmit();
             drainEncoder(targets);
             printStats();
@@ -520,7 +524,7 @@ struct HostPipeline {
     }
 
     void senderRun() {
-        uint64_t nextSendUs = 0;
+        uint64_t nextSendUs = 0, generation = 0;
         for (;;) {
             PendingFrame pf;
             {
@@ -530,6 +534,12 @@ struct HostPipeline {
                     return;
                 pf = std::move(sendQueue.front());
                 sendQueue.pop_front();
+            }
+            if (pf.policyGeneration != state.policyGeneration.load())
+                continue;
+            if (generation != pf.policyGeneration) {
+                generation = pf.policyGeneration;
+                nextSendUs = 0;
             }
             transmitFrame(pf, nextSendUs);
         }
@@ -549,6 +559,14 @@ struct HostPipeline {
             captureGeneration = state.displayGeneration.load();
 #endif
             const uint64_t now = nowUs();
+            const auto generation = state.policyGeneration.load();
+            if (generation != policyGeneration) {
+                policyGeneration = generation;
+                pipelineReady = false;
+                sessionAdapt.clear();
+                nextCaptureUs = 0;
+                dropUntilKey = true;
+            }
             for (const auto& t : state.targets) {
 #ifdef _WIN32
                 if (d.owner && d.owner != t.sessionId)
@@ -606,8 +624,18 @@ struct HostPipeline {
                 ++it;
         }
 
-        uint64_t wantBitrate = maxBitrate;
-        int wantFps = hostMaxFps;
+        ceiling = {};
+        restrictions.flags = UINT32_MAX;
+        for (const auto& t : targets) {
+            ceiling.video = std::min(ceiling.video, t.ceiling.video);
+            ceiling.fps = std::min(ceiling.fps, t.ceiling.fps);
+            ceiling.width = std::min(ceiling.width, t.ceiling.width);
+            ceiling.height = std::min(ceiling.height, t.ceiling.height);
+            restrictions.flags &= t.policyFlags;
+        }
+        uint64_t wantBitrate = std::min(maxBitrate, uint64_t{ceiling.video} * 1000);
+        int wantFps = static_cast<int>(std::min<uint32_t>(hostMaxFps, ceiling.fps));
+        adaptiveCfg = makeAdaptiveConfig(wantBitrate, wantFps);
         uint16_t strongestFec = 0;
 
         const uint8_t codecBit = encoderCfg.codec == Codec::Hevc ? kCodecCapHevc : kCodecCapH264;
@@ -688,6 +716,12 @@ struct HostPipeline {
     }
 
     bool openEncoder(EncoderConfig cfg) {
+        const auto& source = capture->format();
+        const auto size = ceiling.scaledSize(source.width, source.height);
+        cfg.width = size.first;
+        cfg.height = size.second;
+        if (!cfg.width || !cfg.height)
+            return false;
         cfg.bitrate = static_cast<int64_t>(targetBitrate);
         cfg.fps = targetFps;
         mediaRequirement(cfg.codec, cfg.chroma);
@@ -696,7 +730,7 @@ struct HostPipeline {
                    encoder->initialize(*capture, cfg);
         };
         bool ok = initialize();
-        if (!ok && cfg.chroma == ChromaMode::Yuv444) {
+        if (!ok && cfg.chroma == ChromaMode::Yuv444 && restrictions.has(ResourcePolicy::Chroma420)) {
             // Either the GPU cannot produce AYUV or the installed encoder has
             // no 4:4:4 profile. Keep sharing instead of failing.
             remoteflash::log::warn("4:4:4 is not available on this GPU, falling back to 4:2:0\n");
@@ -737,7 +771,13 @@ struct HostPipeline {
     void mediaRequirement(Codec& codec, ChromaMode& chroma) {
         codec = resolveCodec(opt, encoderCaps, aggregatedMedia.codecCaps, aggregatedMedia.codecPref);
         chroma = resolveChroma(opt, encoderCaps, aggregatedMedia.codecCaps, aggregatedMedia.chromaPref,
-                               !chroma444Unavailable);
+                               !chroma444Unavailable && restrictions.has(ResourcePolicy::Chroma444));
+        if (!restrictions.has(ResourcePolicy::Hevc))
+            codec = Codec::H264;
+        if (!restrictions.has(ResourcePolicy::H264))
+            codec = Codec::Hevc;
+        if (!restrictions.has(ResourcePolicy::Chroma420))
+            chroma = ChromaMode::Yuv444;
     }
 
     bool adaptEncoder() {
@@ -799,11 +839,10 @@ struct HostPipeline {
             }
             EncoderConfig cfg;
             const CaptureFormat& captureFormat = capture->format();
-            cfg.width = captureFormat.width & ~1;
-            cfg.height = captureFormat.height & ~1;
             cfg.vendorId = captureFormat.vendorId;
             if (!openEncoder(cfg)) {
                 remoteflash::log::error("failed to set up the encode pipeline, retrying\n");
+                if (policyGeneration && !state.captureRecoveryUntilUs.load()) state.mediaFailedGeneration.store(policyGeneration);
                 sleepMs(1000);
                 return false;
             }
@@ -850,7 +889,13 @@ struct HostPipeline {
             }
         }
         dropUntilKey = false;
-        SharedEncodedFrame encoded = store.push(info, data);
+        SharedEncodedFrame encoded;
+        {
+            std::lock_guard lk(state.m);
+            if (policyGeneration != state.policyGeneration.load())
+                return;
+            encoded = store.push(info, data);
+        }
         ++statFrames;
         statBytes += data.size();
         const uint8_t sentCodecBit = encoderCfg.codec == Codec::Hevc ? kCodecCapHevc : kCodecCapH264;
@@ -864,11 +909,12 @@ struct HostPipeline {
 #ifdef _WIN32
         pf.generation = captureGeneration;
 #endif
+        pf.policyGeneration = policyGeneration;
         pf.info = info;
         pf.data = std::move(encoded);
         pf.targets = targets;
         pf.fecGroupSize = fecGroupSize;
-        pf.paceRate = std::max(targetBitrate, encoderBitrate) * 5 / 4;  // 25% headroom
+        pf.paceRate = std::min(std::max(targetBitrate, encoderBitrate) * 5 / 4, uint64_t{ceiling.video} * 1000);
         {
             std::lock_guard lk(sendM);
             sendQueue.push_back(std::move(pf));
@@ -889,7 +935,16 @@ struct HostPipeline {
                 const uint64_t intervalUs =
                     static_cast<uint64_t>(d.size() + kAeadTagSize) * 8 * 1'000'000 / pf.paceRate;
                 const uint8_t codecBit = pf.info.codec == Codec::Hevc ? kCodecCapHevc : kCodecCapH264;
+                if (pf.policyGeneration != state.policyGeneration.load())
+                    return;
+                while (nextSendUs > nowUs() + 10'000) {
+                    if (sendStop.load() || pf.policyGeneration != state.policyGeneration.load())
+                        return;
+                    sleepMs(5);
+                }
                 waitUntilUs(nextSendUs);
+                if (pf.policyGeneration != state.policyGeneration.load())
+                    return;
 #ifdef _WIN32
                 if (pf.generation != state.displayGeneration.load())
                     return;
@@ -897,6 +952,10 @@ struct HostPipeline {
                 for (const auto& t : pf.targets) {
                     if (t.media.codecCaps != 0 && !(t.media.codecCaps & codecBit))
                         continue;
+                    while (!t.budget->reserve(d.size() + kAeadTagSize,nowUs())) {
+                        if (sendStop.load() || pf.policyGeneration != state.policyGeneration.load()) return;
+                        sleepMs(1);
+                    }
                     const uint64_t seq = t.videoSeq->fetch_add(1, std::memory_order_relaxed);
                     rewritePacketSeq(d, seq);
                     uint8_t encrypted[kMaxDatagram];
@@ -974,13 +1033,19 @@ struct HostPipeline {
                 }
                 break;
             case CaptureStatus::DeviceLost:
-            case CaptureStatus::Error: pipelineReady = false; break;
+            case CaptureStatus::Error:
+                state.captureLost(nowUs());
+                pipelineReady = false;
+                break;
             }
         }
     }
 
     void drainEncoder(const std::vector<VideoTarget>& targets) {
         const auto onPacket = [&](std::span<const uint8_t> data, bool key, uint64_t captureTsUs) {
+            if (key && !data.empty() && policyGeneration) {
+                state.encodedKey(policyGeneration);
+            }
             sendPacket(data, key, captureTsUs, targets);
         };
         if (pipelineReady && !encoder->poll(onPacket))
@@ -1211,6 +1276,7 @@ int main(int argc, char** argv) {
                            (encoderCaps.chromaGray ? kChromaCapGray : 0);
     mediaInfo.maxFps = static_cast<uint16_t>(std::min(hostMaxFps, 1000));
     mediaInfo.maxBitrateMbps = static_cast<uint16_t>(std::min(opt.bitrateMbps, 65535));
+    mediaInfo.maxVideoKbps = static_cast<uint32_t>(opt.bitrateMbps) * 1000;
     remoteflash::log::info("capturing %s (%dx%d @ %d Hz)\n", format.description.c_str(), format.width, format.height,
                            format.refreshHz);
     remoteflash::log::info("encoder caps: %s%s, 444 %s, gray %s\n", (encoderCaps.codecs & kCodecCapH264) ? "h264 " : "",

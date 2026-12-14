@@ -248,6 +248,12 @@ public partial class SessionView : UserControl
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName is nameof(SessionViewModel.EffectivePermissions) or nameof(SessionViewModel.HostLimits))
+        {
+            CloseMenus();
+            UpdateKeyboardCapture();
+            if (Vm is { CanUseKeyboard: false }) KeyboardPanel.IsVisible = false;
+        }
         if (e.PropertyName is nameof(SessionViewModel.SessionConnected) or nameof(SessionViewModel.PromptVisible))
         {
             RequestVideoHost();
@@ -591,20 +597,20 @@ public partial class SessionView : UserControl
                 var applied = false;
                 try
                 {
-                    if (vm.SyncClipboard)
+                    if (vm.CanReadClipboard)
                     {
                         if (await _clipboardEcho.NeedsRemoteApplyAsync(ClipboardFingerprint(remote), async () =>
-                            await ReadClipboardAsync(clipboard, () => vm.SyncClipboard) is { } current
+                            await ReadClipboardAsync(clipboard, () => vm.CanReadClipboard) is { } current
                                 ? ClipboardFingerprint(current) : null))
                         {
-                            if (vm.SyncClipboard)
+                            if (vm.CanReadClipboard)
                             {
                                 _clipboardEcho.Remember(await ApplyClipboardAsync(clipboard, remote));
                                 applied = true;
                             }
                         }
                         else
-                            applied = vm.SyncClipboard;
+                            applied = vm.CanReadClipboard;
                     }
                 }
                 finally
@@ -614,7 +620,7 @@ public partial class SessionView : UserControl
             }
 
             // Local -> host, excluding the version we just applied.
-            if (vm.SyncClipboard && await ReadClipboardAsync(clipboard, () => vm.SyncClipboard) is { } local)
+            if (vm.CanWriteClipboard && await ReadClipboardAsync(clipboard, () => vm.CanWriteClipboard) is { } local)
             {
                 var fingerprint = ClipboardFingerprint(local);
                 if (_clipboardEcho.IsNew(fingerprint))
@@ -921,17 +927,25 @@ public partial class SessionView : UserControl
     private void PopulateQualityMenu(IList items, SessionViewModel vm)
     {
         items.Clear();
+        var limits = vm.HostLimits;
+        if (limits is { } host)
+        {
+            var fps = host.Fps > 0 ? $"{host.Fps} fps" : Strings.Auto;
+            var rate = host.RateLabel;
+            items.Add(new MenuItem { Header = Strings.Format(Strings.SessionCeiling, fps, rate), IsEnabled = false });
+        }
         for (var i = 0; i < SessionQuality.OptionCount; ++i)
         {
             var presetIndex = i;
             var presetItem = new MenuItem
             {
                 Header = vm.QualityOptions[i],
+                IsEnabled = limits?.Allows(i) == true,
                 ToggleType = MenuItemToggleType.Radio,
                 GroupName = "QualityPreset",
-                IsChecked = vm.SelectedQuality == i,
+                IsChecked = vm.EffectiveQuality == i,
             };
-            presetItem.Click += (_, _) => vm.SelectedQuality = presetIndex;
+            presetItem.Click += (_, _) => vm.ChooseQuality(presetIndex);
             items.Add(presetItem);
         }
 
@@ -951,15 +965,17 @@ public partial class SessionView : UserControl
                 Header = label,
                 ToggleType = MenuItemToggleType.Radio,
                 GroupName = "CustomBitrate",
+                IsEnabled = limits is { Custom: true } bitrate && bitrate.SupportsRate(value),
                 IsChecked = active.BitrateMbps == value,
             };
             option.Click += (_, _) => ApplyCustomQualityChange(vm, bitrateMbps: value);
             bitrateMenu.Items.Add(option);
         }
+        bitrateMenu.IsEnabled = limits is { Custom: true };
         items.Add(bitrateMenu);
 
-        var fpsIndex = SessionQuality.FpsIndexFor(active.Fps);
-        var fpsMenu = new MenuItem { Header = $"{Strings.FrameRate} · {vm.FpsOptions[fpsIndex]}" };
+        var fpsLabel = active.Fps == 0 ? Strings.Auto : Strings.Format(Strings.FpsFormat, active.Fps);
+        var fpsMenu = new MenuItem { Header = $"{Strings.FrameRate} · {fpsLabel}" };
         for (var i = 0; i < vm.FpsOptions.Count; ++i)
         {
             var index = i;
@@ -968,11 +984,14 @@ public partial class SessionView : UserControl
                 Header = vm.FpsOptions[i],
                 ToggleType = MenuItemToggleType.Radio,
                 GroupName = "CustomFps",
-                IsChecked = fpsIndex == index,
+                IsEnabled = limits is { CustomFps: true } frame &&
+                    (frame.Fps == 0 || SessionQuality.FpsValues[i] <= frame.Fps),
+                IsChecked = SessionQuality.FpsValues[index] == active.Fps,
             };
-            option.Click += (_, _) => ApplyCustomQualityChange(vm, fpsIndex: index);
+            option.Click += (_, _) => vm.ApplyCustomFps(index);
             fpsMenu.Items.Add(option);
         }
+        fpsMenu.IsEnabled = limits is { CustomFps: true };
         items.Add(fpsMenu);
 
         var chromaIndex = SessionQuality.ChromaIndexFor(active.Chroma);
@@ -985,11 +1004,13 @@ public partial class SessionView : UserControl
                 Header = vm.ChromaOptions[i],
                 ToggleType = MenuItemToggleType.Radio,
                 GroupName = "CustomChroma",
+                IsEnabled = limits?.SupportsChroma(SessionQuality.ChromaValues[i]) != false,
                 IsChecked = chromaIndex == index,
             };
             option.Click += (_, _) => ApplyCustomQualityChange(vm, chromaIndex: index);
             chromaMenu.Items.Add(option);
         }
+        chromaMenu.IsEnabled = limits is { Custom: true };
         items.Add(chromaMenu);
 
         var codecIndex = SessionQuality.CodecIndexFor(active.Codec);
@@ -1002,11 +1023,13 @@ public partial class SessionView : UserControl
                 Header = vm.CodecOptions[i],
                 ToggleType = MenuItemToggleType.Radio,
                 GroupName = "CustomCodec",
+                IsEnabled = limits?.SupportsCodec(SessionQuality.CodecValues[i]) != false,
                 IsChecked = codecIndex == index,
             };
             option.Click += (_, _) => ApplyCustomQualityChange(vm, codecIndex: index);
             codecMenu.Items.Add(option);
         }
+        codecMenu.IsEnabled = limits is { Custom: true };
         items.Add(codecMenu);
     }
 
@@ -1014,7 +1037,9 @@ public partial class SessionView : UserControl
                                                  int? fpsIndex = null, int? chromaIndex = null, int? codecIndex = null)
     {
         var active = vm.ResolveCurrentQuality();
-        var activeFpsIndex = SessionQuality.FpsIndexFor(active.Fps);
+        // Host ceilings need not be menu values (e.g. 24 or 45 fps).
+        // Do not round them to an unsupported request when editing another field.
+        var activeFpsIndex = Math.Max(0, Array.IndexOf(SessionQuality.FpsValues, active.Fps));
         var activeChromaIndex = SessionQuality.ChromaIndexFor(active.Chroma);
         var activeCodecIndex = SessionQuality.CodecIndexFor(active.Codec);
         if ((bitrateMbps is null || bitrateMbps.Value == active.BitrateMbps) &&
@@ -1060,24 +1085,24 @@ public partial class SessionView : UserControl
 
             items.Add(new Separator());
 
-            var readClip = new MenuItem { Header = Strings.ReadRemoteClipboard, IsEnabled = vm.SyncClipboard };
+            var readClip = new MenuItem { Header = Strings.ReadRemoteClipboard, IsEnabled = vm.CanReadClipboard };
             readClip.Click += CopyClipboard_Click;
             items.Add(readClip);
 
-            var sendClip = new MenuItem { Header = Strings.SendLocalClipboard, IsEnabled = vm.SyncClipboard };
+            var sendClip = new MenuItem { Header = Strings.SendLocalClipboard, IsEnabled = vm.CanWriteClipboard };
             sendClip.Click += SendClipboard_Click;
             items.Add(sendClip);
         }
 
         items.Add(new Separator());
 
-        var sendFiles = new MenuItem { Header = Strings.SendFiles };
+        var sendFiles = new MenuItem { Header = Strings.SendFiles, IsEnabled = vm.CanSendFiles };
         sendFiles.Click += SendFile_Click;
         items.Add(sendFiles);
 
         // The phone sends files with the system picker; both platforms browse
         // the host's file system in the file transfer page.
-        var fileTransfer = new MenuItem { Header = Strings.FileTransfer };
+        var fileTransfer = new MenuItem { Header = Strings.FileTransfer, IsEnabled = vm.CanBrowseFiles };
         fileTransfer.Click += OpenFileTransfer_Click;
         items.Add(fileTransfer);
 
@@ -1309,7 +1334,7 @@ public partial class SessionView : UserControl
     private void OpenFileTransfer_Click(object? sender, RoutedEventArgs e)
     {
         CloseMenus();
-        if (Vm is not { } vm)
+        if (Vm is not { CanBrowseFiles: true } vm)
             return;
         if (OperatingSystem.IsAndroid())
             vm.OpenFileTransfer();
@@ -1332,7 +1357,7 @@ public partial class SessionView : UserControl
     private async void SendFile_Click(object? sender, RoutedEventArgs e)
     {
         CloseMenus();
-        if (Vm is not { } vm)
+        if (Vm is not { CanSendFiles: true } vm)
             return;
         var top = TopLevel.GetTopLevel(this);
         if (top?.StorageProvider is not { } storage)
@@ -1383,7 +1408,7 @@ public partial class SessionView : UserControl
     private async void CopyClipboard_Click(object? sender, RoutedEventArgs e)
     {
         CloseMore();
-        if (Vm is not { SyncClipboard: true } vm)
+        if (Vm is not { CanReadClipboard: true } vm)
             return;
         var update = vm.TakeRemoteClipboard();
         if (update is null)
@@ -1417,7 +1442,7 @@ public partial class SessionView : UserControl
     private async void SendClipboard_Click(object? sender, RoutedEventArgs e)
     {
         CloseMore();
-        if (Vm is not { SyncClipboard: true } vm)
+        if (Vm is not { CanWriteClipboard: true } vm)
             return;
         var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
         if (clipboard is null)
@@ -1425,7 +1450,7 @@ public partial class SessionView : UserControl
             vm.ReportStatus(Strings.ClipboardUnavailable);
             return;
         }
-        var update = await ReadClipboardAsync(clipboard, () => vm.SyncClipboard);
+        var update = await ReadClipboardAsync(clipboard, () => vm.CanWriteClipboard);
         if (update is null)
         {
             vm.ReportStatus(Strings.NoTextOnTheLocalClipboard);

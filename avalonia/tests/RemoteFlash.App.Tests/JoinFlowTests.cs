@@ -13,6 +13,19 @@ namespace RemoteFlash.App.Tests;
 [Collection(nameof(JoinFlowTests))]
 public sealed class JoinFlowTests
 {
+    [Theory]
+    [InlineData("https://accounts.example", "https://accounts.example", "deployment", null, true)]
+    [InlineData("https://accounts.example", "https://accounts.example", "deployment", "deployment", true)]
+    [InlineData("https://accounts.example", "https://accounts.example", "deployment", "other", false)]
+    [InlineData("https://accounts.example", "https://accounts.example", "deployment", "", false)]
+    [InlineData("https://accounts.example", "https://other.example", "deployment", null, false)]
+    [InlineData("", "https://accounts.example", "deployment", null, false)]
+    public void LogoutUsesSavedOriginBeforeDeploymentDiscoveryButRejectsConfirmedMismatch(
+        string saved, string configured, string deployment, string? confirmed, bool allowed)
+    {
+        Assert.Equal(allowed, SettingsViewModel.CanLogoutSavedAccount(saved, configured, deployment, confirmed));
+    }
+
     private const string Token = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"; // 43 chars, base64url alphabet
     private const string IssuerKey =
         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -158,8 +171,9 @@ public sealed class JoinFlowTests
                 {"mode":"enterprise","deployment_id":"deployment","issuer_key":"{{IssuerKey}}","relay":"relay.example:47810","account_origin":"{{Origin}}","organization":"Org","name":"Office PC","expires_in":600}
                 """),
             "/v1/join/claim" => Json($$"""
-                {"device_id":"123456789","cert":"{{Convert.ToBase64String(new byte[140])}}","refresh_token":"refresh-token","plan":"pro","allow_control":true,"organization":"Org"}
+                {"device_id":"123456789","cert":"{{Convert.ToBase64String(new byte[] { 2 }.Concat(new byte[137]).ToArray())}}","refresh_token":"refresh-token","plan":"custom","allow_control":true,"organization":"Org"}
                 """),
+            "/v1/device/policy" => Json("""{"allow_control":false,"resourcePolicy":{"name":"Custom","limits":{"control":false}}}"""),
             "/v1/meta" => Json($$"""
                 {"mode":"enterprise","deployment_id":"deployment","account_required":true,"issuer_key":"{{IssuerKey}}","oidc":false,"relay":"relay.example:47810","account_origin":"{{Origin}}"}
                 """),

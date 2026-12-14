@@ -120,25 +120,62 @@ python tests/forwarder_throughput.py old.exe new.exe --udp --sizes 1200 --mib 16
 
 TCP 使用单对连接连续发送约 64 KiB 的数据块，UDP 每次发送 128 包再接收校验。两种负载均走回环，结果包含测试程序和本机网络栈的开销。实际远程桌面还受编码速度、网络延迟和丢包影响。
 
+## 套餐与资源策略
+
+在私有控制台的「套餐管理」中创建套餐并分配给成员。默认套餐提供基础值，当前套餐、用户覆盖、设备覆盖依次生效。缺省项继承，数值 `null` 表示该层不限额；组织和全局硬限制优先，覆盖和临时加量不能突破。发起会话按登录账号检查主动额度，被控设备按所有者及设备策略检查接入和画质权益。音频开关是预留字段，尚未接入媒体通路。
+
+预约分配在指定时间生效，此前仍按当前订阅计算；有起止时间的规则只在有效期内生效。`expiresAt` 表示订阅到期时间，`nextChangeAt` 表示策略下一次可能变化的最早时间，授权截止不能晚于该时间。删除仍被引用的套餐时，指定替代套餐迁移当前及预约订阅，并检查到期回退设置。
+
+| 接口 | 用途与凭据 |
+|---|---|
+| `GET /v1/admin/plans` | 部署管理员读取套餐、历史版本、订阅和覆盖配置 |
+| `POST /v1/admin/plans` | 部署管理员以 JSON 提交 `save`、`delete`、`rollback`、`assign`、`override`、`pause`、`resume`、`extend` 或 `bonus` |
+| `GET /v1/admin/resources?userId=…&deviceId=…` | 部署管理员核对指定成员和设备的策略、用量与回执 |
+| `GET /v1/account/entitlements` | 成员使用本人登录凭据读取 `resourcePolicy` 和 `usage` |
+| `POST /v1/device/policy` | 设备使用自身登记凭据读取控制策略和设备生效权益 |
+| `POST /v2/session-grants/{sessionId}/release` | 发起会话的登录账号提交 `{}` 释放自己的并发名额。重复提交安全，意外断网时由租约超时回收 |
+
+管理接口使用 `X-Admin-Key`。例如，向 `/v1/admin/plans` 发送以下 JSON 创建套餐，限制中继画质和设备数。码率使用十进制 kbit/s，文件大小和流量使用字节，时间点使用 Unix 秒。
+
+```json
+{
+  "action": "save",
+  "plan": {
+    "id": "studio",
+    "name": "设计组",
+    "enabled": true,
+    "revision": 0,
+    "limits": { "relayVideoKbps": 35500, "sessionKbps": null, "relayFps": 87, "maxDevices": 8 }
+  }
+}
+```
+
+再次编辑时使用查询到的当前 `revision`。分配时提交 `{"action":"assign","planId":"studio","userIds":["成员 ID"]}`。套餐发布版本只在同一套餐内比较。主机回执对应签名策略的设备序列号，管理接口以字符串 `serial` 返回，避免浏览器丢失 64 位整数精度。升级步骤见[部署文档](../../docs/build-and-deploy.md#升级到动态资源策略)。
+
+示例中显式清除了单会话总带宽上限 `sessionKbps`，否则默认套餐中的 2000 kbit/s 仍会限制中继视频。`relayVideoKbps` 只约束视频，`sessionKbps` 则包含文件和协议流量。账号及组织共享池还可能进一步降低实际速度。
+
+**计量口径**：会话时长按授权租约预留，重叠的续期时段不会重复预留；提前结束释放并发名额。中继流量按设备所有者统计，未结算的预留量会影响可用额度。节点失联或 Master 崩溃后按未结预留量保守结算，可能高于实际转发量。文件传输额度目前由每台主机独立持久化，批次按会话累计。以上计数用于资源控制，不应作为精确计费凭证。
+
 ## Enterprise 注册链接与设备控制策略
 
 - 注册链接由组织管理员签发，形如 `https://<public-origin>/join#<token>`。token 在 URL fragment 里，反向代理和服务器日志都看不到；数据库只存它的 SHA-256，链接本身只在签发时返回一次。链接可限制使用次数和有效期，随时可撤销；创建者离开组织或被停用后链接不再解析。
 - `--public-origin` 是控制端调用的客户 API HTTPS origin（不带路径，回环允许 http），`--public-relay` 是主机和控制端登记、查找用的中继端点（默认取 origin 主机加 `--port`）。两者都是可选启动参数：升级的部署照常启动，只在签发注册链接时返回 `409 public_origin_missing`。`/v1/meta` 同时下发 `relay` 和 `account_origin`。
 - 公开端点（客户 API 监听器）：`GET /join` 是不含 token 的说明页；`POST /v1/join` 读链接授权的内容而不消耗次数；`POST /v1/join/claim` 用 `token` 加主机公钥登记本机，返回设备 ID、设备证书、刷新凭据和控制策略；`POST /v1/device/policy` 用设备自身凭据（`device_id`、`refresh_token`、主机公钥）读策略，凭据无效返回 `401 bad_device_credential`。
-- **能不能远程别的电脑由主机自己的开关决定**：注册链接不携带控制策略，主机在 `POST /v1/join/claim` 的请求体里上报自己的 `allow_control`，服务器把它写成这台设备的初始控制策略并在响应里回显。组织管理员之后仍可在控制台或私网 API（`PUT /admin/v1/orgs/{orgId}/devices/{deviceId}/control`）改写策略。
+- **`allow_control` 只控制本机能否发起远程控制，不授予目标设备的访问权。** 发起人还须登录、获得组织对目标设备的授权，并满足双方套餐权限及配额要求。注册链接不携带控制策略；主机在 `POST /v1/join/claim` 中上报初始值，服务器保存并回显，组织管理员之后可修改。
 - 管理端点：组织管理员用私网 `POST|GET /admin/v1/orgs/{orgId}/join-links`、`POST /admin/v1/orgs/{orgId}/join-links/{linkId}/revoke`、`PUT /admin/v1/orgs/{orgId}/devices/{deviceId}/control`；未配置 OIDC 的部署由部署管理员用 `X-Admin-Key` 调 `GET /api/orgs`、`GET|POST /api/join-links`、`POST /api/join-links/revoke`、`POST /api/devices/control`。控制台的「注册链接」页签和 Enterprise 控制台的 Registration links 面板走同一组接口。
-- 设备控制策略按设备存储在 `enterprise_device_control`，决定这台电脑能不能远程别的电脑；远程他人仍然必须登录。没有策略行的旧设备默认允许，升级不会静默锁死现有部署。控制端在会话期间每分钟用设备凭据重读策略，撤销后会结束正在进行的出站会话。
+- 设备控制策略存储在 `enterprise_device_control`。旧设备没有策略行时仅此开关默认开启。控制端在会话期间每分钟用设备凭据重读策略，撤销后会结束正在进行的出站会话。
 
 ## 多转发服务调度
 
-- 单个 master 管理多台 forwarder，不做多 master 高可用。forwarder 每 5 秒向 master 发送 Hello，并在原 51 字节报文后追加带 HMAC 的扩展字段（版本、活跃配对数、区域）；旧 master 只读前 51 字节，旧 forwarder 不带扩展时按最近 90 秒分配数估算负载。
+- 单个 Master 统一管理多台 Forwarder 和共享额度，不支持多个 Master 同时运行。forwarder 每 5 秒通过 UDP 和 TCP 发送 Hello。两种传输均要求 51 字节签名前缀和强制签名扩展 v2（额度控制能力、活跃配对数、区域），缺少密钥、仅有前缀、v1 或任一验签失败都不能注册。企业版 Bind 的 MAC 输入为 ASCII `RF-credit-v2:` 后接 16 字节 token，旧版验签不通过。升级前请停用旧转发进程，尤其不能保留无密钥节点；同步升级 master 和所有 forwarder，使用同一转发密钥。独立模式不变。
 - forwarder 用 `--region NAME`（字母、数字、`.`、`_`、`-`，最长 32 字节）声明区域；master 用 `--regions sh=10.0.0.0/8,bj=192.168.0.0/16` 把主机和客户端的来源地址映射到区域（最长前缀优先）。查找时只在 12 秒内有心跳且未排空的节点中选择：与主机、客户端区域都匹配的优先，其次负载最低，并列时轮询。
 - 控制台“中继”页列出每个节点的区域、状态、活跃连接和心跳，“排空”后已有会话继续转发、新配对不再分配，排空状态写入数据库并在重启后保留；Enterprise 模式下同页列出所有组织的活跃会话租约，可一键撤销。管理接口为 `POST /api/forwarders/drain`（`{"endpoint":"ip:port","draining":true}`）、`GET /api/sessions` 和 `POST /api/sessions/revoke`；组织管理员可用 `GET /admin/v1/orgs/{orgId}/sessions`。OIDC 模式下部署控制台在私网 `/deployment`。
 
 ## 数据
 
 - 所有状态都在一个关系数据库里：设备 ID 绑定、组织、账号、设备证书、会话授权和审计事件。持久层是 EF Core，两个后端共用 `Database.cs` 里的同一个模型；启动时在空库上自动建表，同一数据库只允许一个 master 写入。
-- **schema 与旧版不兼容。** 持久层从手写 SQL 换成 EF Core 后表结构变了，master 不迁移旧库：启动时发现库里已有本 master 没建过的表会直接退出，要求换用空库。升级前先备份旧数据库。
+- **升级前先备份数据库和签名密钥。** 带有效部署标记的 EF Core v1/v2 库可在启动时自动迁移到 v3，保留成员和设备归属。设备证书仍为 v2。更早的手写 SQL 库或缺少部署标记的非空库不支持直接升级，请保留原库，在独立空库中验证数据转换方案。
+- `enterprise_session_leases` 新增 `billed_until`（已计费的最远签发期限）、`host_active`（曾激活）和 `host_ended`（确认终止）。旧租约按已激活、未终止处理，计费期限从 `expires` 回填。PostgreSQL 若分离建表与运行账号，由有权建表和修改租约表的角色先执行[升级 SQL](../../docs/build-and-deploy.md#账号与组织)，运行账号须有新表读写权限和更新部署版本的权限；完整 v3 重开无需 DDL 权限。
 - PostgreSQL 与 SQLite 的差别只有部署锁：前者用会话级 advisory lock，后者用库文件旁独占打开的 `.lock` 文件。其余查询都是可移植的 LINQ；`byte[]` 的等值比较不放在查询里（两个 provider 都不保证翻译），调用方取回候选行后用 `SequenceEqual` 比较。
 - `--account-dir` 保存 `account.ed25519`（32 字节 ed25519 seed，保持机密，权限 0600）和 `account.pub`（base64 公钥，启动时打印）。这个密钥签发设备证书和会话授权，数据面只用公钥离线验证。
 

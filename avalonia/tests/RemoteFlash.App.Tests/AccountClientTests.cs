@@ -10,6 +10,36 @@ namespace RemoteFlash.App.Tests;
 
 public sealed class AccountClientTests
 {
+    [Fact]
+    public void DeviceCertificateRequiresV2AndTheExactSignedPayloadLength()
+    {
+        var cert = new byte[74 + 64];
+        cert[0] = 1;
+        Assert.False(AccountApi.IsDeviceCertificate(cert));
+        cert[0] = 2;
+        Assert.True(AccountApi.IsDeviceCertificate(cert));
+        Assert.False(AccountApi.IsDeviceCertificate(cert[..^1]));
+        Assert.False(AccountApi.IsDeviceCertificate([.. cert, 0, 0]));
+    }
+
+    [Fact]
+    public async Task DevicePolicyCarriesEffectivePlanAndUsage()
+    {
+        var (response, _) = await ExchangeAsync((api, url, ct) => api.DevicePolicyAsync(url, "123456789", "token", new byte[32], ct),
+            "/v1/device/policy", """
+            {"allow_control":true,"resourcePolicy":{"planId":"studio","name":"Studio","revision":7,"expiresAt":null,
+            "limits":{"control":false,"maxDevices":null,"lanFps":120},"sources":{"lanFps":"custom-source"}},
+            "usage":{"sessions":[],"usage":[],"deliveries":[{"device":"123456789","revision":7,"status":0}]}}
+            """);
+        var details = PlanDetails.Read(response.ResourcePolicy, response.Usage);
+        Assert.NotNull(details);
+        Assert.Equal("Studio", details.Name);
+        Assert.False(details.Control);
+        Assert.Contains("120", details.Benefits);
+        Assert.Contains("Custom-source", details.Benefits);
+        Assert.Contains("123456789", details.Usage);
+    }
+
     private const string IssuerKey =
         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -42,7 +72,7 @@ public sealed class AccountClientTests
         var (claim, body) = await ExchangeAsync(
             (api, url, ct) => api.JoinClaimAsync(url, "token", new byte[32], " Office PC ", allowControl, ct),
             "/v1/join/claim",
-            $$"""{"device_id":"123456789","cert":"{{Convert.ToBase64String(new byte[140])}}","refresh_token":"refresh token","plan":"pro","allow_control":{{(allowControl ? "true" : "false")}},"organization":"Org"}""");
+            $$"""{"device_id":"123456789","cert":"{{Convert.ToBase64String(new byte[] { 2 }.Concat(new byte[137]).ToArray())}}","refresh_token":"refresh token","plan":"custom","allow_control":{{(allowControl ? "true" : "false")}},"organization":"Org"}""");
 
         using var request = JsonDocument.Parse(body);
         Assert.Equal("token", request.RootElement.GetProperty("token").GetString());

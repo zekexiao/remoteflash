@@ -10,6 +10,86 @@ namespace RemoteFlash.App.Tests;
 public sealed class SessionQualityTests
 {
     [Fact]
+    public void MediaLimitsApplyToRequestedQualityAndPreserveAuto()
+    {
+        var requested = new MediaQualityConfig(50, 144, 1, 1);
+        var limits = new MediaLimits(1, 1, 45, 7000);
+        Assert.Equal(new MediaQualityConfig(7, 45, -1, -1), limits.Apply(requested));
+        var auto = new MediaQualityConfig(0, 0, -1, -1);
+        Assert.Equal(auto, limits.Apply(auto));
+        Assert.Equal(requested, new MediaLimits(3, 7, 0, 0).Apply(requested));
+    }
+
+    [Fact]
+    public void ExactCeilingsDoNotRoundToWholeMegabits()
+    {
+        var limits = new MediaLimits(3, 7, 60, 35500);
+        Assert.Equal($"{35.5m:0.###} Mbps", limits.RateLabel);
+        Assert.True(limits.SupportsRate(35));
+        Assert.False(limits.SupportsRate(36));
+        var low = limits with { MaxVideoKbps = 500 };
+        Assert.Equal("500 kbps", low.RateLabel);
+        Assert.False(low.SupportsRate(1));
+        Assert.False(low.Allows(0));
+        Assert.Equal(0, low.Apply(SessionQuality.Preset(0)).BitrateMbps);
+    }
+
+    [Fact]
+    public void PolicyWithdrawalDoesNotReplaceThePreferredProfile()
+    {
+        var preferred = new MediaQualityConfig(20, 60, 1, 1);
+        var restricted = new MediaLimits(3, 7, 60, 35500, 0);
+        Assert.False(restricted.Allows(2));
+        Assert.False(restricted.Allows(SessionQuality.CustomIndex));
+        Assert.Equal(SessionQuality.Auto, restricted.Resolve(SessionQuality.CustomIndex, preferred));
+        var fixedFps = restricted with { PolicyOptions = 2 };
+        Assert.Equal(preferred with { Fps = 0 }, fixedFps.Resolve(SessionQuality.CustomIndex, preferred));
+        var restored = restricted with { PolicyOptions = 7 };
+        Assert.True(restored.Allows(2));
+        Assert.Equal(preferred, restored.Resolve(SessionQuality.CustomIndex, preferred));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    [InlineData(6)]
+    [InlineData(7)]
+    public void EachPolicyOptionOperatesIndependently(int flags)
+    {
+        var limits = new MediaLimits(3, 7, 120, 35500, (byte)flags);
+        var preference = new MediaQualityConfig(20, 60, 1, 1);
+        Assert.Equal((flags & 1) != 0, limits.Allows(2));
+        Assert.Equal((flags & 6) != 0, limits.Allows(SessionQuality.CustomIndex));
+        var applied = limits.Resolve(SessionQuality.CustomIndex, preference);
+        Assert.Equal(new MediaQualityConfig((flags & 2) != 0 ? 20 : 0,
+            (flags & 4) != 0 ? 60 : 0, (flags & 2) != 0 ? 1 : -1,
+            (flags & 2) != 0 ? 1 : -1), applied);
+        Assert.Equal((flags & 4) != 0, limits.TryChangeFps(preference, 90, out var changed));
+        Assert.Equal(preference with { Fps = (flags & 4) != 0 ? 90 : 60 }, changed);
+    }
+
+    [Fact]
+    public void FpsOnlyEditPreservesQualityPreferenceWithoutSendingForbiddenFields()
+    {
+        var preference = new MediaQualityConfig(20, 60, 1, 1);
+        var fpsOnly = new MediaLimits(3, 7, 120, 35500, 4);
+        Assert.False(fpsOnly.Allows(2));
+        Assert.True(fpsOnly.TryChangeFps(preference, 90, out var changed));
+        Assert.Equal(new MediaQualityConfig(0, 90, -1, -1), fpsOnly.Resolve(SessionQuality.CustomIndex, changed));
+        Assert.False(fpsOnly.TryChangeFps(changed, 144, out var rejected));
+        Assert.Equal(changed, rejected);
+        var withdrawn = fpsOnly with { PolicyOptions = 0 };
+        Assert.False(withdrawn.TryChangeFps(changed, 30, out var preserved));
+        Assert.Equal(changed, preserved);
+        Assert.Equal(SessionQuality.Auto, withdrawn.Resolve(SessionQuality.CustomIndex, preserved));
+        Assert.Equal(changed, (fpsOnly with { PolicyOptions = 7 }).Resolve(SessionQuality.CustomIndex, preserved));
+    }
+
+    [Fact]
     public void HostSystemDetailsParseOptionalValuesAndClearMissingSamples()
     {
         var details = SessionRuntimeDetails.Parse("host_cpu_bp=2500\nhost_memory_used=1024\nhost_memory_total=2048\nhost_uptime_seconds=90061");

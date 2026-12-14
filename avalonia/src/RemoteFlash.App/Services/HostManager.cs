@@ -305,7 +305,7 @@ public sealed class HostManager : IDisposable
 
     public async Task<bool> WriteAccountCertificateAsync(byte[] cert, string deviceId, string refreshToken)
     {
-        if (cert.Length != 140 || deviceId.Length != 9 || !deviceId.All(char.IsAsciiDigit) ||
+        if (!AccountApi.IsDeviceCertificate(cert) || deviceId.Length != 9 || !deviceId.All(char.IsAsciiDigit) ||
             !ValidRefreshToken(refreshToken))
         {
             LastError = Strings.InvalidEnrollmentCredentials;
@@ -499,7 +499,7 @@ public sealed class HostManager : IDisposable
         {
             var cert = File.ReadAllBytes(certPath);
             // relay_protocol.h: notAfter follows type, device ID, host key, tenant and issued.
-            if (cert.Length == 140)
+            if (AccountApi.IsDeviceCertificate(cert))
                 expires = (long)BinaryPrimitives.ReadUInt64LittleEndian(cert.AsSpan(1 + 9 + 32 + 16 + 8));
         }
         LastError = null;

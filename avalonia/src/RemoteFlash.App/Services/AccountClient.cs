@@ -34,6 +34,10 @@ internal sealed record ManagedSessionGrant(byte[] Bytes, ulong ExpiresAt, TimeSp
     private readonly long _receivedAt = Stopwatch.GetTimestamp();
 
     internal TimeSpan Remaining => Lifetime - Stopwatch.GetElapsedTime(_receivedAt);
+    internal string SessionId { get; } = Convert.ToHexStringLower(Bytes.AsSpan(159, 16));
+    private Action? _release;
+    internal void BindRelease(Action release) => _release = release;
+    internal void Release() => Interlocked.Exchange(ref _release, null)?.Invoke();
 }
 
 internal enum EnterpriseFailure
@@ -42,6 +46,7 @@ internal enum EnterpriseFailure
     SignInRequired,
     SignInExpired,
     PermissionDenied,
+    ResourceLimit,
     LeaseEnded,
     ServerUnavailable,
     SetupRequired,
@@ -53,6 +58,7 @@ internal static class EnterpriseErrors
     internal static EnterpriseFailure Classify(AccountException error, bool renewing = false) => error switch
     {
         { Status: 401 } => EnterpriseFailure.SignInExpired,
+        { Code: "resource_limit" } => EnterpriseFailure.ResourceLimit,
         { Status: 403 } when renewing => EnterpriseFailure.LeaseEnded,
         { Status: 403 } => EnterpriseFailure.PermissionDenied,
         { Status: >= 500 and <= 599 } or { Code: "server_unreachable" or "invalid_response" } =>
@@ -65,6 +71,7 @@ internal static class EnterpriseErrors
         EnterpriseFailure.SignInRequired => Strings.EnterpriseSignInRequired,
         EnterpriseFailure.SignInExpired => Strings.EnterpriseSignInExpired,
         EnterpriseFailure.PermissionDenied => Strings.EnterprisePermissionDenied,
+        EnterpriseFailure.ResourceLimit => Strings.PlanLimitReached,
         EnterpriseFailure.LeaseEnded => Strings.EnterpriseLeaseEnded,
         EnterpriseFailure.ServerUnavailable => Strings.EnterpriseServerUnavailable,
         EnterpriseFailure.SetupRequired => Strings.EnterpriseSetupRequired,
@@ -88,7 +95,7 @@ public sealed record JoinClaim(string DeviceId, byte[] Cert, string RefreshToken
                               bool AllowControl, string Organization);
 
 /// <summary>Whether this computer may control other computers, as the server decides.</summary>
-public sealed record DevicePolicy(bool AllowControl, string Organization);
+public sealed record DevicePolicy(bool AllowControl, string Organization, JsonElement ResourcePolicy, JsonElement Usage);
 
 // Minimal client for the master's account control plane. The same endpoints
 // are documented in relay/master/README.md; requests are intentionally plain
@@ -221,6 +228,7 @@ internal sealed partial class AccountApi(Func<HttpProxyOptions> getProxy)
         "no_such_user" => Strings.AccountNoSuchUser,
         "not_found" => Strings.AccountNotFound,
         "rate_limited" => Strings.AccountRateLimited,
+        "resource_limit" => Strings.PlanLimitReached,
         "unauthorized" => Strings.AccountUnauthorized,
         _ => message.Length > 0 ? message : Strings.Format(Strings.AccountServerReturnedHTTP, statusCode),
     };
@@ -317,6 +325,21 @@ internal sealed partial class AccountApi(Func<HttpProxyOptions> getProxy)
             .ToList() ?? [];
     }
 
+    internal async Task ReleaseGrantAsync(string server, string token, string sessionId)
+    {
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            await RequestAsync(server, HttpMethod.Post, $"/v2/session-grants/{sessionId}/release",
+                "{}", token, timeout.Token).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is AccountException or OperationCanceledException or HttpRequestException
+            or InvalidOperationException or IOException or JsonException)
+        {
+            // Best effort only. The master expires an unreachable lease independently.
+        }
+    }
+
     internal async Task<ManagedSessionGrant> SessionGrantAsync(string server, string token, string deviceId,
         byte[] controller, string sessionId)
     {
@@ -409,8 +432,11 @@ internal sealed partial class AccountApi(Func<HttpProxyOptions> getProxy)
             JsonSerializer.Serialize(new DevicePolicyRequest(deviceId, refreshToken, Convert.ToBase64String(hostKey)),
                 AccountJson.Default.DevicePolicyRequest),
             cancellationToken: cancellationToken).ConfigureAwait(false);
-        return new DevicePolicy(response.AllowControl, response.Organization ?? "");
+        return new DevicePolicy(response.AllowControl, response.Organization ?? "", response.ResourcePolicy, response.Usage);
     }
+
+    internal Task<JsonElement> EntitlementsAsync(string server, string token) =>
+        RequestAsync(AccountJson.Default.JsonElement, server, HttpMethod.Get, "/v1/account/entitlements", token: token);
 
     internal async Task<AccountCertRefresh> RefreshCertAsync(
         string server,
@@ -462,11 +488,13 @@ internal sealed partial class AccountApi(Func<HttpProxyOptions> getProxy)
         {
             throw new AccountException(Strings.InvalidDeviceCertificate);
         }
-        // relay_protocol.h: DeviceCertSize = 1 + 9 + 32 + 16 + 8 + 8 + 2 + 64.
-        if (cert.Length != 140)
+        if (!IsDeviceCertificate(cert))
             throw new AccountException(Strings.InvalidCertificateLength);
         return cert;
     }
+
+    // relay_protocol.h v2 signs the first 74 bytes. Only the issuer can migrate a certificate.
+    internal static bool IsDeviceCertificate(byte[] cert) => cert.Length == 74 + 64 && cert[0] == 2;
 
     private static long CertExpiresAt(byte[] cert) =>
         (long)BinaryPrimitives.ReadUInt64LittleEndian(cert.AsSpan(1 + 9 + 32 + 16 + 8));
@@ -494,7 +522,8 @@ internal sealed partial class AccountApi(Func<HttpProxyOptions> getProxy)
         string? AccountOrigin, string? Organization, string? Name, long ExpiresIn);
     private sealed record JoinClaimResponse(string? DeviceId, string? Cert, string? RefreshToken, string? Plan,
         bool AllowControl, string? Organization);
-    private sealed record DevicePolicyResponse(bool AllowControl, string? Organization);
+    private sealed record DevicePolicyResponse(bool AllowControl, string? Organization,
+        [property: JsonPropertyName("resourcePolicy")] JsonElement ResourcePolicy, JsonElement Usage);
 
     private static T Skip<T>(ref Utf8JsonReader reader, T fallback)
     {

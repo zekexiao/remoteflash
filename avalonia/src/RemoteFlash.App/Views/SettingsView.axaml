@@ -317,6 +317,34 @@
             </Border>
           </StackPanel>
         </Border>
+        <Border Classes="card" IsVisible="{Binding AccountSignedIn}">
+          <StackPanel Margin="14" Spacing="8">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Text="{x:Static loc:Strings.MyPlan}" Classes="subtitle" VerticalAlignment="Center" />
+              <Button Grid.Column="1" Classes="ghost sm" Content="{x:Static loc:Strings.FileTransferRefresh}" Command="{Binding RefreshPlansCommand}" />
+            </Grid>
+            <TextBlock Text="{Binding AccountPlanLabel}" FontWeight="SemiBold" TextWrapping="Wrap" />
+            <TextBlock Text="{Binding AccountPlanError}" TextWrapping="Wrap" IsVisible="{Binding AccountPlanError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+            <StackPanel Spacing="8" IsVisible="{Binding AccountDetails, Converter={x:Static ObjectConverters.IsNotNull}}">
+              <TextBlock Text="{Binding AccountDetails.Summary}" Classes="secondary" TextWrapping="Wrap" />
+              <TextBlock Text="{x:Static loc:Strings.PlanUsage}" FontWeight="SemiBold" />
+              <TextBlock Text="{Binding AccountDetails.Usage}" TextWrapping="Wrap" />
+              <Expander Header="{x:Static loc:Strings.PlanBenefits}" HorizontalAlignment="Stretch">
+                <TextBlock Text="{Binding AccountDetails.Benefits}" TextWrapping="Wrap" />
+              </Expander>
+            </StackPanel>
+          </StackPanel>
+        </Border>
+        <TextBlock Text="{Binding DevicePlanError}" TextWrapping="Wrap" IsVisible="{Binding DevicePlanError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+        <Expander Header="{x:Static loc:Strings.DevicePlan}" HorizontalAlignment="Stretch"
+                  IsVisible="{Binding DeviceDetails, Converter={x:Static ObjectConverters.IsNotNull}}">
+          <StackPanel Spacing="8">
+            <TextBlock Text="{Binding DeviceDetails.Name}" FontWeight="SemiBold" TextWrapping="Wrap" />
+            <TextBlock Text="{Binding DeviceDetails.Summary}" Classes="secondary" TextWrapping="Wrap" />
+            <TextBlock Text="{Binding DeviceDetails.Usage}" TextWrapping="Wrap" />
+            <TextBlock Text="{Binding DeviceDetails.Benefits}" TextWrapping="Wrap" />
+          </StackPanel>
+        </Expander>
         <TextBlock Text="{Binding AccountStatus}" Classes="secondary" TextWrapping="Wrap"
                    IsVisible="{Binding AccountStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
       </StackPanel>

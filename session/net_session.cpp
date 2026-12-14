@@ -44,9 +44,19 @@ uint32_t StreamClient::NetSession::computeAllow() {
 }
 
 void StreamClient::NetSession::updateEffective() {
+    const auto publish = [&](uint32_t allow) {
+        std::lock_guard lk(client.clipMutex_);
+        client.effectiveAllow_.store(allow);
+        if (!(allow & kCapClipFromHost))
+            client.clipIn_.clear();
+        if (!(allow & kCapClipToHost)) {
+            client.clipOut_.clear();
+            client.clipPublishClock_.store(0);
+        }
+    };
     if (!active) {
         client.setDisplayAllowed(false);
-        client.effectiveAllow_.store(0);
+        publish(0);
         client.clipPngSupported_.store(false);
         return;
     }
@@ -55,7 +65,7 @@ void StreamClient::NetSession::updateEffective() {
     const auto effective = remoteflash::effectiveAllow(local, active->host.snapshot());
     constexpr auto required = kCapKeyPhysical | kCapPointer;
     client.setDisplayAllowed((active->host.snapshot().caps & kCapVirtualDisplay) && (effective & required) == required);
-    client.effectiveAllow_.store(effective);
+    publish(effective);
 }
 
 void StreamClient::NetSession::runOnLoop(std::function<void()> fn) {
@@ -206,6 +216,11 @@ void StreamClient::NetSession::activateSession(Candidate& c) {
                                c.kind == Xport::Tcp ? "tcp" : (c.direct ? "direct udp" : "relay udp"));
     }
     active = &c;
+    {
+        std::lock_guard lk(client.mediaMutex_);
+        client.mediaInfo_ = c.stagedMedia;
+        c.stagedMedia.reset();
+    }
     c.active = true;
     c.quiet = false;
     for (auto& t : transfers_)
@@ -229,11 +244,8 @@ void StreamClient::NetSession::activateSession(Candidate& c) {
         c.stagedAllow.reset();
     }
     // The host snapshot is installed now, so this is the first moment the
-    // effective permission set is knowable. The host never publishes an
-    // AllowUpdate of its own (its allow is fixed), so without this call
-    // effectiveAllow_ stays at zero for the whole session: pointer moves,
-    // host->client clipboard and the FFI clipboard writes would all be
-    // silently denied.
+    // effective permission set is knowable. Subsequent host AllowUpdates
+    // republish the intersection when the policy changes online.
     //
     // The file browser bits join the allow only here: a host that predates
     // them reads an unknown allow bit as a protocol error and drops the
@@ -287,6 +299,7 @@ void StreamClient::NetSession::pumpManagedLease() {
     const auto ticket = client.sessionGrantSnapshot();
     SessionGrant previous, next;
     if (!parseSessionGrant(ticket, next) || !parseSessionGrant(managedGrant, previous) || previous.jti != next.jti ||
+        previous.actor != next.actor || previous.controller != next.controller || previous.permissions != next.permissions ||
         next.expires <= previous.expires)
         return;
     SessionGrantBytes bytes{};
@@ -316,6 +329,13 @@ void StreamClient::NetSession::openOnPending() {
         if (managed()) {
             const auto grant = client.sessionGrantSnapshot();
             if (grant.size() != managedGrant.size())
+                return;
+            SessionGrant next, previous;
+            if (!parseSessionGrant(grant, next))
+                return;
+            if (active && (!parseSessionGrant(managedGrant, previous) || previous.jti != next.jti ||
+                           previous.actor != next.actor || previous.controller != next.controller ||
+                           previous.permissions != next.permissions || previous.expires > next.expires))
                 return;
             std::copy(grant.begin(), grant.end(), managedGrant.begin());
             mn = managedOpen(*pending, m, managedGrant);
@@ -424,8 +444,6 @@ StreamClient::NetSession::Candidate* StreamClient::NetSession::bestStandby(uint6
 }
 
 void StreamClient::NetSession::beginSwitch(Candidate& target, const char* why) {
-    if (managed() && active)
-        return;
     if (switchPhase != SwitchPhase::None || target.drop || !target.proofed || !target.ch.encrypted)
         return;
     if (&target == active)
@@ -437,7 +455,11 @@ void StreamClient::NetSession::beginSwitch(Candidate& target, const char* why) {
     openFirstSentUs = 0;
     if (active)
         active->quiet = true;  // no app traffic while the session is in flight
-    if (!active) {
+    if (!active || managed()) {
+        // ManagedOpen proves possession against the target KEM transcript.
+        // The host replaces the same nonce/JTI only after checking actor,
+        // controller, permissions and the remaining lease. A bare SwitchPath
+        // cannot authorize a managed handover.
         // Nothing to release: the host slot is free (or will time out) and the
         // SessionOpen retry below covers the race.
         switchPhase = SwitchPhase::WaitOpen;

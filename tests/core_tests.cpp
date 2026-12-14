@@ -30,7 +30,8 @@
 #include "remoteflash/reliable.h"
 #include "remoteflash/replay_window.h"
 #include "remoteflash/secure_channel.h"
-#include "remoteflash/session_grant.h"
+#include "remoteflash/resource_policy.h"
+#include "remoteflash/grant_revocation.h"
 #include "remoteflash/session_state.h"
 #include "remoteflash/system_cpu_counter.h"
 #include "remoteflash/host_status_delivery.h"
@@ -882,7 +883,7 @@ static void testForwarderHelloExtension() {
     CHECK(relay::writeForwarderHelloExt(msg, 0x0102, "sh-1") == 91);
     const uint8_t expected[] = {'T', 'F', 'R', '3', 8, 0xba, 0xc3, 203, 0, 113, 9};
     CHECK(std::memcmp(msg, expected, sizeof(expected)) == 0);
-    const uint8_t extension[] = {1, 0x01, 0x02, 4, 's', 'h', '-', '1'};
+    const uint8_t extension[] = {2, 0x01, 0x02, 4, 's', 'h', '-', '1'};
     CHECK(std::memcmp(msg + relay::kForwarderHelloSize, extension, sizeof(extension)) == 0);
     for (size_t i = 59; i < 91; ++i)
         CHECK(msg[i] == 0);
@@ -1322,20 +1323,14 @@ static void writeLe64(uint8_t* p, uint64_t v) {
         p[i] = static_cast<uint8_t>(v >> (8 * i));
 }
 
-static void writeLe16(uint8_t* p, uint16_t v) {
-    p[0] = static_cast<uint8_t>(v);
-    p[1] = static_cast<uint8_t>(v >> 8);
-}
-
 static size_t buildCert(uint8_t* out, const char* id, const uint8_t hostKey[32], const uint8_t tenant[16],
-                        const uint8_t sk[64], uint64_t issued, uint64_t expires, uint16_t bitrate) {
+                        const uint8_t sk[64], uint64_t issued, uint64_t expires) {
     out[0] = remoteflash::relay::kDeviceCertType;
     std::memcpy(out + 1, id, remoteflash::relay::kIdSize);
     std::memcpy(out + 1 + 9, hostKey, 32);
     std::memcpy(out + 1 + 9 + 32, tenant, 16);
     writeLe64(out + 1 + 9 + 32 + 16, issued);
     writeLe64(out + 1 + 9 + 32 + 16 + 8, expires);
-    writeLe16(out + 1 + 9 + 32 + 16 + 16, bitrate);
     unsigned long long sigLen = 0;
     crypto_sign_detached(out + remoteflash::relay::kDeviceCertSignedSize, &sigLen, out,
                          remoteflash::relay::kDeviceCertSignedSize, sk);
@@ -1362,7 +1357,7 @@ static void testTfr3Wire() {
     CHECK(remoteflash::relay::kPairOfferMacSize == 59);
     CHECK(remoteflash::relay::kBindSize == 21);
     CHECK(remoteflash::relay::kBindMacSize == 53);
-    CHECK(remoteflash::relay::kDeviceCertSize == 140);
+    CHECK(remoteflash::relay::kDeviceCertSize == 138);
     CHECK(remoteflash::relay::kMagic[3] == '3');
 
     uint8_t reg[256];
@@ -1461,7 +1456,7 @@ static void testTfr3Wire() {
         tenant[i] = static_cast<uint8_t>(i);
     uint8_t cert[remoteflash::relay::kDeviceCertSize];
     const uint64_t now = remoteflash::relay::authNowSec();
-    CHECK(buildCert(cert, "123456789", key.data(), tenant, accountSk, now, now + 3600, 30) ==
+    CHECK(buildCert(cert, "123456789", key.data(), tenant, accountSk, now, now + 3600) ==
           remoteflash::relay::kDeviceCertSize);
     rn = remoteflash::relay::writeRegister(reg, "123456789", key.data());
     rn = remoteflash::relay::appendAccountAuth(reg, rn, cert, sizeof(cert));
@@ -1470,15 +1465,15 @@ static void testTfr3Wire() {
     remoteflash::relay::DeviceCertFields certFields;
     CHECK(remoteflash::relay::decodeDeviceCert(auth.payload, auth.payloadLen, certFields) == sizeof(cert));
     CHECK(std::memcmp(certFields.deviceId, "123456789", 9) == 0);
-    CHECK(certFields.maxBitrateMbps == 30);
-    CHECK(certFields.notAfter == now + 3600);
+    CHECK(cert[0] == 2 && certFields.notAfter == now + 3600);
+    CHECK(rn == 195 && relay::kDeviceCertSignedSize == 74);
     cert[10] ^= 1;
     reg[46 + remoteflash::relay::kAuthHeaderSize + 10] ^= 1;
     CHECK(!remoteflash::relay::verifyAuth(reg, rn, 46, "", accountPk, auth));
 
     // A device certificate is the only account payload this wire accepts: any
     // other type byte is refused.
-    cert[0] = 2;
+    cert[0] = 1;
     CHECK(remoteflash::relay::decodeDeviceCert(cert, sizeof(cert), certFields) == 0);
 
     // Relay token MAC.
@@ -1487,6 +1482,17 @@ static void testTfr3Wire() {
     CHECK(remoteflash::relay::verifyTokenMac(token.data(), tokenMac, secret));
     tokenMac[0] ^= 1;
     CHECK(!remoteflash::relay::verifyTokenMac(token.data(), tokenMac, secret));
+
+    const auto* fixedToken = reinterpret_cast<const uint8_t*>("0123456789abcdef");
+    relay::buildCreditTokenMac(tokenMac, fixedToken, "secret");
+    char hex[65];
+    sodium_bin2hex(hex, sizeof(hex), tokenMac, sizeof(tokenMac));
+    CHECK(std::string_view(hex) == "72ce6d2979a6ad18510d7564e9a59bbb9e7920fa8241d186585c78e9793bad5f");
+    CHECK(relay::verifyCreditTokenMac(fixedToken, tokenMac, "secret"));
+    CHECK(!relay::verifyCreditTokenMac(fixedToken, tokenMac, ""));
+    CHECK(!relay::verifyTokenMac(fixedToken, tokenMac, "secret"));
+    relay::buildTokenMac(tokenMac, fixedToken, "secret");
+    CHECK(!relay::verifyCreditTokenMac(fixedToken, tokenMac, "secret"));
 }
 
 // ---------------------------------------------------------------------------
@@ -1526,15 +1532,21 @@ static void testV3AppMessages() {
     CHECK(!parseSessionConfig({msg, n - 1}, cfg2));
 
     // MediaInfo fixes the host's ceilings and chroma bits.
-    const uint8_t expectMedia[] = {static_cast<uint8_t>(ReliableApp::MediaInfo), 0x03, 0x07, 0x90, 0x00, 0x64, 0x00};
-    MediaInfoMsg info{kCodecCapH264 | kCodecCapHevc, kChromaCapYuv420 | kChromaCapYuv444 | kChromaCapGray, 144, 100};
+    const uint8_t expectMedia[] = {11, 3, 7, 144, 0, 35, 0, 0xac, 0x8a, 0, 0, 5};
+    MediaInfoMsg info{kCodecCapH264 | kCodecCapHevc, kChromaCapYuv420 | kChromaCapYuv444 | kChromaCapGray, 144, 35,
+                      35500, kMediaOriginal | kMediaCustomFps};
+    CHECK(MediaInfoMsg{}.policyOptions == 7 && MediaInfoMsg{}.maxVideoKbps == 0);
+    CHECK(!buildMediaInfo({msg, 11}, info));
     n = buildMediaInfo(msg, info);
     CHECK(n == sizeof(expectMedia));
     CHECK(std::memcmp(msg, expectMedia, n) == 0);
     MediaInfoMsg info2;
     CHECK(parseMediaInfo({msg, n}, info2));
     CHECK(info2.codecCaps == info.codecCaps && info2.chromaCaps == info.chromaCaps);
-    CHECK(info2.maxFps == 144 && info2.maxBitrateMbps == 100);
+    CHECK(info2.maxFps == 144 && info2.maxBitrateMbps == 35);
+    CHECK(info2.maxVideoKbps == 35500 && info2.policyOptions == 5);
+    CHECK(!parseMediaInfo({msg, 7}, info2));
+    CHECK(!parseMediaInfo({msg, n + 1}, info2));
     CHECK(!parseMediaInfo({msg, n - 1}, info2));
 
     // Virtual display is advertised only by the host, never in Allow.
@@ -2722,6 +2734,109 @@ static void testSessionGrantWire() {
     CHECK(!parseSessionGrant(bytes, grant));
 }
 
+static void testGrantRevocation() {
+    IdentityKey issuer, host;
+    CHECK(generateIdentityKeyPair(issuer.pk, issuer.sk));
+    CHECK(generateIdentityKeyPair(host.pk, host.sk));
+    GrantBinding binding;
+    std::copy_n(issuer.pk, 32, binding.issuerKey.begin());
+    std::memcpy(binding.device.data(), "123456789", 9);
+    relay::Jti id{}, result{};
+    for (uint8_t i = 0; i < 16; ++i)
+        id[i] = i;
+    constexpr uint64_t ts = 0x0102030405060708ull;
+    const auto active = relay::leaseRecord(relay::Type::GrantStatus, binding.device, id, true, ts, host.sk);
+    const uint8_t expected[] = {'T', 'F', 'R', '3', 61, '1', '2', '3', '4', '5', '6', '7', '8', '9', 0, 1, 2, 3, 4, 5,
+                                6,   7,   8,   9,   10, 11,  12,  13,  14,  15,  1,   8,   7,   6,   5, 4, 3, 2, 1};
+    CHECK(active.size() == 103 && !std::memcmp(active.data(), expected, 39));
+    CHECK(identityVerify(active.data() + 39, std::span(active).first(39), host.pk));
+    auto revoke = relay::leaseRecord(relay::Type::RevokeGrant, binding.device, id, false, ts, issuer.sk);
+    CHECK(revoke[4] == 62 && revoke[30] == 0);
+    CHECK(relay::readRevocation(revoke, binding, ts + 30, result) && result == id);
+    CHECK(relay::readRevocation(revoke, binding, ts - 30, result));
+    CHECK(!relay::readRevocation(revoke, binding, ts + 31, result));
+    CHECK(!relay::readRevocation(revoke, binding, ts - 31, result));
+    CHECK(!relay::readRevocation(std::span(revoke).first(102), binding, ts, result));
+    CHECK(!relay::readRevocation(relay::leaseRecord(relay::Type::GrantStatus, binding.device, id, false, ts, issuer.sk),
+                                 binding, ts, result));
+    CHECK(!relay::readRevocation(relay::leaseRecord(relay::Type::RevokeGrant, binding.device, id, true, ts, issuer.sk),
+                                 binding, ts, result));
+    CHECK(!relay::readRevocation(relay::leaseRecord(relay::Type::RevokeGrant, binding.device, id, false, ts, host.sk),
+                                 binding, ts, result));
+    binding.device[1] ^= 1;
+    CHECK(!relay::readRevocation(revoke, binding, ts, result));
+    binding.device[1] ^= 1;
+    revoke[14] ^= 1;
+    CHECK(!relay::readRevocation(revoke, binding, ts, result));
+}
+
+static void testResourcePolicyWire() {
+    static_assert(ResourcePolicy::Size == 293 && relay::kResourcePolicyAckSize == 87);
+    static_assert(static_cast<uint8_t>(relay::Type::ResourcePolicyAck) == 60);
+    IdentityKey issuer, host;
+    CHECK(generateIdentityKeyPair(issuer.pk, issuer.sk));
+    CHECK(generateIdentityKeyPair(host.pk, host.sk));
+    GrantBinding binding;
+    std::copy_n(issuer.pk, 32, binding.issuerKey.begin());
+    std::memcpy(binding.device.data(), "123456789", 9);
+    binding.host = grantHash(host.pk);
+    std::array<uint8_t, 293> bytes;
+    bytes.fill(0xff);
+    std::memcpy(bytes.data(), "RFP1123456789", 13);
+    std::memcpy(bytes.data() + 13, host.pk, 32);
+    writeLe64(bytes.data() + 45, 91);
+    writeLe64(bytes.data() + 53, 100);
+    writeLe64(bytes.data() + 61, 145);
+    bytes[69] = 0xfbu;
+    writeLe64(bytes.data() + 113, (uint64_t{24} << 32) | 750);
+    writeLe64(bytes.data() + 181, 123456);
+    const auto sign = [&] { CHECK(identitySign(bytes.data() + 229, std::span(bytes).first(229), issuer.sk)); };
+    sign();
+    ResourcePolicy p;
+    CHECK(!p.install(bytes, binding, 99));
+    CHECK(!p.install(bytes, binding, 145));
+    CHECK(!p.install(std::span(bytes).first(292), binding, 110));
+    auto wrong = binding;
+    wrong.host[5] ^= 1;
+    CHECK(!p.install(bytes, wrong, 110));
+    wrong = binding;
+    wrong.device[1] ^= 1;
+    CHECK(!p.install(bytes, wrong, 110));
+    CHECK(p.install(bytes, binding, 110) && p.install(bytes, binding, 111));
+    int applications = 0;
+    auto apply = [&](const ResourcePolicy&) { ++applications; return true; };
+    CHECK(p.applyAuthenticated(bytes,binding,111,0,apply) == true);
+    auto forged = bytes;
+    forged.back() ^= 1;
+    CHECK(!p.applyAuthenticated(forged,binding,111,0,apply).has_value());
+    CHECK(applications == 1);
+    CHECK(p.applyAuthenticated(bytes,binding,111,0,[](const auto&) { return false; }) == false);
+    CHECK(p.serial == 91 && p.paths[2].video == 750 && p.paths[2].fps == 24);
+    auto ack = ResourcePolicy::acknowledgement(bytes, host.sk, true);
+    CHECK(std::memcmp(ack.data(),
+                      "TFR3\x3c"
+                      "123456789",
+                      14) == 0);
+    CHECK(relay::readLe64(ack.data() + 14) == 91 && ack[22] == 0);
+    CHECK(identityVerify(ack.data() + 23, std::span(ack).first(23), host.pk));
+    ack[22] = 1;
+    CHECK(!identityVerify(ack.data() + 23, std::span(ack).first(23), host.pk));
+    ack = ResourcePolicy::acknowledgement(bytes, host.sk, false);
+    CHECK(ack[22] == 1 && identityVerify(ack.data() + 23, std::span(ack).first(23), host.pk));
+    CHECK(p.limits[ResourcePolicy::FileBytes] == 123456 && !p.has(ResourcePolicy::Keyboard));
+    bytes[113] ^= 1;
+    CHECK(!p.install(bytes, binding, 112));
+    sign();
+    CHECK(!p.install(bytes, binding, 112)); // same serial, different limits
+    bytes[45] = 90;
+    sign();
+    CHECK(!p.install(bytes, binding, 112));
+    CHECK(p.serial == 91 && p.paths[2].video == 750);
+    bytes[45] = 92;
+    sign();
+    CHECK(p.install(bytes, binding, 112) && p.serial == 92);
+}
+
 static void testManagedOpenProof() {
     IdentityKey issuer, controller;
     CHECK(generateIdentityKeyPair(issuer.pk, issuer.sk));
@@ -2863,6 +2978,8 @@ int main() {
     testTcpProxy(false, "localhost");
     testTfr3Wire();
     testSessionGrantWire();
+    testGrantRevocation();
+    testResourcePolicyWire();
     testManagedOpenProof();
     testV3AppMessages();
     testFileBrowserProtocol();

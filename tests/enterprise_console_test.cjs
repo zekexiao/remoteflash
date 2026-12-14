@@ -35,6 +35,12 @@ const context = vm.createContext({
       return { ok: true, json: async () => ({ ok: true }) };
     }
     if (url.pathname.endsWith('/sessions')) return { ok: true, json: async () => sessions };
+    if (url.pathname === '/v1/account/entitlements') return { ok: true, json: async () => ({
+      resourcePolicy: { name: 'Design', revision: 2, expiresAt: Math.floor(Date.now() / 1000) + 3 * 86400,
+        limits: { relayFps: 87 }, sources: { relayFps: 'plan' } },
+      availablePlans: [{ id: 'studio', name: 'Studio', description: 'For <teams>', color: '#123456', sortOrder: 1, durationDays: 30 }],
+      usage: { sessions: [], usage: [], deliveries: [] },
+    }) };
     const part = url.pathname.split('/').at(-1);
     const offset = Number(url.searchParams.get('offset'));
     const limit = Number(url.searchParams.get('limit'));
@@ -46,6 +52,12 @@ const context = vm.createContext({
 
 (async () => {
   await vm.runInContext(source, context);
+  assert.match(node('policy-summary').textContent, /Design · revision 2/);
+  assert.equal(JSON.parse(node('entitlements').textContent).limits.relayFps, 87);
+  assert.equal(node('available-plans').children[0].textContent, 'Studio · 30 days — For <teams>');
+  assert.equal(node('no-plans').hidden, true);
+  assert.equal(node('expiry-warning').hidden, false);
+  assert.match(node('expiry-warning').textContent, /expires within 7 days/);
   for (const [part, singular] of Object.entries(parts)) {
     assert.equal(node(part + '-previous').disabled, true);
     await node(part + '-next').onclick();

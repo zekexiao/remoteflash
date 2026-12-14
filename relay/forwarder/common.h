@@ -29,7 +29,7 @@ std::string endpointText(const sockaddr_in& address);
 // drops instead of adding server-side latency. A dropped packet is
 // indistinguishable from ordinary network loss, which the remoteflash protocol
 // already recovers from.
-void sendTo(uv_udp_t& socket, const uint8_t* data, size_t size, const sockaddr* dest);
+bool sendTo(uv_udp_t& socket, const uint8_t* data, size_t size, const sockaddr* dest);
 
 // Backing store lives in the receive callback's frame; large enough for any
 // remoteflash datagram (1200 bytes) plus control messages.
@@ -74,6 +74,9 @@ struct TcpStream {
     std::optional<Token> token;
     bool readPaused = false;
     bool closing = false;
+    bool metered = false;
+    bool quotaPaused = false;
+    uint64_t completedWriteBytes = 0;
 
     void (*onRecord)(TcpStream&, const uint8_t*, size_t) = nullptr;
     void (*onClosed)(TcpStream&) = nullptr;
@@ -98,6 +101,7 @@ TcpStream* connectTcp(const sockaddr_in& dest);
 
 // Batch only complete records from one read. The write owns the buffer until completion.
 void appendRecord(std::vector<uint8_t>& batch, const uint8_t* data, size_t size);
+void tcpQuotaPause(TcpStream& stream, bool pause);
 void tcpWrite(TcpStream& stream, std::vector<uint8_t> batch);
 void tcpSend(TcpStream& stream, const uint8_t* data, size_t size);
 

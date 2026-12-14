@@ -1702,4 +1702,13 @@ RTT {3} ms · {4} · quality {5}/1000 · loss {6:F1}%
   <data name="DisplayPending" xml:space="preserve"><value>The host has not identified the new display yet. Retry detection or switch back.</value></data>
   <data name="DisplayConflict" xml:space="preserve"><value>Display settings conflict. Check the host’s displays before retrying.</value></data>
   <data name="DisplayFailed" xml:space="preserve"><value>The host could not complete the display change. Check its display settings and try again.</value></data>
+  <data name="MyPlan" xml:space="preserve"><value>My plan</value></data>
+  <data name="DevicePlan" xml:space="preserve"><value>This device’s effective plan</value></data>
+  <data name="PlanUsage" xml:space="preserve"><value>Usage and policy delivery</value></data>
+  <data name="PlanBenefits" xml:space="preserve"><value>Effective limits and sources</value></data>
+  <data name="PlanPointer" xml:space="preserve"><value>Pointer</value></data>
+  <data name="PlanModify" xml:space="preserve"><value>File changes</value></data>
+  <data name="SessionRestricted" xml:space="preserve"><value>Restricted for this session — {0}</value></data>
+  <data name="SessionCeiling" xml:space="preserve"><value>Host limits · {0} · {1}</value></data>
+  <data name="PlanLimitReached" xml:space="preserve"><value>Your current plan restricts this action. Check My plan for permissions and remaining usage.</value></data>
 </root>

@@ -16,7 +16,7 @@
 #include "remoteflash/clock.h"
 #include "remoteflash/crypto.h"
 #include "remoteflash/handshake.h"
-#include "remoteflash/session_grant.h"
+#include "remoteflash/resource_policy.h"
 #include "remoteflash/packetizer.h"
 #include "remoteflash/protocol.h"
 #include "remoteflash/session_state.h"
@@ -50,6 +50,19 @@ inline bool sendVideoDatagram(const VideoSink& sink, UvSocket& sock, std::span<c
 }
 
 using SharedEncodedFrame = std::shared_ptr<const std::vector<uint8_t>>;
+
+// Shared by the sender and network loop. Reservation never sleeps. A denied
+// retransmission is retried by a subsequent NACK, so no unbounded queue forms.
+struct VideoBudget {
+    std::mutex m;
+    uint64_t next = 0, rate = UINT64_MAX;
+    bool reserve(size_t bytes, uint64_t now) {
+        std::lock_guard lk(m);
+        if (!rate || now < next) return false;
+        if (rate != UINT64_MAX) next = now + (bytes * 8'000'000ull + rate - 1) / rate;
+        return true;
+    }
+};
 
 // The last few encoded frames, kept so NACKed fragments can be retransmitted.
 struct SendStore {
@@ -102,7 +115,7 @@ struct SendStore {
     // other's retransmit. Returns how many were sent.
     int retransmit(uint32_t frameId, uint16_t fragCount, std::span<const uint8_t> bitmap, const VideoSink& sink,
                    UvSocket& sock, uint16_t session, std::atomic<uint64_t>& seq, const CryptoKey& key,
-                   NackHistory& nackedAtUs) {
+                   NackHistory& nackedAtUs, std::shared_ptr<VideoBudget> budget = {}) {
         Frame f;
         size_t index = 0;
         {
@@ -139,6 +152,7 @@ struct SendStore {
                 const auto i = static_cast<uint16_t>(byte * 8 + std::countr_zero(bits));
                 if (i >= fragCount)
                     break;
+                if (budget && !budget->reserve(kMaxDatagram,now)) continue;
                 if (!entry.allow(i, now))
                     continue;
                 const size_t n = buildFragment(buf, f.info, f.frameSize, i, f.fragCount, session, seq++, *f.data);
@@ -157,6 +171,9 @@ struct SendStore {
 
 // One active client's video fan-out destination and media metadata.
 struct VideoTarget {
+    std::shared_ptr<VideoBudget> budget = std::make_shared<VideoBudget>();
+    ResourcePolicy::Path ceiling;
+    uint32_t policyFlags = UINT32_MAX;
     uint64_t sessionId = 0;
     bool encrypted = false;
     VideoSink sink;
@@ -171,6 +188,39 @@ struct VideoTarget {
 };
 
 struct ClientState {
+    std::atomic<uint64_t> policyGeneration{0};
+    std::atomic<uint64_t> mediaAppliedGeneration{0};
+    std::atomic<uint64_t> mediaFailedGeneration{0};
+    std::atomic<uint64_t> captureRecoveryUntilUs{0};
+    // Producer writes only the generation it actually encoded. Stale completions
+    // cannot acknowledge a newer set of targets.
+    std::optional<bool> mediaResult(bool active, bool timedOut) const {
+        if (!active)
+            return true;
+        const auto current = policyGeneration.load();
+        if (mediaFailedGeneration.load() == current)
+            return false;
+        if (mediaAppliedGeneration.load() == current)
+            return true;
+        if (timedOut)
+            return false;
+        return std::nullopt;
+    }
+    void captureLost(uint64_t now) {
+        if (!captureRecoveryUntilUs.load()) captureRecoveryUntilUs.store(now + 10'000'000);
+    }
+    void encodedKey(uint64_t generation) {
+        if (generation != policyGeneration.load()) return;
+        captureRecoveryUntilUs.store(0);
+        mediaFailedGeneration.store(0);
+        mediaAppliedGeneration.store(generation);
+    }
+    std::optional<bool> mediaResultAt(bool active, bool timedOut, uint64_t now) const {
+        const auto until = captureRecoveryUntilUs.load();
+        if (until && now < until) return std::nullopt;
+        if (until) return false;
+        return mediaResult(active,timedOut);
+    }
     std::mutex m;
 #ifdef _WIN32
     // Single slot protected by m. The network loop reserves the global source

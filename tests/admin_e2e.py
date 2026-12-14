@@ -8,6 +8,7 @@ control plane issued.
 """
 
 import json
+import secrets
 import socket
 import time
 import urllib.error
@@ -94,6 +95,19 @@ def check_http_contract(admin, auth, user_id):
         check(path, "POST", 404, b"", b"{}", auth)
 
 
+def check_plan_assignment(events, user_id):
+    records = [json.loads(event["detail"]) for event in events if event["kind"] == "plan"]
+    matches = [row for row in records if row["action"] == "assign" and row["userIds"] == [user_id]]
+    assert len(matches) == 1, records
+    assignment = matches[0]
+    assert assignment["operation"] and assignment["scope"] == "user", assignment
+    assert any(sub["userId"] == user_id and sub["planId"] == "pro"
+               for sub in assignment["subscriptions"]), assignment
+    assert any(plan["id"] == "pro" and plan["revision"] > 0 and plan["limits"]["relayVideoKbps"] == 20000
+               for plan in assignment["plans"]), assignment
+    return assignment
+
+
 def main() -> int:
     with relay_fixture("admin") as (bin_dir, temp, stack):
         relay_port, public_port, admin_port = relay_ports_n(3)
@@ -136,6 +150,7 @@ def main() -> int:
         account.sign_in()
         identity = HostIdentity(bin_dir)
         device_id, cert, _ = account.enroll(identity.public)
+        assert len(cert) == 138 and cert[0] == 2, 'expected a v2 identity-only certificate'
         check_http_contract(admin, auth, user_id)
 
         base = MAGIC + bytes([REGISTER]) + device_id.encode() + identity.public
@@ -144,6 +159,7 @@ def main() -> int:
             host.sendall(frame(identity.registration(base, cert)))
             ack = read_record(host)
             assert ack[:5] == ack_header and ack[5] == 0, ack.hex()
+            assert 6 + 64 < len(ack) <= 1200, 'missing signed resource policy or oversized registration reply'
             status, body = request(admin + "/api/status", header=auth)
             assert status == 200 and body["bindings"] == 1, (status, body)
             status, _ = request(admin + "/api/forget-id", "POST", {"id": device_id}, auth)
@@ -174,6 +190,24 @@ def main() -> int:
         assert status == 200, status
         status, body = request(admin + "/v1/admin/users", header=auth)
         assert next(u for u in body["users"] if u["id"] == user_id)["plan"] == "pro", body
+
+        # Query the complete persisted operation while this ordinary user's
+        # token is still valid, so a revoked token cannot mask an auth bug.
+        status, audit = request(admin + "/api/audit", header=auth)
+        assert status == 200, (status, audit)
+        operation = check_plan_assignment(audit["events"], user_id)
+        operation_url = admin + "/v1/admin/audit/operations/" + operation["operation"]
+        status, operation_event = request(operation_url, header=auth)
+        assert status == 200 and operation_event["kind"] == "plan", (status, operation_event)
+        assert json.loads(operation_event["detail"]) == operation
+        status, _ = request(operation_url)
+        assert status == 403, status
+        status, _ = request(operation_url, header={"Authorization": "Bearer " + account.token})
+        assert status == 403, status
+        status, _ = request(admin + "/v1/admin/audit/operations/" + secrets.token_hex(16), header=auth)
+        assert status == 404, status
+        status, _ = request(admin + "/v1/admin/audit/operations/not-an-operation", header=auth)
+        assert status == 404, status
 
         # A password reset revokes the session the console handed out.
         status, _ = request(admin + f"/v1/admin/users/{user_id}/password", "POST",
@@ -211,9 +245,9 @@ def main() -> int:
         status, body = request(admin + "/api/audit", header=auth)
         assert status == 200, status
         kinds = {event["kind"] for event in body["events"]}
-        assert {"login_blocked", "admin"} <= kinds, kinds
+        assert {"login_blocked", "admin", "plan"} <= kinds, kinds
         details = " ".join(event["detail"] for event in body["events"])
-        assert f"plan {user_id}=pro" in details, details
+        assignment = check_plan_assignment(body["events"], user_id)
         assert f"reset-password {user_id}" in details, details
         status, body = request(admin + "/api/audit?limit=1", header=auth)
         assert status == 200 and len(body["events"]) == 1, body
@@ -230,8 +264,9 @@ def main() -> int:
         assert user["plan"] == "pro" and user["status"] == "disabled", user
         status, body = request(admin + "/api/audit", header=auth)
         assert status == 200, status
-        details = " ".join(event["detail"] for event in body["events"])
-        assert f"plan {user_id}=pro" in details, details
+        assert check_plan_assignment(body["events"], user_id) == assignment
+        status, reloaded_operation = request(operation_url, header=auth)
+        assert status == 200 and reloaded_operation == operation_event, (status, reloaded_operation)
         print("ADMIN E2E PASS")
     return 0
 

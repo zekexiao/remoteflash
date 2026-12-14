@@ -18,7 +18,7 @@ async function request(path, method = 'GET', body) {
     body: body ? JSON.stringify(body) : undefined,
   });
   if (response.status === 204) return null;
-  if (!response.ok) throw new Error(`Request failed (${response.status})`);
+  if (!response.ok) throw Object.assign(new Error(`Request failed (${response.status})`), { status: response.status });
   return response.json();
 }
 
@@ -109,6 +109,21 @@ async function refreshJoinLinks() {
   }));
 }
 
+async function refreshEntitlements() {
+  const { resourcePolicy, usage, availablePlans } = await request('/v1/account/entitlements');
+  const { name, revision, expiresAt, limits, sources } = resourcePolicy;
+  byId('policy-summary').textContent = `${name} · revision ${revision} · ` +
+    (expiresAt ? `expires ${new Date(expiresAt * 1000).toLocaleString()}` : 'no expiration');
+  byId('entitlements').textContent = JSON.stringify({ limits, sources, usage }, null, 2);
+  const remaining = expiresAt * 1000 - Date.now();
+  const warning = byId('expiry-warning');
+  warning.hidden = !(remaining > 0 && remaining <= 7 * 86400000);
+  warning.textContent = warning.hidden ? '' : 'Your plan expires within 7 days. Contact your administrator to renew it.';
+  list('available-plans', availablePlans, plan => `${plan.name} · ${plan.durationDays ? plan.durationDays + ' days' : 'No expiry'}` +
+    (plan.description ? ` — ${plan.description}` : ''));
+  byId('no-plans').hidden = availablePlans.length !== 0;
+}
+
 async function refresh() {
   const org = await request('/admin/v1/orgs');
   const origin = '/admin/v1/orgs/' + encodeURIComponent(org.id);
@@ -117,13 +132,23 @@ async function refresh() {
     auditOffset = 0;
     for (const directory of Object.values(directories)) directory.offset = 0;
   }
-  await Promise.all([refreshAudit(), refreshSessions(), refreshJoinLinks(),
-    ...Object.keys(directories).map(part => refreshDirectory(part))]);
+  // Ordinary members can read their own benefits even when the admin-only requests are forbidden.
+  await refreshEntitlements();
   byId('organization').textContent = org.name;
-  byId('console').hidden = false;
+  byId('member-console').hidden = false;
   byId('start').hidden = true;
   byId('identity').hidden = true;
   byId('status').textContent = '';
+  byId('console').hidden = true;
+  try {
+    await refreshAudit();
+  } catch (error) {
+    if (error.status === 403) return;
+    throw error;
+  }
+  await Promise.all([refreshSessions(), refreshJoinLinks(),
+    ...Object.keys(directories).map(part => refreshDirectory(part))]);
+  byId('console').hidden = false;
 }
 
 async function run(action) {

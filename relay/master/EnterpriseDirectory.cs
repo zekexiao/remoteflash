@@ -31,7 +31,10 @@ public sealed record OrganizationDevice(string Id, string Name, string Owner, st
 public sealed record OrganizationAudit(long Id, long Time, string Actor, string Action, string Target);
 public sealed record SessionLease(string Id, string Organization, string Email, string Device, string DeviceName,
     string Permission, long Issued, long Expires, bool Revoked);
-internal sealed record ManagedTarget(string Organization, byte[] HostKey, GrantPermission Permissions);
+internal sealed record ManagedTarget(string Organization, byte[] HostKey, GrantPermission Permissions)
+{
+    internal ulong Expires { get; init; }
+}
 
 /// <summary>A registration link an organization administrator hands to a computer.</summary>
 public sealed record JoinLink(string Id, string Organization, string Name, string CreatedBy, long Created,
@@ -321,7 +324,10 @@ public sealed class EnterpriseDirectory(Store store)
             return true;
         });
 
-    public void SetDeviceAccess(string org, string actor, string group, string device, string permission) =>
+    public void SetDeviceAccess(string org, string actor, string group, string device, string permission)
+    {
+        var resources = ResourceService.For(store);
+        lock (resources?.Gate ?? this)
         store.EnterpriseTransaction(db =>
         {
             RequireAdmin(db, org, actor);
@@ -352,6 +358,7 @@ public sealed class EnterpriseDirectory(Store store)
                     x.Org == org && x.GroupId == group && x.Device == device);
                 if (row is null)
                 {
+                    resources?.CheckShare(db, owned.UserId, device, org);
                     db.DeviceAccess.Add(new DeviceAccessRow
                     {
                         Org = org,
@@ -371,6 +378,7 @@ public sealed class EnterpriseDirectory(Store store)
             Record(db, org, actor, "device_access_" + permission, $"{group}/{device}");
             return true;
         });
+    }
 
     /// <summary>The device row when a member of the organization owns it, else null.</summary>
     private static DeviceRow? DeviceInOrganization(MasterDbContext db, string org, string device)
@@ -484,11 +492,12 @@ public sealed class EnterpriseDirectory(Store store)
         {
             throw new AccountException(400, "bad_grant_request", "Invalid device or controller public key");
         }
-        return store.EnterpriseTransaction(db =>
+        lock (account.Resources.Gate)
+        return store.EnterpriseTransaction<byte[]?>(db =>
         {
             ManagedTarget target = GrantTarget(db, actor, device) ?? throw Forbidden();
             ulong issued = Protocol.NowSeconds();
-            long now = (long)issued, expires = now + SessionGrant.MaxLeaseSeconds;
+            long now = (long)issued, expires;
             string id = renewal.Length == 0 ? Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16)) : renewal;
             if (!AccountService.ValidUserId(id))
             {
@@ -496,6 +505,8 @@ public sealed class EnterpriseDirectory(Store store)
             }
             if (renewal.Length == 0)
             {
+                expires = account.Resources.Admit(db, actor, target.Organization, device, id, now, null);
+                if (expires == 0) return null;
                 db.SessionLeases.Add(new SessionLeaseRow
                 {
                     Id = id,
@@ -507,6 +518,7 @@ public sealed class EnterpriseDirectory(Store store)
                     Permissions = (int)target.Permissions,
                     Issued = now,
                     Expires = expires,
+                    BilledUntil = expires,
                 });
                 db.SaveChanges();
                 Record(db, target.Organization, actor, "session_grant_issue", $"{device}/{id}");
@@ -521,12 +533,19 @@ public sealed class EnterpriseDirectory(Store store)
                 {
                     throw Forbidden();
                 }
+                expires = account.Resources.Admit(db, actor, target.Organization, device, id, now, lease);
+                if (expires == 0) return null;
                 lease.Expires = expires;
                 db.SaveChanges();
             }
             byte[] jti = Convert.FromHexString(id);
-            return account.MakeSessionGrant(deployment, target, device, actor, issued, jti, controller);
-        });
+            byte[] signed = account.MakeSessionGrant(deployment, target with { Expires = (ulong)expires }, device, actor, issued, jti, controller);
+            // The issuer and lease must agree exactly. Fail closed while a
+            // parallel signing implementation is being integrated.
+            if (System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(signed.AsSpan(151)) != (ulong)expires)
+                throw new AccountException(503, "grant_deadline_mismatch", "Session grant deadline mismatch");
+            return signed;
+        }) ?? throw new AccountException(429, "resource_limit", "Session revoked or awaiting host termination");
     }
 
     private static ManagedTarget? GrantTarget(MasterDbContext db, string actor, string device)
@@ -642,7 +661,7 @@ public sealed class EnterpriseDirectory(Store store)
     }
 
     internal void PruneSessionLeases() => store.EnterpriseTransaction(db =>
-        db.SessionLeases.Where(l => l.Expires <= (long)Protocol.NowSeconds()).ExecuteDelete());
+        db.SessionLeases.Where(l => l.Expires <= (long)Protocol.NowSeconds() && l.BilledUntil <= (long)Protocol.NowSeconds()).ExecuteDelete());
 
     public void RequireEnrollmentRole(string actor) => store.EnterpriseTransaction(db =>
     {

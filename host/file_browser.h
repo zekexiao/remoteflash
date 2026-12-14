@@ -29,6 +29,8 @@
 // testable without a transport.
 class FileBrowserTransport {
 public:
+    virtual bool allowDownload(uint64_t) { return true; }
+    virtual bool readyForData(size_t) { return true; }
     virtual ~FileBrowserTransport() = default;
     // Queues one reliable application message. False when the channel refuses
     // it (too many messages in flight, or the path is gone).
@@ -57,8 +59,16 @@ inline constexpr size_t kFileBrowserMaxPending = 4;
 // A download that neither sends nor is confirmed for this long is dropped.
 inline constexpr uint64_t kFileBrowserTransferTtlUs = 60'000'000;
 
-inline bool downloadStale(bool paused, uint64_t lastTouchedUs, uint64_t nowUs) {
-    return !paused && nowUs - lastTouchedUs > kFileBrowserTransferTtlUs;
+inline bool downloadStale(bool paused, uint64_t lastTouchedUs, uint64_t nowUs, bool budgetWaiting = false) {
+    if (budgetWaiting) return false;
+    // Pause retains the open handle for 30 minutes. Resume resets the deadline.
+    // This bounds resources without changing ordinary pause/continue behavior.
+    return nowUs - lastTouchedUs > (paused ? 30ull * 60 * 1'000'000 : kFileBrowserTransferTtlUs);
+}
+
+inline bool transferExpired(bool paused, uint64_t& touched, uint64_t now, bool waiting) {
+    if (waiting && !paused) touched = now;
+    return downloadStale(paused,touched,now,waiting && !paused);
 }
 
 // Bytes a listing page may spend on entries when the echoed path is

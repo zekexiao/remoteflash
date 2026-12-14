@@ -44,6 +44,8 @@ curl --fail --retry 10 --retry-connrefused http://127.0.0.1:8080/healthz
 
 `REMOTEFLASH_PUBLIC_IP` 必须是控制端和共享主机都能访问的 IPv4；仅本机验证时保留 `127.0.0.1`。对客户端放行 Master 的 47810/TCP+UDP、47812/UDP（NAT 探测）及 Forwarder 的 47811/TCP+UDP、47813/TCP+UDP。此模板与独立 Forward 的默认端口有冲突，请勿在同一服务器上用默认配置同时启动。
 
+节点间也必须放行 UDP。Forwarder 向 Master 的 47810/UDP 发送 Hello 和额度报告，Master 的回复须能返回 Forwarder 发报的 UDP 端口，同时保留 TCP Hello 连接。跨机防火墙、容器网络和 NAT 应允许这条双向 UDP 通信；即使客户端使用 TCP-only 转发，节点间仍依赖 UDP 登记与额度续期。
+
 - **客户 API：**服务器回环 `127.0.0.1:8080`。在服务器上用 HTTPS 反向代理公开此端口（例如将 `https://relay.example.com` 转发到 `http://127.0.0.1:8080`），不要代理管理端口。把 `REMOTEFLASH_PUBLIC_ORIGIN` 设为这个 HTTPS 地址（不带路径）；`REMOTEFLASH_PUBLIC_RELAY` 默认取同一主机加 Master 的 47810，中继域名与 API 域名不同时再单独设置。两者都以 `--public-origin` / `--public-relay` 传给 Master，缺省时 Master 照常启动，只是签发注册链接会返回 `409 public_origin_missing`。
 - **注册链接：**在控制台「注册链接」页签选组织、填备注、设使用次数和有效天数，生成后把整条链接发给用户。用户在公司电脑上打开「设置 → 加入服务器 → 企业服务」，粘贴整条链接即可：中继端点、账号地址、部署 ID 和 issuer key 全部由服务器下发，不需要再手填中继。**这台电脑能不能远程别的电脑由它自己的设置决定**：主机在登记时把该开关报给服务器，服务器写成这台设备的初始控制策略；组织管理员之后仍可在控制台按设备改写，客户端在会话期间每分钟重读一次，撤销后会结束正在进行的出站会话。链接可随时撤销。
 - **控制台：**服务器回环 `http://127.0.0.1:8081`，远程管理可用 `ssh -L 8081:127.0.0.1:8081 user@relay.example.com`。用 `REMOTEFLASH_ADMIN_KEY` 登录，确认 Forwarder 列表中出现 `<IPv4>:47811` 和 `<IPv4>:47813`（每个节点各有 UDP 和 TCP 登记），再在「账号」页创建首个账号；首个账号成为组织管理员。默认是密码登录，无需 IdP。
@@ -74,7 +76,7 @@ http://127.0.0.1:8081/
 
 `--public-addr` 和 `--admin-addr` 必须用不同端口：前者是给客户 API 的，要经 HTTPS 反向代理发布；后者是私有控制台，留在回环或私网，绝不能从客户代理转发。`--admin-addr` 不是回环地址时必须提供 `--admin-key`（或 `--admin-key-file`）。缺少 `--deployment-id`、`--account-dir`、转发密钥、管理密钥或数据库环境变量时 master 直接退出；同时设置 `REMOTEFLASH_POSTGRES` 和 `REMOTEFLASH_SQLITE` 也直接退出；未知参数同样直接退出。
 
-控制台提供概览（运行时间、在线主机、可用转发服务、累计配对、ID 绑定数量、健康检查）、中继（主机和转发服务列表、心跳、身份指纹、解除绑定、排空、活跃会话租约）、账号（用户和设备、切换 free/pro、停用账号、删除设备）、注册链接和审计（登录成功/失败、登录封禁、管理员操作，关键事件同时写入 master 进程日志）。
+控制台提供概览（运行时间、在线主机、可用转发服务、累计配对、ID 绑定数量、健康检查）、中继（主机和转发服务列表、心跳、身份指纹、解除绑定、排空、活跃会话租约）、账号（用户和设备、停用账号、删除设备）、套餐（自定义权益、分配和覆盖规则）、注册链接和审计（登录成功/失败、登录封禁、管理员操作，关键事件同时写入 master 进程日志）。
 
 登录失败按邮箱（15 分钟内 5 次）和来源地址（10 分钟内 40 次）在 master 内限速，封禁期间返回 `429` 和 `Retry-After`。管理密钥只保存在浏览器 localStorage，接口使用 `Authorization: Bearer`，脚本可以用 `X-Admin-Key`。生产环境建议把控制台继续绑在 `127.0.0.1`，通过 SSH 隧道或带认证的反向代理访问。
 
@@ -82,11 +84,23 @@ http://127.0.0.1:8081/
 
 账号控制面是企业 master 的一部分，没有单独的账号服务，也没有开放中继或访问密钥模式。`--account-dir` 指向的目录保存账号签名密钥：`account.ed25519`（32 字节私钥 seed，权限 0600）和 `account.pub`（对应的 base64 公钥）。用户、设备、组织、控制策略、会话授权、撤销时间点和审计都在 PostgreSQL 或 SQLite 里；启动时在空库上自动建表并写入部署标记，同一数据库只允许一个 master 写入，并行的 master 会被拒绝。
 
-**持久层换成 EF Core 后表结构与旧版不兼容，master 不迁移旧库**：启动时发现库里已有本 master 没建过的表会直接退出，需要换用空库并从备份恢复数据。升级前先备份数据库。
+升级前先备份数据库并确认部署版本。自动迁移适用于带有效部署标记的 EF Core v1、v2 库。更早的非 EF Core 库或缺少部署标记的非空库无法直接升级，请保留原库并在独立空库中验证数据转换方案。
 
-已有 EF Core v1 部署升级时会自动补建 `auth_entries` 表。**旧版 Master 不读取新版认证策略**，直接回退镜像可能重新开放已禁用的登录方式。需要回滚时，先停止对外提供服务，恢复与目标版本匹配的数据库、签名密钥和环境配置，核对登录方式及账号权限后再恢复访问。回滚到备份会丢失备份后发生的账号和策略变更。
+EF Core v1/v2 部署启动时迁移至数据库结构 v3，补建缺失的 `auth_entries`、`plan_entries`、`rf_resource_usage` 和 `rf_resource_deliveries` 表，保留成员及设备归属。设备证书仍为 v2。`enterprise_session_leases` 新增 `billed_until`（已计费的最远签发期限）、`host_active`（主机曾确认激活）、`host_ended`（主机确认终止）。旧租约以 `expires` 初始化计费期限，按已激活、未确认终止处理，避免提前复用名额。
 
-若 PostgreSQL 的建表和运行账号分开管理，请让数据库管理员在升级前连接到该部署使用的数据库，在 `remoteflash_deployment` 所在的 schema 中补建下表，并按现有账号表的授权方式给 Master 运行角色授予该表的 `SELECT`、`INSERT`、`UPDATE`、`DELETE` 权限。已有此表的部署无需再次建表。
+**旧版 Master 不读取新版认证策略**，直接回退镜像可能重新开放已禁用的登录方式。需要回滚时，先停止对外提供服务，恢复与目标版本匹配的数据库、签名密钥和环境配置，核对登录方式及账号权限后再恢复访问。回滚到备份会丢失备份后发生的账号和策略变更。
+
+### 升级到动态资源策略
+
+企业部署需要同时升级 Master、全部 Forwarder、主机和控制端。安排维护窗口，停止新连接并停止全部旧 Master 和 Forwarder，再备份数据库、`--account-dir` 及各主机状态目录中的 `account.cert`、`identity.key`、`account.id`、`account.refresh`。确认数据库卷、签名卷、部署 ID 和密钥文件均沿用原部署，不能通过重新生成密钥或启动第二套栈完成升级。独立 Forward 和未加入企业的 IP 直连无需设备证书。
+
+1. 使用原数据库和原签名密钥启动新版 Master，核对组织、成员、设备归属和默认套餐，再启动配套的 Forwarder。
+2. 升级主机和控制端。Windows 安装包沿用原安装范围和服务选项；手动升级服务模式时，先停止旧服务进程，再将 `remoteflash_host.exe` 和 `remoteflash_service.exe` 同时替换为同一版本，不能只替换主机程序，否则旧服务可能拒绝新证书。随后在原设备上用已保存的刷新凭据获取 v2 证书。新版证书为 138 字节，签名覆盖前 74 字节，已移除码率字段。旧证书不能用于新版注册。刷新不会改变设备 ID，切勿为升级而删除原设备记录或重置主机密钥。
+3. 启动共享，检查受管设备注册和资源策略同步。选择测试账号调整视频上限，分别用直连和中继核对实际画质、权限及用量，再恢复业务流量。
+
+此后修改套餐无需重新签发设备证书。回滚时先停止全部新版节点，恢复与目标版本匹配的数据库、签名密钥和程序。Windows 手动回滚同样须成套恢复 `remoteflash_host.exe` 和 `remoteflash_service.exe`，使用安装包时沿用原安装范围和服务选项。受管设备须恢复相匹配的备份证书，或用原刷新凭据向回滚后的 Master 重新申请该版本证书，核验后再复流。
+
+若 PostgreSQL 的建表和运行账号分开管理，请先核对已有表结构，再用具备目标 schema 的 `CREATE` 权限和租约表所有者权限的迁移角色执行下列 SQL。给 Master 运行角色授予该 schema 的 `USAGE` 和新表的 `SELECT`、`INSERT`、`UPDATE`、`DELETE` 权限，保留租约表的读写权限及 `remoteflash_deployment` 的 `UPDATE` 权限。首次启动由 Master 校验并更新部署版本，勿提前手改版本号。结构完整后，重开 v3 不要求运行角色有 DDL 权限。
 
 **PostgreSQL 多 schema 部署升级前，必须先停止所有旧版 Master，再启动新版。** 旧版按连接默认的 `current_schema()` 加锁。不同连接的 `search_path` 可能不同，旧进程仍有可能覆盖已撤销的会话。请勿对同一数据库做新旧 Master 重叠运行的滚动升级。
 
@@ -101,37 +115,65 @@ WHERE c.oid = to_regclass('remoteflash_deployment');
 建表前请将数据库管理连接的 `search_path` 设为查询返回的 schema，避免同名表遮蔽已有配置。
 
 ```sql
-CREATE TABLE auth_entries (
+CREATE TABLE IF NOT EXISTS auth_entries (
     entry_key text PRIMARY KEY,
     entry_value text NOT NULL,
     expires bigint NOT NULL
 );
+CREATE TABLE IF NOT EXISTS plan_entries (
+    entry_key text PRIMARY KEY, entry_value text NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rf_resource_usage (
+    actor text NOT NULL, org text NOT NULL, day bigint NOT NULL,
+    seconds_used bigint NOT NULL, relay_bytes bigint NOT NULL, reserved bigint NOT NULL,
+    PRIMARY KEY (actor, org, day)
+);
+CREATE TABLE IF NOT EXISTS rf_resource_deliveries (
+    device text PRIMARY KEY, owner text NOT NULL, revision bigint NOT NULL,
+    sent bigint NOT NULL, ack bigint, status integer
+);
+-- 仅对缺失的列执行回填，保留已记录的最远期限和主机状态。
+BEGIN;
+ALTER TABLE enterprise_session_leases
+    ADD COLUMN IF NOT EXISTS billed_until bigint,
+    ADD COLUMN IF NOT EXISTS host_active boolean,
+    ADD COLUMN IF NOT EXISTS host_ended boolean;
+UPDATE enterprise_session_leases SET billed_until=expires WHERE billed_until IS NULL;
+UPDATE enterprise_session_leases SET host_active=true WHERE host_active IS NULL;
+UPDATE enterprise_session_leases SET host_ended=false WHERE host_ended IS NULL;
+ALTER TABLE enterprise_session_leases
+    ALTER COLUMN billed_until SET NOT NULL, ALTER COLUMN billed_until SET DEFAULT 0,
+    ALTER COLUMN host_active SET NOT NULL, ALTER COLUMN host_active SET DEFAULT false,
+    ALTER COLUMN host_ended SET NOT NULL, ALTER COLUMN host_ended SET DEFAULT false;
+COMMIT;
 ```
 
-客户 API（`--public-addr`）提供 `GET /v1/meta`（无鉴权能力发现）、`POST /v1/signin/start`、`POST /v1/signin/poll`、`GET|POST /v1/signin`（本地或混合登录页）、`/v1/oidc/callback`（仅 IdP 重定向地址）、`GET /join`、`POST /v1/join`、`POST /v1/join/claim`、`POST /v1/devices/refresh`、`POST /v1/device/policy`、`GET /v1/devices`、`DELETE /v1/devices/{deviceId}`、`POST /v2/devices/{deviceId}/session-grants`、`POST /v1/logout` 和 `GET /v1/me`。旧的注册、登录、登记码、领取、地址簿、设备票据和设备共享接口都已移除。
+客户 API（`--public-addr`）提供 `GET /v1/meta`（无鉴权能力发现）、`POST /v1/signin/start`、`POST /v1/signin/poll`、`GET|POST /v1/signin`（本地或混合登录页）、`/v1/oidc/callback`（仅 IdP 重定向地址）、`GET /join`、`POST /v1/join`、`POST /v1/join/claim`、`POST /v1/devices/refresh`、`POST /v1/device/policy`、`GET /v1/account/entitlements`、`GET /v1/devices`、`DELETE /v1/devices/{deviceId}`、`POST /v2/devices/{deviceId}/session-grants`、`POST /v2/session-grants/{sessionId}/release`、`POST /v1/logout` 和 `GET /v1/me`。旧的注册、登录、登记码、领取、地址簿、设备票据和设备共享接口都已移除。
 
-新客户端从 `POST /v1/signin/start` 开始浏览器登录。纯 OIDC 模式直接跳到 IdP，混合模式可在 Master 登录页选择本地认证或 OIDC。完成认证并输入客户端显示的确认码后，客户端用 `POST /v1/signin/poll` 取回会话。受管主机靠注册链接登记，连接时控制端用本次连接的 Ed25519 公钥调用 `POST /v2/devices/{deviceId}/session-grants` 申请会话授权，授权最长 30 秒，客户端用相同公钥和 `session_id` 续租，主机只在原加密路径上接受续租。删除设备或停用账号后，此前签发的设备证书和会话授权不再可用。
+新客户端从 `POST /v1/signin/start` 开始浏览器登录。纯 OIDC 模式直接跳到 IdP，混合模式可在 Master 登录页选择本地认证或 OIDC。完成认证并输入客户端显示的确认码后，客户端用 `POST /v1/signin/poll` 取回会话。登录用户可通过 `GET /v1/account/entitlements` 查询套餐、生效权益、来源和用量。已登记设备另用设备凭据调用 `POST /v1/device/policy` 查询本机策略。控制中心在启动、登录和定时刷新时更新对应信息。
 
-控制端在会话期间用设备凭据调 `POST /v1/device/policy` 重读控制策略：启动时一次，会话期间每分钟一次；策略被撤销后结束正在进行的出站会话。账号停用、设备撤销或登录失效时主动断连；网络错误只重试，不会误断正常会话。
+受管主机靠注册链接登记。Master 在注册和权益变更时下发签名策略 `RFP1`，有效期最长 45 秒。主机回执后，可在控制台检查设备下发状态。在活跃会话中修改设备覆盖规则，控制端应通过 `MediaInfo` 和 `AllowUpdate` 收到新的画质与权限限制。清除覆盖后应恢复继承值，无需重启共享或重发证书。
+
+连接时控制端用本次连接的 Ed25519 公钥调用 `POST /v2/devices/{deviceId}/session-grants`。v6 RFSG 授权仍为 271 字节，租约最长 30 秒，续租沿用相同公钥和 `session_id`。切换到新路径时必须针对新握手重新签署 `ManagedOpen`，保持原会话 nonce、JTI、发起人、控制端公钥和权限。主机核对租约与目标路径策略后才接管。企业 LAN 和 P2P 直达路径同样需要授权，普通密码或 IP 直连无法绕过受管主机的校验。
+
+正常断开、取消或取得票据后启动失败时，控制端使用原签发身份向原 Master 发送 `POST /v2/session-grants/{sessionId}/release`，JSON 请求体为 `{}`。退出登录先关闭该身份的受管会话并限时等待释放，再调用 `POST /v1/logout`。释放失败时由租约到期回收名额。短暂网络错误可在有效期内重试，授权或资源策略到期未更新时受管会话结束。停用账号或删除设备会阻止后续授权和续租。
 
 Avalonia 控制中心的账号功能集中在「设置 → 账号」：浏览器登录、退出登录、刷新账号设备，以及把本机登记到账号（登记本机、刷新设备证书、解除绑定）。账号设备直接出现在「设备」页，连接时按设备 ID 申请会话授权。账号 token 和最近连接密码通过平台密钥库加密保存（Android Keystore、Windows DPAPI、macOS Keychain）；设备登记凭据（`account.cert`、`account.id`、`account.refresh`）由主机状态目录持有，控制中心不保存第二份。「解除绑定」会先删除服务器上的设备记录，再清除主机证书；服务器不可达时不会只清本地。
 
 ### 预编译镜像
 
-[relay-image 工作流](../.github/workflows/relay-image.yml)在 GitHub 上构建 `relay/forwarder/Dockerfile`，把包含 master 和 forwarder 的多架构镜像（amd64、arm64）推送到 GitHub Container Registry。推送 `v*` 标签即发布：
-
-```bash
-git tag v1.2.3
-git push origin v1.2.3
-```
+[relay-image 工作流](../.github/workflows/relay-image.yml)构建包含 Master 和 Forwarder 的 amd64、arm64 镜像。正式发布遵循[正式发布流程](RELEASE.md)，手动运行 `release.yml`，由它调用镜像工作流并创建版本标签；已有同名标签或 Release 会被拒绝。不要提前手动创建或推送版本标签。
 
 | 触发 | 镜像标签 |
 |---|---|
-| `v1.2.3` 标签 | `1.2.3`、`1.2`、`1`、`latest`、`sha-<commit>` |
+| 正式 `release.yml` 调用，版本 `1.2.3` | `1.2.3`、`1.2`、`1`、`latest`、`sha-<commit>` |
+| 预发布版本调用 | 版本标签、`sha-<commit>`，不更新 `latest` 和主次版本浮动标签 |
 | 推送到 `main` | `main`、`edge`、`sha-<commit>` |
 | Pull request | 只构建并冒烟运行，不推送 |
 
-服务器上改用发布用 Compose 文件，不再本地编译，并可用 `REMOTEFLASH_RELAY_IMAGE` 固定版本或摘要。它与 Enterprise 模板的拓扑相同（一个 Master、两个 Forwarder 和 PostgreSQL），只是镜像改为拉取：
+服务器可用 `REMOTEFLASH_RELAY_IMAGE` 固定版本或摘要。发布用 Compose 与 Enterprise 模板拓扑相同，但默认项目名分别是 `remoteflash-release` 和 `remoteflash-enterprise`。从源码栈切换时必须用 `-p` 沿用原项目名，或显式映射原有数据库卷和签名卷；核对实际卷名、挂载和部署 ID 后再启动，避免创建空库或另一套占用相同端口的服务。不得删除原卷或重新生成现网密钥。
+
+下面的密钥生成命令仅供全新部署。已有部署应复用原环境文件、密钥文件和数据库密码，并按[维护窗口步骤](#升级到动态资源策略)切换镜像。
 
 ```bash
 umask 077
@@ -145,11 +187,14 @@ docker compose --env-file "$HOME/.remoteflash-enterprise.env" \
   -f docker-compose.release.yml up -d
 ```
 
-首次发布后把 GHCR 包设为 public，或在服务器上执行 `docker login ghcr.io`。端口与控制台发布方式与 `docker-compose.enterprise.yml` 相同。跟踪 `latest` 时先拉取新镜像再启动：
+首次发布后把 GHCR 包设为 public，或在服务器上执行 `docker login ghcr.io`。端口与控制台发布方式与 `docker-compose.enterprise.yml` 相同。跟踪 `latest` 也必须执行上述维护窗口与备份、证书刷新流程，不能直接在线 `pull/up` 滚动替换。以下示例假设原项目名为 `remoteflash-enterprise`，若原部署使用其他名称，所有命令均替换为该名称；`stop` 应使用旧部署的 Compose 文件，不能另起一套栈。
 
 ```bash
-docker compose --env-file "$HOME/.remoteflash-enterprise.env" -f docker-compose.release.yml pull
-docker compose --env-file "$HOME/.remoteflash-enterprise.env" -f docker-compose.release.yml up -d
+docker compose -p remoteflash-enterprise --env-file "$HOME/.remoteflash-enterprise.env" -f docker-compose.enterprise.yml stop master forwarder1 forwarder2
+# 此处备份数据库与签名卷，并完成主机状态目录备份；保留原有卷和密钥。
+docker compose -p remoteflash-enterprise --env-file "$HOME/.remoteflash-enterprise.env" -f docker-compose.release.yml pull
+docker compose -p remoteflash-enterprise --env-file "$HOME/.remoteflash-enterprise.env" -f docker-compose.release.yml up -d
+# 完成主机、控制端和已安装服务升级，刷新 v2 证书并验收后再恢复业务流量。
 ```
 
 ## 构建 Windows 端
@@ -265,7 +310,7 @@ Android 端提供同样的设备、共享本机、设置三页，以及 Keystore
 | 通过中继服务或企业服务连接 | 通过中继发现和配对。UDP 中继、UDP 打洞直连和 TCP 中继同时作为候选建立并持续测量 RTT、抖动和丢包；客户端自动选用评分最好的路径，接口或网络质量变化后在 2–3 秒内切换到存活备用路径。UDP 完全不可用时直接用 TCP 中继建立会话。 |
 | 强制中继 | 通过服务器连接且双方均开启时，跳过 UDP 直连尝试。可在设置中开启，Windows 命令行也可使用 `--force-relay`。在 UDP 发现流程中，发现服务仍会向双方发送对端的公网 IP 和端口。 |
 
-连接过程中状态栏会显示当前阶段（解析地址、查询中继、连接主机、握手认证、激活会话）和已经过的时间；超时提示按阶段区分，中继无响应不会被误报成主机离线。已建立的会话丢失路径后，客户端保留会话页并让原会话在原密钥下重新发现、配对；15 秒仍未恢复才重建会话（重新解析中继地址、刷新会话授权），重试间隔为 1/2/4/8 秒。密码错误、主机指纹变化和协议版本不匹配不会自动重试。手动「断开」会停止重连。
+连接过程中状态栏会显示当前阶段（解析地址、查询中继、连接主机、握手认证、激活会话）和已经过的时间。超时提示按阶段区分，中继无响应不会被误报成主机离线。丢失路径后，客户端优先尝试存活的备用路径。普通会话在原生恢复窗口结束后可按 1/2/4/8 秒间隔重建。受管会话只能在有效授权内恢复，恢复失败后结束会话，再次连接须重新申请授权。密码错误、主机指纹变化和协议版本不匹配不会自动重试。手动「断开」会停止重连。
 
 访问密码只在端点本地用于派生密钥。会话载荷端到端加密。通过服务器连接时，控制端使用服务端提供的主机身份或已固定的指纹校验主机；局域网连接在首次确认后按指纹固定主机身份。中继服务可见发现与配对信息、连接地址、初始握手和明文包头。
 

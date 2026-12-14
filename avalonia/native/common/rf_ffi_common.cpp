@@ -1,5 +1,6 @@
 // Shared rf_* C ABI. Platform files supply the renderer and input hooks.
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -307,9 +308,24 @@ RF_API void rf_set_clipboard_sync_enabled(void* h, int enabled) {
         s->client.setClipboardSyncEnabled(enabled != 0);
 }
 
-RF_API int rf_fill_media_info(void* h, int64_t* out) {
+RF_API uint32_t rf_effective_allow(void* h) {
     auto s = acquireSession(h);
-    if (!s || !out)
+    return s ? s->client.effectiveAllow() : 0;
+}
+
+RF_API int rf_fill_media_info(void* h, int64_t* out) {
+    int64_t values[6];
+    if (!out || !rf_fill_media_info_v2(h, values, 6))
+        return 0;
+    std::copy_n(values, 4, out);
+    return 1;
+}
+
+RF_API int rf_fill_media_info_v2(void* h, int64_t* out, int count) {
+    if (!out || count < 6)
+        return 0;
+    auto s = acquireSession(h);
+    if (!s)
         return 0;
     const auto info = s->client.mediaInfo();
     if (!info)
@@ -318,6 +334,8 @@ RF_API int rf_fill_media_info(void* h, int64_t* out) {
     out[1] = info->chromaCaps;
     out[2] = info->maxFps;
     out[3] = info->maxBitrateMbps;
+    out[4] = info->maxVideoKbps;
+    out[5] = info->policyOptions;
     return 1;
 }
 

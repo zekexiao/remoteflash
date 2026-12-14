@@ -20,10 +20,11 @@ public sealed partial class FilePane(FileTransferViewModel owner, bool local) : 
     public string PathText => PickerOnly ? Strings.FilePanePicked :
         _path.Length == 0 ? Strings.FileTransferRootView : _path;
     public bool InFolder => !PickerOnly && _path.Length > 0;
-    public bool CanEdit => InFolder && Selected.Length == 1;
-    public bool CanSave => Selected is [{ Entry.Type: FileTransferEntry.TypeFile }];
+    public bool CanCreate => InFolder && (local || owner.ModifyAllowed);
+    public bool CanEdit => CanCreate && Selected.Length == 1;
+    public bool CanSave => owner.BrowseAllowed && Selected is [{ Entry.Type: FileTransferEntry.TypeFile }];
     public bool CanSend => Selected.Length > 0 && Selected.All(x => x.Entry.Type == FileTransferEntry.TypeFile)
-        && (local ? owner.CanUpload : Mobile || owner.Local.InFolder);
+        && (local ? owner.CanUpload : owner.BrowseAllowed && (Mobile || owner.Local.InFolder));
     public string CountText => Strings.Format(Strings.FilePaneCount, Items.Count, Selected.Length);
     public bool AllSelected => Items.Count > 0 && Items.All(x => x.IsSelected);
     public FileTransferEntry[] Selected => Items.Where(x => x.IsSelected).ToArray();

@@ -13,9 +13,17 @@
   <p id="status" role="status"></p>
   <button id="start" class="btn primary">Sign in with your identity provider</button>
   <a id="identity" hidden target="_blank" rel="noopener noreferrer">Open the identity provider</a>
-  <section id="console" hidden>
+  <section id="member-console" hidden>
     <header><h2 id="organization"></h2><button id="refresh" class="btn">Refresh</button>
       <button id="logout" class="btn">Sign out</button></header>
+    <section class="panel"><h3>My resource policy and usage</h3>
+      <p id="policy-summary"></p><p id="expiry-warning" role="status" hidden></p>
+      <details><summary>Effective limits, sources and usage</summary>
+      <pre id="entitlements"></pre></details></section>
+    <section class="panel"><h3>Available plans</h3><ul id="available-plans"></ul>
+      <p id="no-plans" hidden>No public plans are available.</p></section>
+  </section>
+  <section id="console" hidden>
     <section class="panel"><h3>Members</h3><ul id="members"></ul>
       <button id="members-previous" class="btn">Previous members</button><span id="members-page"></span>
       <button id="members-next" class="btn">Next members</button>

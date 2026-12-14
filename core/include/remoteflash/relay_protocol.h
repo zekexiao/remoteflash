@@ -30,7 +30,8 @@
 // machinery with the connection itself):
 //   forwarder -> master: ForwarderHello{port, advertiseIp, ts, hmac[, load, region, hmac]} (every 5 s)
 //   host      -> master: Register{id, identityKey}                  (every 10 s)
-//   master    -> host:   RegisterAck{status}      (TCP: on the same connection)
+//   master    -> host:   RegisterAck{status[, signed RFP1 on managed success]} (resource_policy.h)
+//   host      -> master: ResourcePolicyAck{device, serial, status, signature} on the same transport
 //   client    -> master: LookupId{id}
 //   master    -> client: LookupReply{status, token, forwarder, identityKey}
 //   master    -> host:   PairOffer{token, forwarder} (UDP: pushed to the
@@ -56,11 +57,8 @@
 //                  master runs in this mode and answers the untrailed open
 //                  form with Unauthorized.
 //
-// Optional relay-token MAC: when the master has a token secret (the same
-// value forwarders receive as --master-secret), LookupReply/PairOffer carry a
-// 32-byte HMAC of the token and Bind must present it. A forwarder with a
-// secret therefore rejects random-token binding table fills. Sizes without
-// the MAC stay valid for deployments that keep the secret empty.
+// Managed LookupReply/PairOffer carry a mandatory 32-byte credit token MAC
+// (see buildCreditTokenMac in relay_auth.h). Bind must echo it unchanged.
 namespace remoteflash::relay {
 
 inline constexpr uint16_t kDefaultPort = 47810;           // remoteflash_master (UDP and TCP)
@@ -86,6 +84,9 @@ enum class Type : uint8_t {
     Bind = 10,
     NatProbe = 11,
     NatReply = 12,
+    ResourcePolicyAck = 60,
+    GrantStatus = 61, // host signed, see grant_revocation.h
+    RevokeGrant = 62, // issuer signed
 };
 
 enum class Status : uint8_t {
@@ -120,9 +121,9 @@ inline constexpr size_t kRelayTokenMacSize = 32;
 // The device certificate is the only fixed-size account payload on this wire:
 // a Register is accepted only with a certificate of exactly this shape. A
 // LookupId carries a session grant instead (session_grant.h).
-inline constexpr uint8_t kDeviceCertType = 1;
-inline constexpr size_t kDeviceCertSignedSize = 1 + kIdSize + kIdentityKeySize + 16 + 8 + 8 + 2;  // 76
-inline constexpr size_t kDeviceCertSize = kDeviceCertSignedSize + kAccountSignatureSize;          // 140
+inline constexpr uint8_t kDeviceCertType = 2;
+inline constexpr size_t kDeviceCertSignedSize = 1 + kIdSize + kIdentityKeySize + 16 + 8 + 8;  // 74
+inline constexpr size_t kDeviceCertSize = kDeviceCertSignedSize + kAccountSignatureSize;          // 138
 
 inline constexpr size_t kAccessKeyAuthSize = kAuthHeaderSize + kAccessKeyNonceSize + kAccessKeyMacSize;
 inline constexpr size_t kAuthTimestampSkewSec = 300;
@@ -135,6 +136,8 @@ inline constexpr size_t kRegisterAccountSize = kRegisterSize + kAuthHeaderSize +
 inline constexpr size_t kRegisterProofNonceSize = 16;
 inline constexpr size_t kRegisterProofSize = kRegisterProofNonceSize + kAccountSignatureSize;
 inline constexpr size_t kRegisterAckSize = kHeaderSize + 1;
+// ResourcePolicyAck: header, device[9], revision LE64, status (0 applied / 1 failed), host signature.
+inline constexpr size_t kResourcePolicyAckSize = 87;
 inline constexpr size_t kLookupIdSize = kHeaderSize + kIdSize;
 inline constexpr size_t kLookupReplySize = kHeaderSize + 1;  // failure form
 // Successful lookup: status + token + forwarder endpoint (IPv4 address + port,
@@ -157,7 +160,6 @@ struct DeviceCertFields {
     uint8_t tenantId[16] = {};
     uint64_t issuedAt = 0;
     uint64_t notAfter = 0;
-    uint16_t maxBitrateMbps = 0;
 };
 
 inline uint64_t readLe64(const uint8_t* p) {
@@ -179,13 +181,12 @@ inline size_t decodeDeviceCert(const uint8_t* p, size_t n, DeviceCertFields& out
     std::memcpy(out.tenantId, p + 1 + kIdSize + kIdentityKeySize, 16);
     out.issuedAt = readLe64(p + 1 + kIdSize + kIdentityKeySize + 16);
     out.notAfter = readLe64(p + 1 + kIdSize + kIdentityKeySize + 16 + 8);
-    out.maxBitrateMbps = readLe16(p + 1 + kIdSize + kIdentityKeySize + 16 + 16);
     return kDeviceCertSize;
 }
 
 // Authenticated registration: port + advertise-ip + unix timestamp (8 LE) +
 // HMAC-SHA256 over everything after the type byte, keyed with the shared
-// forwarder secret. Masters configured without a secret accept any hello.
+// forwarder secret. This prefix alone is never sufficient for registration.
 inline constexpr size_t kForwarderHelloSize = kHeaderSize + 2 + 4 + 8 + 32;
 
 inline bool isControl(const uint8_t* data, size_t size) {
@@ -396,8 +397,7 @@ inline bool readPeerInfo(const uint8_t* data, size_t n, PeerInfoView& out) {
 // mean "use the source of this message", otherwise an explicit public IPv4
 // for deployments behind 1:1 NAT. The caller fills the trailing timestamp
 // (8 bytes LE unix seconds at kForwarderHelloTsOffset) and HMAC-SHA256 keyed
-// with the shared secret (32 bytes at kForwarderHelloHmacOffset); with no
-// secret configured the trailing bytes stay zeroed.
+// with the required shared secret (32 bytes at kForwarderHelloHmacOffset).
 inline constexpr size_t kForwarderHelloTsOffset = kHeaderSize + 6;
 inline constexpr size_t kForwarderHelloHmacOffset = kForwarderHelloTsOffset + 8;
 
@@ -410,15 +410,14 @@ inline size_t writeForwarderHello(uint8_t* out, const uint8_t listenPortNbo[2], 
     return kForwarderHelloSize;
 }
 
-// Optional ForwarderHello extension appended after the signed base hello.
-// Masters that predate it read only the first kForwarderHelloSize bytes.
+// Mandatory signed ForwarderHello extension. Version 2 requires credit-based
+// forwarding on both transports. Base-only and v1 workers cannot be scheduled.
 //   [51] u8 kForwarderHelloExtVersion
 //   [52] u16 BE active relay pairings (saturating)
 //   [54] u8 region length (0..kMaxRegionSize), then the region [A-Za-z0-9._-]
 //   [..] HMAC-SHA256 over everything after the type byte up to this field
-//        (base HMAC included), keyed like the base hello; zeroed without a
-//        secret.
-inline constexpr uint8_t kForwarderHelloExtVersion = 1;
+//        (base HMAC included), keyed like the base hello.
+inline constexpr uint8_t kForwarderHelloExtVersion = 2;
 inline constexpr size_t kMaxRegionSize = 32;
 inline constexpr size_t kForwarderHelloExtMinSize = kForwarderHelloSize + 4 + 32;  // 87
 inline constexpr size_t kForwarderHelloExtMaxSize = kForwarderHelloExtMinSize + kMaxRegionSize;  // 119

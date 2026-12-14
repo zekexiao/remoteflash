@@ -53,7 +53,7 @@ bool StreamClient::NetSession::Transfer::applyResume(const FileResumeMsg& resume
 void StreamClient::NetSession::dispatchReliable(Candidate& c, std::vector<uint8_t>& msg) {
     const auto type = static_cast<ReliableApp>(msg[0]);
     if (type != ReliableApp::SessionOpen && type != ReliableApp::AllowUpdate &&
-        !(type == ReliableApp::HostInfo && &c == pending) && &c != active)
+        !((type == ReliableApp::HostInfo || type == ReliableApp::MediaInfo) && &c == pending) && &c != active)
         return;
     switch (type) {
     case ReliableApp::SessionOpen: {
@@ -260,6 +260,10 @@ void StreamClient::NetSession::dispatchReliable(Candidate& c, std::vector<uint8_
         MediaInfoMsg info;
         if (!parseMediaInfo(msg, info))
             break;
+        if (&c == pending && &c != active) {
+            c.stagedMedia = info;
+            break;
+        }
         {
             std::lock_guard lk(client.mediaMutex_);
             client.mediaInfo_ = info;
@@ -1009,7 +1013,16 @@ void StreamClient::NetSession::pumpTransfers(uint64_t now) {
         Transfer& t = *up;
         if (!t.activeSlot || t.finished || t.paused)
             continue;
-        if (now - t.lastProgressUs > kFileProgressTimeoutUs)
+        // Managed hosts share one file budget across directions and sessions.
+        // The smallest nonzero RFP1 rate is 1 kbps. Allow one full chunk per
+        // local transfer in both directions at that rate, plus the normal
+        // progress grace. This is a fixed upper bound, never extended by
+        // Pings/ACKs. Independent path heartbeat deadlines still detect a
+        // disconnected peer within seconds, even during this rate wait.
+        constexpr uint64_t managedRateWaitUs =
+            uint64_t(kFileChunkSize) * 8000 * StreamClient::kMaxParallelTransfers * 2;
+        const uint64_t timeout = kFileProgressTimeoutUs + (managed() ? managedRateWaitUs : 0);
+        if (now - t.lastProgressUs > timeout)
             failTransfer(t, "no progress", kFileFailTimeout);
     }
 

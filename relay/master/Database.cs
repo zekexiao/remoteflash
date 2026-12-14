@@ -22,6 +22,7 @@ namespace Remoteflash.Master;
 public sealed class MasterDbContext(DbContextOptions<MasterDbContext> options) : DbContext(options)
 {
     internal DbSet<AuthEntry> AuthEntries => Set<AuthEntry>();
+    internal DbSet<PlanEntry> PlanEntries => Set<PlanEntry>();
     public DbSet<DeploymentRow> Deployments => Set<DeploymentRow>();
     public DbSet<HostBindingRow> HostBindings => Set<HostBindingRow>();
     public DbSet<ForwarderDrainRow> ForwarderDrains => Set<ForwarderDrainRow>();
@@ -43,6 +44,36 @@ public sealed class MasterDbContext(DbContextOptions<MasterDbContext> options) :
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
+        // ResourceService accesses these tables through SQL, not tracked entities.
+        builder.SharedTypeEntity<Dictionary<string, object>>("rf_resource_usage", entity =>
+        {
+            entity.ToTable("rf_resource_usage");
+            entity.IndexerProperty<string>("actor").IsRequired();
+            entity.IndexerProperty<string>("org").IsRequired();
+            entity.IndexerProperty<long>("day");
+            entity.IndexerProperty<long>("seconds_used");
+            entity.IndexerProperty<long>("relay_bytes");
+            entity.IndexerProperty<long>("reserved");
+            entity.HasKey("actor", "org", "day");
+        });
+        builder.SharedTypeEntity<Dictionary<string, object>>("rf_resource_deliveries", entity =>
+        {
+            entity.ToTable("rf_resource_deliveries");
+            entity.IndexerProperty<string>("device").IsRequired();
+            entity.IndexerProperty<string>("owner").IsRequired();
+            entity.IndexerProperty<long>("revision");
+            entity.IndexerProperty<long>("sent");
+            entity.IndexerProperty<long?>("ack");
+            entity.IndexerProperty<int?>("status");
+            entity.HasKey("device");
+        });
+        builder.Entity<PlanEntry>(entity =>
+        {
+            entity.ToTable("plan_entries");
+            entity.HasKey(row => row.Key);
+            entity.Property(row => row.Key).HasColumnName("entry_key");
+            entity.Property(row => row.Value).HasColumnName("entry_value");
+        });
         builder.Entity<AuthEntry>(entity =>
         {
             entity.ToTable("auth_entries");
@@ -239,6 +270,9 @@ public sealed class MasterDbContext(DbContextOptions<MasterDbContext> options) :
             entity.Property(row => row.Controller).HasColumnName("controller");
             entity.Property(row => row.Permissions).HasColumnName("permissions");
             entity.Property(row => row.Issued).HasColumnName("issued");
+            entity.Property(row => row.BilledUntil).HasColumnName("billed_until");
+            entity.Property(row => row.HostActive).HasColumnName("host_active");
+            entity.Property(row => row.HostEnded).HasColumnName("host_ended");
             entity.Property(row => row.Expires).HasColumnName("expires");
             entity.Property(row => row.Revoked).HasColumnName("revoked");
             entity.HasIndex(row => row.Expires).HasDatabaseName("enterprise_session_leases_expiry");
@@ -416,6 +450,10 @@ public sealed class SessionLeaseRow
     public byte[] Controller { get; set; } = [];
     public int Permissions { get; set; }
     public long Issued { get; set; }
+    // Longest signed deadline for this JTI, even after a shortened renewal.
+    public long BilledUntil { get; set; }
+    public bool HostActive { get; set; }
+    public bool HostEnded { get; set; }
     public long Expires { get; set; }
     public bool Revoked { get; set; }
 }

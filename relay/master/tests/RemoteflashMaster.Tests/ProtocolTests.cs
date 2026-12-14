@@ -54,7 +54,6 @@ public static class TestKeys
         int offset = 1 + Wire.IdSize + Wire.IdentityKeySize + 16;
         BinaryPrimitives.WriteUInt64LittleEndian(output.AsSpan(offset), now);
         BinaryPrimitives.WriteUInt64LittleEndian(output.AsSpan(offset + 8), now + 3600);
-        BinaryPrimitives.WriteUInt16LittleEndian(output.AsSpan(offset + 16), 30);
         Sign(privateKey, output.AsSpan(0, Wire.DeviceCertSignedSize))
             .CopyTo(output.AsSpan(Wire.DeviceCertSignedSize));
         return output;
@@ -107,8 +106,10 @@ public sealed class ProtocolTests
         Assert.Equal(21, Wire.BindSize);
         Assert.Equal(53, Wire.BindMacSize);
         Assert.Equal(51, Wire.ForwarderHelloSize);
-        Assert.Equal(140, Wire.DeviceCertSize);
-        Assert.Equal(76, Wire.DeviceCertSignedSize);
+        Assert.Equal(2, Wire.DeviceCertType);
+        Assert.Equal(138, Wire.DeviceCertSize);
+        Assert.Equal(74, Wire.DeviceCertSignedSize);
+        Assert.Equal(275, Wire.RegisterSize + Wire.AuthHeaderSize + Wire.DeviceCertSize + Wire.RegisterProofSize);
         Assert.Equal(11, Wire.AuthHeaderSize);
         Assert.Equal(80, Wire.RegisterProofSize);
         Assert.Equal(15, Wire.NatReplySize);
@@ -134,7 +135,7 @@ public sealed class ProtocolTests
         DeviceCertificate? decoded = Protocol.DecodeDeviceCert(info.Payload);
         Assert.NotNull(decoded);
         Assert.Equal("123456789", decoded!.DeviceId);
-        Assert.Equal(30, decoded.MaxBitrate);
+        Assert.Equal(3600UL, decoded.NotAfter - decoded.IssuedAt);
         Assert.Equal(tenant, decoded.TenantId);
         Assert.Equal(hostKey, decoded.HostKey);
 
@@ -149,6 +150,18 @@ public sealed class ProtocolTests
 
         // Without the account public key nothing can be verified.
         Assert.False(Protocol.TryVerifyAuth(message, Wire.RegisterSize, [], out _));
+    }
+
+    [Fact]
+    public void IdentityCertificateRejectsRetiredTypeAndEmbeddedBitrate()
+    {
+        var account = NewAccountKey();
+        byte[] cert = TestKeys.BuildCert("123456789", TestKeys.HostKey(), new byte[16], account.Account);
+        Assert.Equal(2, cert[0]);
+        byte[] withBitrate = [.. cert.AsSpan(0, 74), 30, 0, .. cert.AsSpan(74)];
+        Assert.Null(Protocol.DecodeDeviceCert(withBitrate));
+        cert[0] = 1;
+        Assert.Null(Protocol.DecodeDeviceCert(cert));
     }
 
     [Fact]
@@ -272,6 +285,9 @@ public sealed class ProtocolTests
     {
         byte[] token = Encoding.ASCII.GetBytes("0123456789abcdef");
         byte[] mac = Protocol.TokenMac(token, "secret");
+        Assert.Equal("72ce6d2979a6ad18510d7564e9a59bbb9e7920fa8241d186585c78e9793bad5f", Convert.ToHexStringLower(mac));
+        Assert.False(Protocol.VerifyTokenMac(token, Protocol.HmacSha256("secret", token), "secret"));
+        Assert.False(Protocol.VerifyTokenMac(token, mac, ""));
         Assert.True(Protocol.VerifyTokenMac(token, mac, "secret"));
         Assert.False(Protocol.VerifyTokenMac(token, mac, "other"));
 
@@ -284,7 +300,7 @@ public sealed class ProtocolTests
             Protocol.NowSeconds());
         Protocol.ForwarderHelloMac(hello, "forwarder")
             .CopyTo(hello.AsSpan(Wire.ForwarderHelloMacOffset));
-        Assert.True(Protocol.VerifyForwarderHello(hello, "forwarder"));
+        Assert.False(Protocol.VerifyForwarderHello(hello, "forwarder"));
         hello[7] ^= 1;
         Assert.False(Protocol.VerifyForwarderHello(hello, "forwarder"));
     }
@@ -306,11 +322,11 @@ public sealed class ProtocolTests
             Protocol.NowSeconds());
         Protocol.ForwarderHelloMac(hello.AsSpan(0, Wire.ForwarderHelloSize), "forwarder")
             .CopyTo(hello.AsSpan(Wire.ForwarderHelloMacOffset));
-        new byte[] { 1, 0x01, 0x02, 4, (byte)'s', (byte)'h', (byte)'-', (byte)'1' }
+        new byte[] { 2, 0x01, 0x02, 4, (byte)'s', (byte)'h', (byte)'-', (byte)'1' }
             .CopyTo(hello.AsSpan(Wire.ForwarderHelloSize));
         Protocol.ForwarderHelloExtMac(hello, "forwarder").CopyTo(hello.AsSpan(59));
 
-        // Old masters read only the first 51 bytes, which still verify.
+        Assert.False(Protocol.VerifyForwarderHello(hello, ""));
         Assert.True(Protocol.VerifyForwarderHello(hello, "forwarder"));
         Assert.True(Protocol.TryReadForwarderHelloExt(hello, "forwarder", out ushort pairs, out string region));
         Assert.Equal(0x0102, pairs);
@@ -320,11 +336,18 @@ public sealed class ProtocolTests
         Assert.False(Protocol.TryReadForwarderHelloExt(hello.AsSpan(0, 90), "forwarder", out _, out _));
         Assert.False(Protocol.TryReadForwarderHelloExt(hello.AsSpan(0, Wire.ForwarderHelloSize), "forwarder",
             out _, out _));
+        hello[51] = 1;
+        Protocol.ForwarderHelloExtMac(hello, "forwarder").CopyTo(hello.AsSpan(59));
+        Assert.False(Protocol.VerifyForwarderHello(hello, "forwarder"));
+        hello[51] = 2; // Version must be authenticated, not just parsed.
+        Assert.False(Protocol.VerifyForwarderHello(hello, "forwarder"));
         hello[Wire.ForwarderHelloSize + 4] = (byte)' ';
         Protocol.ForwarderHelloExtMac(hello, "forwarder").CopyTo(hello.AsSpan(59));
         Assert.False(Protocol.TryReadForwarderHelloExt(hello, "forwarder", out _, out _));
-        hello[Wire.ForwarderHelloSize] = 2;
-        Assert.False(Protocol.TryReadForwarderHelloExt(hello, "forwarder", out _, out _));
+        hello[55] = (byte)'s';
+        hello[Wire.ForwarderHelloMacOffset] ^= 1;
+        Protocol.ForwarderHelloExtMac(hello, "forwarder").CopyTo(hello.AsSpan(59));
+        Assert.False(Protocol.VerifyForwarderHello(hello, "forwarder"));
     }
 
     [Fact]

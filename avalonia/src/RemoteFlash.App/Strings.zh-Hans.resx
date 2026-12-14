@@ -1702,4 +1702,13 @@
   <data name="DisplayPending" xml:space="preserve"><value>主机暂未识别出新增屏幕，可重新识别或切回原屏并撤回。</value></data>
   <data name="DisplayConflict" xml:space="preserve"><value>显示配置冲突，请检查主机的显示设置后重试。</value></data>
   <data name="DisplayFailed" xml:space="preserve"><value>主机未能完成屏幕操作，请检查主机的显示设置后重试。</value></data>
+  <data name="MyPlan" xml:space="preserve"><value>我的套餐</value></data>
+  <data name="DevicePlan" xml:space="preserve"><value>本设备生效套餐</value></data>
+  <data name="PlanUsage" xml:space="preserve"><value>实际用量与策略下发</value></data>
+  <data name="PlanBenefits" xml:space="preserve"><value>生效权益与来源</value></data>
+  <data name="PlanPointer" xml:space="preserve"><value>鼠标</value></data>
+  <data name="PlanModify" xml:space="preserve"><value>修改文件</value></data>
+  <data name="SessionRestricted" xml:space="preserve"><value>本次会话受限 · {0}</value></data>
+  <data name="SessionCeiling" xml:space="preserve"><value>主机上限 · {0} · {1}</value></data>
+  <data name="PlanLimitReached" xml:space="preserve"><value>当前套餐限制了此操作，请在“我的套餐”中查看生效权益和用量。</value></data>
 </root>

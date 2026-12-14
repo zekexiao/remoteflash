@@ -190,7 +190,12 @@ void HostNetwork::handleEncrypted(HostPath& p, const Endpoint* from, size_t plai
         p.udp = *from;
         p.peerIp = from->ip;
         if (p.isActive()) {
-            withTarget(state, p.sessionId, [&](VideoTarget& t) { t.sink.udp = *from; });
+            if (managed) {
+                auto* s = sessionForPath(p);
+                if (!s || !configurePolicy(*s))
+                    return;
+            } else
+                withTarget(state, p.sessionId, [&](VideoTarget& t) { t.sink.udp = *from; });
         }
         remoteflash::log::info("path %llu moved to %s (nat rebinding)\n", static_cast<unsigned long long>(p.id),
                                from->toString().c_str());
@@ -269,14 +274,50 @@ void HostNetwork::handleEncrypted(HostPath& p, const Endpoint* from, size_t plai
             if (HostSession* s = sessionForPath(p)) {
                 VideoSink sink;
                 sink.udp = p.udp;
+                std::shared_ptr<VideoBudget> budget;
+                {
+                    std::lock_guard lk(state.m);
+                    for (const auto& target : state.targets) if (target.sessionId == s->id) budget = target.budget;
+                }
                 store.retransmit(nack.frameId, nack.fragCount, nack.bitmap, sink, sock, session, *p.videoSeq,
-                                 p.ch.keys.tx, s->nackedAtUs);
+                                 p.ch.keys.tx, s->nackedAtUs, budget);
             }
         }
         break;
     }
     case ControlType::ReliableChunk: {
-        if (auto complete = p.ch.receiveChunk(r, nowUs(), [&](std::span<const uint8_t> ack) { sendTo(p, ack, true); }))
+        // Keep the final reassembly ACK pending while a rate-limited upload
+        // waits. The sender's existing reliable window bounds queued data on
+        // TCP and UDP. Other message types continue without delay.
+        auto* s = managed ? sessionForPath(p) : nullptr;
+        if (!s) {
+            if (auto complete = p.ch.receiveChunk(r, nowUs(), [&](auto ack) { sendTo(p, ack, true); }))
+                dispatchApp(p, *complete);
+            break;
+        }
+        auto copy = r;
+        const auto id = copy.get<uint32_t>();
+        if (!copy.ok() ||
+            std::any_of(s->uploads.begin(), s->uploads.end(), [id](const auto& queued) { return queued.id == id; }))
+            break;
+        std::array<uint8_t, 32> ack{};
+        size_t length = 0;
+        auto complete = p.ch.receiveChunk(r, nowUs(), [&](auto bytes) {
+            length = bytes.size();
+            std::copy(bytes.begin(), bytes.end(), ack.begin());
+        });
+        if (complete && complete->front() == static_cast<uint8_t>(ReliableApp::FileChunk) &&
+            (!s->uploads.empty() || !fileBudget.ready(s->route, true, nowUs()))) {
+            if (s->uploads.size() >= 8) {
+                terminatePath(p, "upload window exceeded");
+                break;
+            }
+            s->uploads.push_back({id, std::move(*complete), {ack.begin(), ack.begin() + length}});
+            break;
+        }
+        if (length)
+            sendTo(p, {ack.data(), length}, true);
+        if (complete)
             dispatchApp(p, *complete);
         break;
     }

@@ -90,7 +90,7 @@
               </Button>
               <Button Classes="ghost tool iconTool" IsVisible="{Binding ShowSaveAs}" IsEnabled="{Binding CanSave}" Command="{Binding SaveCommand}"
                       ToolTip.Tip="{x:Static loc:Strings.FileTransferChooseSaveLocation}"><ic:FluentIcon Icon="Save" /></Button>
-              <Button Classes="ghost tool iconTool" IsVisible="{Binding !PickerOnly}" IsEnabled="{Binding InFolder}" Command="{Binding NewFolderCommand}"
+              <Button Classes="ghost tool iconTool" IsVisible="{Binding !PickerOnly}" IsEnabled="{Binding CanCreate}" Command="{Binding NewFolderCommand}"
                       ToolTip.Tip="{x:Static loc:Strings.FileTransferNewFolder}"><ic:FluentIcon Icon="FolderAdd" /></Button>
               <Button Classes="ghost tool iconTool" IsVisible="{Binding !PickerOnly}" IsEnabled="{Binding CanEdit}" Command="{Binding RenameCommand}"
                       ToolTip.Tip="{x:Static loc:Strings.FileTransferRename}"><ic:FluentIcon Icon="Rename" /></Button>

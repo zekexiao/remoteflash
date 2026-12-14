@@ -9,6 +9,8 @@
 
 using System.Net;
 using System.Text;
+using System.Text.Json.Nodes;
+using Microsoft.EntityFrameworkCore;
 
 namespace Remoteflash.Master;
 
@@ -29,7 +31,6 @@ public sealed class AuditLog
 
     private readonly object _gate = new();
     private Store? _store;
-    private int _count;
 
     /// <summary>Attaches the database and sizes the in-memory counter from it.</summary>
     public void UseStore(Store? store)
@@ -37,18 +38,9 @@ public sealed class AuditLog
         lock (_gate)
         {
             _store = store;
-            _count = 0;
             if (store is null)
             {
                 return;
-            }
-            try
-            {
-                _count = store.AuditCount();
-            }
-            catch (Exception error)
-            {
-                Log.Error("cannot count audit events", ("error", error.Message));
             }
         }
     }
@@ -58,11 +50,13 @@ public sealed class AuditLog
     /// unauthenticated caller can generate at will (failed logins); Record() is
     /// for the low-volume events that belong in the durable log.
     /// </summary>
-    public void Add(AuditEvent entry)
+    public void Add(AuditEvent entry) => Append(entry, MaxDetailLength);
+
+    private void Append(AuditEvent entry, int detailLimit)
     {
         entry.Time = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         entry.Actor = CleanText(entry.Actor, MaxActorLength);
-        entry.Detail = CleanText(entry.Detail, MaxDetailLength);
+        entry.Detail = CleanText(entry.Detail, detailLimit);
         entry.Remote = CleanText(entry.Remote, MaxActorLength);
         lock (_gate)
         {
@@ -79,20 +73,142 @@ public sealed class AuditLog
                 Log.Error("cannot write audit event", ("error", error.Message));
                 return;
             }
-            _count++;
-            if (_count <= MaxEvents)
-            {
-                return;
-            }
             try
             {
                 _store.PruneAudit(MaxEvents);
-                _count = MaxEvents;
             }
             catch (Exception error)
             {
                 Log.Error("cannot prune audit events", ("error", error.Message));
             }
+        }
+    }
+
+    // Only the plan writer can exceed the ordinary 160-rune limit. Persist
+    // committed state, not arbitrary fields supplied in the HTTP body.
+    internal void RecordPlan(JsonObject request, JsonObject before, JsonObject after, string remote)
+        => WritePlanDetail(BuildPlanDetail(request, before, after), remote);
+
+    internal static string BuildPlanDetail(JsonObject request, JsonObject before, JsonObject after)
+    {
+        string operation = Guid.NewGuid().ToString("N");
+        string action = request["action"]!.GetValue<string>();
+        var detail = new JsonObject { ["operation"] = operation, ["action"] = action };
+        static IEnumerable<JsonObject> Rows(JsonObject snapshot, string key) => (snapshot[key] as JsonArray)?.OfType<JsonObject>() ?? [];
+        static string Text(JsonObject row, string key) => row[key]?.ToString().Trim() ?? "";
+        static JsonObject Fields(JsonObject row, string keys)
+        {
+            var result = new JsonObject();
+            foreach (string key in keys.Split(' '))
+                if (row.ContainsKey(key)) result[key] = row[key]?.DeepClone();
+            return result;
+        }
+        const string planFields = "id revision enabled isDefault isPublic sortOrder durationDays fallbackPlanId limits";
+        var previous = Rows(before, "plans").ToDictionary(p => Text(p, "id"));
+        var plans = Rows(after, "plans").ToDictionary(p => Text(p, "id"));
+        if (action is "save" or "rollback" or "delete")
+        {
+            string id = action == "save" ? Text(request["plan"]!.AsObject(), "id") : Text(request, "planId");
+            var plan = action == "delete" ? previous[id] : plans[id];
+            detail["planId"] = id;
+            detail["revision"] = plan["revision"]?.DeepClone();
+            detail["limits"] = plan["limits"]?.DeepClone();
+            detail["plan"] = Fields(plan, planFields);
+            if (action == "rollback") detail["fromRevision"] = request["revision"]?.DeepClone();
+            var related = new JsonArray();
+            foreach (var (otherId, row) in plans)
+                if (otherId != id && !JsonNode.DeepEquals(previous.GetValueOrDefault(otherId), row))
+                    related.Add(Fields(row, planFields));
+            if (related.Count != 0) detail["relatedPlans"] = related;
+            if (action == "delete")
+            {
+                string replacement = Text(request, "fallbackPlanId");
+                if (replacement == "") replacement = plans.Single(p => p.Value["isDefault"]?.GetValue<bool>() == true).Key;
+                detail["fallbackPlanId"] = replacement;
+                detail["replacement"] = Fields(plans[replacement], planFields);
+            }
+        }
+
+        bool rule = action is "override" or "bonus";
+        string scope = rule ? Text(request, "scope") switch { "org" => "organization", "" => "user", var s => s } : "user";
+        string target = rule ? Text(request, "targetId") : "";
+        var targets = new HashSet<string>(StringComparer.Ordinal);
+        if (action == "delete")
+        {
+            string id = Text(detail, "planId");
+            foreach (var sub in Rows(before, "subscriptions"))
+                if (Text(sub, "planId") == id || Text(sub, "fallbackPlanId") == id) targets.Add(Text(sub, "userId"));
+        }
+        else if (action is not ("save" or "rollback"))
+        {
+            // Apply has validated these exact targets. Ignore unused request fields.
+            if (scope == "global") targets.Add("");
+            else if (target != "") targets.Add(target);
+            else if (request["userIds"] is JsonArray users)
+                foreach (var user in users) targets.Add(user!.GetValue<string>());
+            else targets.Add(Text(request, "userId"));
+        }
+        if (targets.Count != 0)
+        {
+            detail["scope"] = scope;
+            detail[scope == "user" ? "userIds" : "targetIds"] = new JsonArray(targets.Select(t => JsonValue.Create(t)).ToArray());
+            if (rule)
+            {
+                bool pending = request["pending"] is JsonValue flag && flag.TryGetValue<bool>(out bool value) && value;
+                detail["pending"] = pending;
+                detail["clear"] = request["limits"]!.AsObject().Count == 0;
+                detail["limits"] = request["limits"]!.DeepClone(); // validated by PlanService.Validate
+                if (!request.ContainsKey("pending")) detail["slot"] = "automatic";
+            }
+            var rows = new JsonArray();
+            var planIds = new HashSet<string>();
+            foreach (var row in Rows(after, rule ? "overrides" : "subscriptions"))
+            {
+                if (!targets.Contains(Text(row, rule ? "targetId" : "userId"))) continue;
+                if (rule)
+                {
+                    if (Text(row, "scope") != scope || (row["bonus"]?.GetValue<bool>() ?? false) != (action == "bonus")) continue;
+                    rows.Add(Fields(row, "targetId pending startsAt expiresAt limits"));
+                }
+                else
+                {
+                    rows.Add(Fields(row, "userId planId fallbackPlanId startsAt expiresAt paused pausedAt"));
+                    planIds.Add(Text(row, "planId"));
+                }
+            }
+            detail[rule ? "overrides" : "subscriptions"] = rows;
+            if (!rule) detail["plans"] = new JsonArray(planIds.Where(plans.ContainsKey).Select(id => Fields(plans[id], planFields)).ToArray());
+        }
+        return detail.ToJsonString();
+    }
+
+    internal static void PersistPlan(MasterDbContext db, JsonObject request, JsonObject before, string remote)
+    {
+        var entries = db.PlanEntries.AsNoTracking().ToList();
+        JsonArray Rows(string prefix) => new(entries.Where(e => e.Key.StartsWith(prefix, StringComparison.Ordinal))
+            .Select(e =>
+            {
+                var row = JsonNode.Parse(e.Value)!.AsObject();
+                if (e.Key.EndsWith(":pending", StringComparison.Ordinal)) row["pending"] = true;
+                return row;
+            }).ToArray());
+        var after = new JsonObject { ["plans"] = Rows("plan:"), ["subscriptions"] = Rows("sub:"), ["overrides"] = Rows("rule:") };
+        string detail = BuildPlanDetail(request, before, after);
+        db.AuditEvents.Add(new AuditEventRow { Time = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Kind = "plan", Actor = "admin",
+            Remote = CleanText(remote, MaxActorLength), Detail = detail });
+        db.SaveChanges();
+        long? cutoff = db.AuditEvents.OrderByDescending(e => e.Id).Skip(MaxEvents).Select(e => (long?)e.Id).FirstOrDefault();
+        if (cutoff != null) db.AuditEvents.Where(e => e.Id <= cutoff).ExecuteDelete();
+    }
+
+    private void WritePlanDetail(string json, string remote)
+    {
+        lock (_gate)
+        {
+            if (_store == null) throw new InvalidOperationException("Audit store required");
+            _store.AddAudit(new AuditEvent { Time = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Kind = "plan", Actor = "admin",
+                Remote = CleanText(remote, MaxActorLength), Detail = json });
+            _store.PruneAudit(MaxEvents);
         }
     }
 

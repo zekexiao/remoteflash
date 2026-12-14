@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from relay_test_identity import HostIdentity
 from relay_test_support import (
-    EnterpriseAccount, account_auth, connect, frame, loopback, read_exact, read_record,
+    EnterpriseAccount, account_auth, connect, frame, http_json, loopback, read_exact, read_record,
     relay_fixture, relay_ports_n, start_forwarder, start_master,
 )
 
@@ -38,6 +38,19 @@ def main():
                                     ADMIN_KEY, f"relay-tcp-{int(time.time())}@example.com")
         account.create_user()
         account.sign_in()
+        # This test exercises backpressure with a 9.8 MB burst. Select explicit
+        # unlimited resource limits so the fixture cannot consume its 30 s lease
+        # waiting for the deployment's default plan rate limiter.
+        plans = 'http://' + loopback(admin_port) + '/v1/admin/plans'
+        admin = {'X-Admin-Key': ADMIN_KEY}
+        policy_id = 'tcp_' + account.user_id
+        http_json(plans, 'POST', {'action': 'save', 'plan': {
+            'id': policy_id, 'name': 'TCP transport fixture', 'enabled': True,
+            'limits': {'sessionKbps': None, 'accountKbps': None, 'organizationKbps': None,
+                       'relayVideoKbps': None, 'dailyRelayBytes': None, 'monthlyRelayBytes': None,
+                       'periodRelayBytes': None}}}, admin)
+        http_json(plans, 'POST', {'action': 'assign', 'planId': policy_id,
+                                  'userIds': [account.user_id]}, admin)
         identity = HostIdentity(bin_dir)
         device_id, cert, _ = account.enroll(identity.public)
 

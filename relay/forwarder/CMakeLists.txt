@@ -21,6 +21,8 @@ if(REMOTEFLASH_BUILD_MASTER)
   file(GLOB REMOTEFLASH_MASTER_SOURCES CONFIGURE_DEPENDS
     ${CMAKE_SOURCE_DIR}/relay/master/*.cs
     ${CMAKE_SOURCE_DIR}/relay/master/Http/*.cs
+    ${CMAKE_SOURCE_DIR}/relay/master/Resources/*.cs
+    ${CMAKE_SOURCE_DIR}/relay/master/Plans/*.cs
     ${CMAKE_SOURCE_DIR}/relay/master/Properties/*.cs
   )
   list(APPEND REMOTEFLASH_MASTER_SOURCES

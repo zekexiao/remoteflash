@@ -37,7 +37,7 @@ void onTcpAlloc(uv_handle_t*, size_t, uv_buf_t* buf) {
 // Stream-owned write accounting: pause the upstream reader once our backlog
 // grows, resume it once the drain gets comfortably below the low mark.
 void tcpResumeSourceIfNeeded(TcpStream& s) {
-    if (s.peer && s.peer->readPaused && s.inflightBytes < kTcpLowWater && !s.peer->closing) {
+    if (s.peer && s.peer->readPaused && !s.peer->quotaPaused && s.inflightBytes < kTcpLowWater && !s.peer->closing) {
         s.peer->readPaused = false;
         uv_read_start(reinterpret_cast<uv_stream_t*>(&s.peer->handle), onTcpAlloc, onTcpRead);
     }
@@ -47,6 +47,8 @@ void onTcpWriteDone(uv_write_t* req, int status) {
     auto* wr = static_cast<TcpWriteReq*>(req->data);
     auto& s = *static_cast<TcpStream*>(req->handle->data);
     s.inflightBytes -= wr->framed.size();
+    if (status == 0)
+        s.completedWriteBytes += wr->framed.size();
     delete wr;
     if (status != 0) {
         tcpClose(s);
@@ -73,7 +75,7 @@ void onTcpRead(uv_stream_t* stream, ssize_t nread, const uv_buf_t* buf) {
     const bool ok = s.decoder.feed(data, static_cast<size_t>(nread), [&](const uint8_t* rec, size_t n) {
         if (s.closing)
             return;
-        if (s.peer) {
+        if (s.peer && !s.metered) {
             if (batch.empty())
                 batch.reserve(capacity);
             appendRecord(batch, rec, n);
@@ -155,6 +157,18 @@ TcpStream* connectTcp(const sockaddr_in& dest) {
     return stream;
 }
 
+void tcpQuotaPause(TcpStream& stream, bool pause) {
+    if (stream.quotaPaused == pause || stream.closing)
+        return;
+    stream.quotaPaused = pause;
+    if (pause && !stream.readPaused) {
+        stream.readPaused = true;
+        uv_read_stop(reinterpret_cast<uv_stream_t*>(&stream.handle));
+    } else if (!pause && stream.peer) {
+        tcpResumeSourceIfNeeded(*stream.peer);
+    }
+}
+
 void appendRecord(std::vector<uint8_t>& batch, const uint8_t* data, size_t size) {
     const size_t start = batch.size();
     batch.resize(start + remoteflash::kRecordLenSize + size);
@@ -198,9 +212,9 @@ std::string endpointText(const sockaddr_in& address) {
     return std::string(buf) + ":" + std::to_string(ntohs(address.sin_port));
 }
 
-void sendTo(uv_udp_t& socket, const uint8_t* data, size_t size, const sockaddr* dest) {
+bool sendTo(uv_udp_t& socket, const uint8_t* data, size_t size, const sockaddr* dest) {
     uv_buf_t buf = uv_buf_init(reinterpret_cast<char*>(const_cast<uint8_t*>(data)), static_cast<unsigned>(size));
-    uv_udp_try_send(&socket, &buf, 1, dest);
+    return uv_udp_try_send(&socket, &buf, 1, dest) == static_cast<int>(size);
 }
 
 void onAlloc(uv_handle_t*, size_t suggested, uv_buf_t* buf) {

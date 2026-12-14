@@ -207,6 +207,19 @@ td.empty-row.bad { color: var(--danger); }
 .kv dd { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
 .form-row { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; }
 .form-row .field { flex: 1 1 220px; margin: 0; }
+#view-plans details { padding: 10px 0; border-top: 1px solid var(--line-soft); }
+#view-plans summary { cursor: pointer; font-weight: 560; }
+#view-plans pre, #entitlements { padding: 12px; background: var(--soft); overflow: auto; max-height: 360px; }
+#view-plans .plan-grid, .plan-users { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(205px, 100%), 1fr)); gap: 12px; margin: 12px 0; }
+#view-plans .field { margin-bottom: 4px; min-width: 0; }
+#view-plans .form-row { margin-top: 16px; }
+#view-plans .btn { margin: 2px; }
+#view-plans .toolbar select { max-width: 100%; }
+#planList input[type=color] { border: none; width: 22px; height: 22px; vertical-align: middle; background: transparent; }
+.plan-users { max-height: 250px; overflow: auto; padding: 12px; background: var(--soft); border-radius: 10px; }
+.plan-users label { cursor: pointer; overflow-wrap: anywhere; }
+#resourceStats h3 { margin: 16px 0 6px; }
+#resourceStats td { white-space: nowrap; }
 
 /* toast */
 .toast {

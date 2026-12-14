@@ -7,6 +7,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -17,6 +18,26 @@ using Remoteflash.Master.Http;
 using static Remoteflash.Master.Http.HttpResponses;
 
 namespace Remoteflash.Master;
+
+public sealed partial class AccountService
+{
+    // A retransmit can update sent without changing the acknowledged serial.
+    // If this process did not sign the serial, its lifetime cannot be verified.
+    internal long PolicyReceiptBoundary(JsonObject delivery, JsonObject? resolved = null)
+    {
+        string id = delivery["device"]!.GetValue<string>();
+        lock (_gate)
+        {
+            if (!_policySerials.TryGetValue(id, out var signed) || signed.Serial != delivery["revision"]!.Deserialize<long>() ||
+                signed.Renewed + 45 <= Now() || !_data.Devices.TryGetValue(id, out var device) ||
+                device.UserId != delivery["userId"]?.GetValue<string>() ||
+                !_data.Users.TryGetValue(device.UserId, out var owner) || owner.Status != "active") return 0;
+            var policy = resolved ?? Plans.Resolve(device.UserId, id);
+            if (policy.ToJsonString() != signed.Snapshot) return 0;
+            return Math.Min(signed.Renewed + 45, policy["nextChangeAt"]?.Deserialize<long>() ?? long.MaxValue);
+        }
+    }
+}
 
 public sealed class AdminServer(Master master, bool publicListener = false, OidcLogin? oidc = null,
     PasswordSignIn? password = null)
@@ -203,6 +224,7 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
                     using JsonDocument body = await ReadBodyAsync(c, limit: 4096).ConfigureAwait(false);
                     string id = Field(body, "id");
                     leases.RevokeSessionAsDeploymentAdmin(id);
+                    master.NotifyResourcePolicyChanged();
                     await AdminOk(c, "session-revoke " + id).ConfigureAwait(false);
                 }, console: true);
             }
@@ -224,6 +246,7 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
             if (master.Account is AccountService privateAccount)
             {
                 MapAdminAccount(privateAccount);
+                MapEntitlements(privateAccount, master.Organizations!);
                 MapOrganizations(privateAccount, master.Organizations!);
                 if (oidc is not null)
                 {
@@ -307,6 +330,7 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
             account.Logout(BearerToken(c));
             return Ok(c);
         });
+        MapEntitlements(account, orgs);
         Map("/v1/me", get, c => Json(c, new UserResponse(account.PublicUser(RequireUser(c, account)))));
         Map("/v1/devices/refresh", post, async c =>
         {
@@ -363,6 +387,22 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
                     Field(body, "session_id"));
             }
             await Json(c, new { grant = Convert.ToBase64String(grant) }, 201).ConfigureAwait(false);
+        });
+
+        Map("/v2/session-grants/{sessionId}/release", post, async c =>
+        {
+            AccountUser actor = RequireUser(c, account);
+            RequireAuthJson(c.Request.ContentType);
+            using var body = await ReadBodyAsync(c, limit: 4096).ConfigureAwait(false);
+            if (body.RootElement.EnumerateObject().Any()) throw AccountAuth.Bad("Expected an empty JSON object");
+            string sessionId = Route(c, "sessionId");
+            lock (account.Auth.Gate)
+            {
+                if (RequireUser(c, account).Id != actor.Id) throw AccountAuth.Invalid();
+                account.Resources.ReleaseSession(actor.Id, sessionId);
+                master.NotifyResourcePolicyChanged();
+            }
+            await Ok(c).ConfigureAwait(false);
         });
 
         void MapOidcCallback()
@@ -438,7 +478,25 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
                 if (!Protocol.ValidId(device) || !account.DeviceCredentialValid(device, refresh, hostKey))
                     throw new AccountException(401, "bad_device_credential", "设备凭据无效");
                 DevicePolicy policy = orgs.PolicyFor(device);
-                await Json(c, new DevicePolicyResponse(policy.AllowControl, policy.Organization)).ConfigureAwait(false);
+                string owner = account.Store.EnterpriseTransaction(db => db.Devices.Where(d => d.DeviceId == device)
+                    .Select(d => d.UserId).SingleOrDefault()) ?? throw AccountAuth.Invalid();
+                var resources = account.Plans.Resolve(owner, device, orgs.OrganizationFor(owner)?.Id);
+                await Json(c, new DevicePolicyResponse(policy.AllowControl, policy.Organization, resources,
+                    PublicResourceUsage(account, owner, device))).ConfigureAwait(false);
+            });
+        }
+
+        void MapEntitlements(AccountService service, EnterpriseDirectory directory)
+        {
+            Map("/v1/account/entitlements", get, c =>
+            {
+                string id = RequireUser(c, service).Id;
+                return Json(c, new
+                {
+                    resourcePolicy = service.Plans.Resolve(id, null, directory.OrganizationFor(id)?.Id),
+                    availablePlans = service.Plans.PublicCatalog(),
+                    usage = PublicResourceUsage(service, id)
+                });
             });
         }
 
@@ -573,6 +631,7 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
             Map(root + "/sessions/{sessionId}/revoke", post, c =>
             {
                 lock (account.Auth.Gate) orgs.RevokeSession(Org(c), Actor(c), Route(c, "sessionId"));
+                master.NotifyResourcePolicyChanged();
                 return Ok(c);
             });
             Map(root + "/devices/{deviceId}/revoke", post, c =>
@@ -592,6 +651,69 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
 
         void MapAdminAccount(AccountService account)
         {
+            Map("/v1/admin/audit/operations/{operationId}", get, Admin(c =>
+            {
+                string operation = Route(c, "operationId");
+                if (!Guid.TryParseExact(operation, "N", out _)) throw AccountAuth.Bad("Invalid operation id");
+                bool Matches(AuditEvent e)
+                {
+                    if (e.Kind != "plan") return false;
+                    try { return JsonNode.Parse(e.Detail)?["operation"]?.ToString() == operation; }
+                    catch (JsonException) { return false; }
+                }
+                var entry = account.Store.RecentAudit(AuditLog.MaxEvents).FirstOrDefault(Matches);
+                return entry == null ? NotFound(c) : Json(c, entry);
+            }));
+            Map("/v1/admin/plans", null, Admin(async c =>
+            {
+                if (HttpMethods.IsGet(c.Request.Method))
+                {
+                    await Json(c, account.Plans.Snapshot());
+                    return;
+                }
+                if (!HttpMethods.IsPost(c.Request.Method))
+                {
+                    await Json(c, new ErrorResponse("method_not_allowed", "GET or POST required"), 405);
+                    return;
+                }
+                RequireAuthJson(c.Request.ContentType);
+                using var body = await ReadBodyAsync(c).ConfigureAwait(false);
+                var request = Parse<JsonObject>(body.RootElement);
+                string action = Field(body, "action");
+                if (action is not ("save" or "delete" or "rollback" or "assign" or "override" or "pause" or "resume" or "extend" or "bonus"))
+                    throw AccountAuth.Bad("Unknown plan action");
+                var result = ApplyPlan(c, account, request);
+                await Json(c, result);
+            }));
+            Map("/v1/admin/resources", get, Admin(c =>
+            {
+                string id = c.Request.Query["userId"].ToString();
+                string device = c.Request.Query["deviceId"].ToString();
+                lock (account.Auth.Gate)
+                lock (account.ResourceGate)
+                {
+                var snapshot = account.Resources.Snapshot(id.Length == 0 ? null : id);
+                JsonObject? policy = id.Length == 0 ? null : account.Plans.Resolve(id, device.Length == 0 ? null : device,
+                    master.Organizations!.OrganizationFor(id)?.Id);
+                // Preserve 64-bit serials as opaque strings, not timestamps.
+                if (snapshot["deliveries"] is JsonArray deliveries)
+                    foreach (var delivery in deliveries.OfType<JsonObject>())
+                    {
+                        delivery["serial"] = delivery["revision"]?.ToString();
+                        var receiptPolicy = delivery["device"]?.ToString() == device ? policy : null;
+                        delivery["validUntil"] = account.PolicyReceiptBoundary(delivery, receiptPolicy);
+                        delivery["policySerial"] = delivery["validUntil"]!.GetValue<long>() > 0 ? delivery["serial"]?.DeepClone() : null;
+                    }
+                snapshot["serverTime"] = (long)Protocol.NowSeconds();
+                if (policy != null)
+                {
+                    snapshot["resourcePolicy"] = policy;
+                    snapshot["policySerial"] = (snapshot["deliveries"] as JsonArray)?.OfType<JsonObject>()
+                        .FirstOrDefault(d => d["device"]?.ToString() == device)?["policySerial"]?.DeepClone();
+                }
+                return Json(c, snapshot);
+                }
+            }));
             Map("/api/auth-settings", null, async c =>
             {
                 c.Response.Headers.CacheControl = "no-store";
@@ -696,7 +818,7 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
             {
                 "{deviceId}" => Protocol.ValidId(actual[i]),
                 "{userId}" or "{sessionId}" => AccountService.ValidUserId(actual[i]),
-                "{orgId}" or "{groupId}" or "{linkId}" => Guid.TryParseExact(actual[i], "N", out _),
+                "{orgId}" or "{groupId}" or "{linkId}" or "{operationId}" => Guid.TryParseExact(actual[i], "N", out _),
                 "{action?}" => true,
                 _ => actual[i] == template[i],
             };
@@ -993,10 +1115,25 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
         });
     }
 
+    private JsonObject ApplyPlan(HttpContext context, AccountService account, JsonObject request)
+    {
+        if (request["action"]?.ToString() == "save" && request["plan"] is JsonObject plan &&
+            string.IsNullOrWhiteSpace(plan["id"]?.ToString())) plan["id"] = Guid.NewGuid().ToString("N");
+        lock (account.Auth.Gate)
+        lock (account.ResourceGate)
+        {
+            JsonObject before = account.Plans.Snapshot();
+            JsonObject result = account.Store.WithPlanAudit(account, db => AuditLog.PersistPlan(db, request, before,
+                HttpAudit.RequestHost(context, _config.TrustedProxies)), () => account.Plans.Apply(request));
+            master.NotifyResourcePolicyChanged();
+            return result;
+        }
+    }
+
     private async Task SetUserAsync(HttpContext context, AccountService account)
     {
         string id = Route(context, "userId"), action = Route(context, "action");
-        if (action == "role") RequireAuthJson(context.Request.ContentType);
+        if (action is "role" or "plan") RequireAuthJson(context.Request.ContentType);
         using JsonDocument body = await ReadBodyAsync(context).ConfigureAwait(false);
         if (action is not ("plan" or "status" or "password" or "role"))
         {
@@ -1004,6 +1141,13 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
             return;
         }
         var request = new UserChangeRequest(Field(body, body.RootElement.TryGetProperty("value", out _) ? "value" : action));
+        if (action == "plan")
+        {
+            ApplyPlan(context, account, new JsonObject { ["action"] = "assign", ["planId"] = request.Value,
+                ["userIds"] = new JsonArray(id) });
+            await Ok(context).ConfigureAwait(false);
+            return;
+        }
         var reset = action == "password" ? account.PrepareAdminReset(id, request.Value) : null;
         string detail;
         lock (account.Auth.Gate)
@@ -1012,10 +1156,6 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
             case "role":
                 account.Auth.SetRole(id, request.Value, password);
                 detail = $"role {id}={request.Value}";
-                break;
-            case "plan":
-                account.SetPlan(id, request.Value);
-                detail = $"plan {id}={request.Value}";
                 break;
             case "status":
                 account.SetStatus(id, request.Value, password);
@@ -1027,7 +1167,43 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
                 detail = "reset-password " + id;
                 break;
         }
-        await AdminOk(context, detail).ConfigureAwait(false);
+        Record(context, "admin", "admin", detail);
+        await Ok(context).ConfigureAwait(false);
+    }
+
+    // Customer responses expose counts and accounting totals, never session or
+    // device identities. Device credentials additionally restrict live state to
+    // that device; accounting totals remain the owner's quota usage.
+    private static JsonObject PublicResourceUsage(AccountService account, string userId, string? deviceId = null)
+    {
+        JsonObject snapshot = account.Resources.Snapshot(userId);
+        var sessions = new JsonArray();
+        if (snapshot["sessions"] is JsonArray active)
+            foreach (JsonObject session in active.OfType<JsonObject>())
+                if (deviceId is null || session["device"]?.GetValue<string>() == deviceId)
+                    sessions.Add(new JsonObject());
+
+        var usage = new JsonArray();
+        if (snapshot["usage"] is JsonArray rows)
+            foreach (JsonObject row in rows.OfType<JsonObject>())
+            {
+                var total = new JsonObject();
+                foreach (string key in new[] { "date", "seconds", "relayBytes", "reservedBytes" })
+                    total[key] = row[key]?.DeepClone();
+                usage.Add(total);
+            }
+
+        var deliveries = new JsonArray();
+        if (snapshot["deliveries"] is JsonArray states)
+            foreach (JsonObject state in states.OfType<JsonObject>())
+            {
+                if (deviceId is not null && state["device"]?.GetValue<string>() != deviceId) continue;
+                var delivery = new JsonObject();
+                foreach (string key in new[] { "status", "sent", "acknowledged" })
+                    delivery[key] = state[key]?.DeepClone();
+                deliveries.Add(delivery);
+            }
+        return new JsonObject { ["sessions"] = sessions, ["usage"] = usage, ["deliveries"] = deliveries };
     }
 
     private bool AdminAllowed(HttpContext context)
@@ -1256,7 +1432,8 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
         [property: JsonPropertyName("expires_in")] long ExpiresIn,
         [property: JsonPropertyName("max_uses")] int MaxUses);
     private sealed record DevicePolicyResponse(
-        [property: JsonPropertyName("allow_control")] bool AllowControl, string Organization);
+        [property: JsonPropertyName("allow_control")] bool AllowControl, string Organization,
+        JsonObject ResourcePolicy, JsonNode? Usage);
     private sealed record SessionsResponse(List<SessionLease> Sessions);
     private sealed record AuditResponse(List<AuditEvent> Events);
     private sealed record SessionResponse(string Token, AccountPublicUser User);

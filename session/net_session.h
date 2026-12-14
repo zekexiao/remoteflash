@@ -109,6 +109,7 @@ private:
         ClipPngRx clipPngRx;
         ClipPngTx clipPngTx;
         std::optional<AllowUpdateMsg> stagedAllow;  // updates before activation
+        std::optional<MediaInfoMsg> stagedMedia;
         // Bind always targets the relay forwarder; c.udp then points there too
         // for a relay candidate, or at the punched endpoint for a direct one.
         std::optional<Endpoint> bindEp;

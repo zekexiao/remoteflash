@@ -20,6 +20,9 @@ create = bind("rf_create", handle_t)
 destroy = bind("rf_destroy", None, handle_t)
 stop = bind("rf_stop", None, handle_t)
 fill_stats = bind("rf_fill_stats", ctypes.c_int, handle_t, ctypes.POINTER(ctypes.c_int64))
+fill_media = bind("rf_fill_media_info", ctypes.c_int, handle_t, ctypes.POINTER(ctypes.c_int64))
+fill_media_v2 = bind("rf_fill_media_info_v2", ctypes.c_int, handle_t, ctypes.POINTER(ctypes.c_int64), ctypes.c_int)
+effective_allow = bind("rf_effective_allow", ctypes.c_uint32, handle_t)
 get_stage = bind("rf_connect_stage", ctypes.c_int, handle_t)
 set_video_window = bind("rf_set_video_window", None, handle_t, ctypes.c_void_p)
 get_file_name = bind("rf_current_file_name", ctypes.c_void_p, handle_t)
@@ -49,6 +52,23 @@ fetch_file_op = bind("rf_fetch_file_op_result", ctypes.c_int, handle_t, ctypes.P
 
 assert hasattr(ffi, "rf_file_fail_reason") == (sys.platform != "darwin")
 
+
+def assert_no_policy(handle):
+    assert effective_allow(handle) == 0
+    assert fill_media(handle, None) == 0
+    assert fill_media_v2(handle, None, 6) == 0
+    # Keep six physical slots even for short logical lengths so accidental
+    # writes fail an assertion rather than corrupting the Python process.
+    sentinel = [-101, -102, -103, -104, -105, -106]
+    media = (ctypes.c_int64 * 6)(*sentinel)
+    assert fill_media(handle, media) == 0
+    assert media[:] == sentinel
+    for count in (-1, 0, 4, 5, 6):
+        assert fill_media_v2(handle, media, count) == 0
+        assert media[:] == sentinel, (count, media[:])
+
+
+assert_no_policy(None)
 first, second = create(), create()
 try:
     assert first and second and first != second
@@ -56,6 +76,7 @@ try:
     assert fill_stats(None, stats) == 0
     assert fill_stats(first, None) == 0
     for handle in (first, second):
+        assert_no_policy(handle)
         assert fill_stats(handle, stats) == 1
         assert get_stage(handle) == 0
 
@@ -68,8 +89,11 @@ try:
 
     set_video_window(first, None)
     stop(first)
+    assert_no_policy(first)
     assert fill_stats(first, stats) == 1
     destroy(first)
+    assert_no_policy(first)
+    assert_no_policy(second)
     assert get_file_name(first) is None
     assert fill_stats(first, stats) == 0
     assert fill_stats(second, stats) == 1

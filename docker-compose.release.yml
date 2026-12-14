@@ -1,11 +1,22 @@
 # Deployment-only compose file for the prebuilt relay image. The image is
-# built and pushed by .github/workflows/relay-image.yml on v* tags (and on
-# main as the rolling "edge" tag), so this file never compiles C++ on the
+# built by relay-image.yml, called by the manual release.yml for official
+# versions (main produces the rolling "edge" tag). See docs/RELEASE.md.
+# Do not pre-create version tags. This file never compiles C++ on the
 # server and every deployment runs the same artifact.
 #
 # It deploys the same topology as docker-compose.enterprise.yml - one master,
 # two forwarders and PostgreSQL - and differs only in that the relay image is
 # pulled instead of built from source.
+#
+# The commands below are for a NEW deployment only. For an existing stack,
+# reuse its project name with -p (enterprise defaults to remoteflash-enterprise),
+# database/signing volumes, deployment ID and secret files. Never regenerate
+# production keys or start a second stack. Follow the maintenance window in
+# docs/build-and-deploy.md before pull/up: stop all old Masters/Forwarders,
+# back up DB, signing keys and host credentials, upgrade hosts/controllers and
+# installed Windows services, refresh matching certificates, then resume traffic.
+# Even TCP-only clients require bidirectional UDP between Master and Forwarders
+# for authenticated Hello and credit reporting/renewal.
 #
 #   umask 077
 #   cp -n .env.enterprise.example "$HOME/.remoteflash-enterprise.env"

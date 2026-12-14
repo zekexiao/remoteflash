@@ -31,6 +31,28 @@ void RelayLink::start(uint64_t nowUs) {
 }
 
 void RelayLink::pump(uint64_t now) {
+    if (!confirmedPolicy.empty()) {
+        const auto serial = relay::readLe64(confirmedPolicy.data() + 45);
+        if (host.resourcePolicyResult(serial, false) == false) {
+            if (confirmedUdp)
+                sendPolicyAck(confirmedPolicy, false, false);
+            if (masterTcp && confirmedTcp.lock() == masterTcp)
+                sendPolicyAck(confirmedPolicy, false, true);
+            confirmedPolicy.clear();
+        }
+    }
+    if (!pendingPolicy.empty()) {
+        const uint64_t serial = relay::readLe64(pendingPolicy.data() + 45);
+        if (auto result = host.resourcePolicyResult(serial, now >= pendingPolicySinceUs + 3'000'000)) {
+            if (pendingUdp)
+                sendPolicyAck(pendingPolicy, *result, false);
+            if (masterTcp && pendingTcp.lock() == masterTcp)
+                sendPolicyAck(pendingPolicy, *result, true);
+            pendingPolicy.clear();
+            pendingUdp = false;
+            pendingTcp.reset();
+        }
+    }
     natProbe.sendDue(now, [&](const Endpoint& to, std::span<const uint8_t> data) { sock.send(to, data); });
     if (natProbe.done() && !natTypeLogged) {
         natTypeLogged = true;
@@ -56,12 +78,12 @@ bool RelayLink::consumeControl(const Endpoint& from, const uint8_t* data, size_t
 bool RelayLink::blockedSource(const Endpoint& from) const {
     if (!forceRelay || !relayEp)
         return false;
-    if (forwarderEp && from == *forwarderEp)
-        return false;
-    for (const auto& ep : allowedForwarders)
-        if (from == ep)
-            return false;
-    return true;
+    return !isForwarder(from);
+}
+
+bool RelayLink::isForwarder(const Endpoint& from) const {
+    return (forwarderEp && from == *forwarderEp) ||
+           std::find(allowedForwarders.begin(), allowedForwarders.end(), from) != allowedForwarders.end();
 }
 
 void RelayLink::shutdown() {
@@ -72,7 +94,23 @@ void RelayLink::shutdown() {
     }
 }
 
+void RelayLink::grantStatus(const SessionGrant& grant, bool active) {
+    if (!relayEp || !identity.valid || accountCert.empty())
+        return;
+    const auto record =
+        relay::leaseRecord(relay::Type::GrantStatus, grant.device, grant.jti, active, relay::authNowSec(), identity.sk);
+    if (!record[0])
+        return;
+    sock.send(*relayEp, record);
+    if (masterTcp && masterReady)
+        masterTcp->sendRecord(record);
+}
+
 void RelayLink::handleMasterRecord(const uint8_t* data, size_t n, bool tcp) {
+    if (n == relay::LeaseRecord{}.size() && data[4] == static_cast<uint8_t>(relay::Type::RevokeGrant)) {
+        host.revokeGrant({data, n});
+        return;
+    }
     remoteflash::relay::PairOfferView offer;
     if (remoteflash::relay::readPairOffer(data, n, offer)) {
         acceptPairOffer(offer.token, offer.tokenMac, remoteflash::endpointFromWire(offer.fwdIpNbo, offer.fwdPortNbo),
@@ -101,10 +139,66 @@ void RelayLink::handleMasterRecord(const uint8_t* data, size_t n, bool tcp) {
         remoteflash::log::info("hole punching towards %s\n", ep.toString().c_str());
         return;
     }
-    if (n != remoteflash::relay::kRegisterAckSize || (tcp && !remoteflash::relay::isControl(data, n)) ||
+    if (n < remoteflash::relay::kRegisterAckSize || (tcp && !remoteflash::relay::isControl(data, n)) ||
         static_cast<remoteflash::relay::Type>(data[4]) != remoteflash::relay::Type::RegisterAck)
         return;
+    if (!accountCert.empty() && data[5] == 0) {
+        if (n != relay::kRegisterAckSize + ResourcePolicy::Size || deviceId.size() != relay::kIdSize)
+            return;
+        const auto bytes = std::span(data + relay::kRegisterAckSize, ResourcePolicy::Size);
+        if (std::memcmp(bytes.data() + 4, deviceId.data(), relay::kIdSize))
+            return;
+        auto installed = host.applyPolicy(bytes);
+        if (!installed) return;
+        if (!*installed) {
+            sendPolicyAck(bytes, false, tcp);
+            return;
+        }
+        handleRegisterAck(relay::Status::Ok);
+        const auto serial = relay::readLe64(bytes.data() + 45);
+        if (!confirmedPolicy.empty() && relay::readLe64(confirmedPolicy.data() + 45) != serial)
+            confirmedPolicy.clear();
+        if (auto result = host.resourcePolicyResult(serial, false)) {
+            sendPolicyAck(bytes, *result, tcp);
+        } else {
+            if (pendingPolicy.empty() || relay::readLe64(pendingPolicy.data() + 45) != serial) {
+                pendingPolicy.assign(bytes.begin(), bytes.end());
+                pendingPolicySinceUs = nowUs();
+                pendingUdp = false;
+                pendingTcp.reset();
+            }
+            if (tcp)
+                pendingTcp = masterTcp;
+            else
+                pendingUdp = true;
+        }
+        return;
+    }
+    if (n != relay::kRegisterAckSize) {
+        return;
+    }
     handleRegisterAck(static_cast<remoteflash::relay::Status>(data[5]));
+}
+
+void RelayLink::sendPolicyAck(std::span<const uint8_t> bytes, bool applied, bool tcp) {
+    if (applied) {
+        if (confirmedPolicy.empty()) {
+            confirmedPolicy.assign(bytes.begin(), bytes.end());
+            confirmedUdp = false;
+            confirmedTcp.reset();
+        }
+        if (tcp)
+            confirmedTcp = masterTcp;
+        else
+            confirmedUdp = true;
+    }
+    const auto ack = ResourcePolicy::acknowledgement(bytes, identity.sk, applied);
+    if (ack[0]) {
+        if (tcp && masterTcp)
+            masterTcp->sendRecord(ack);
+        else if (!tcp && relayEp)
+            sock.send(*relayEp, ack);
+    }
 }
 
 void RelayLink::acceptPairOffer(const uint8_t* token, const uint8_t* mac, const Endpoint& fwd, bool tcp) {

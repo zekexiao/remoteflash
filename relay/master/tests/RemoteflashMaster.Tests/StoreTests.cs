@@ -40,6 +40,72 @@ public sealed class StoreTests : IDisposable
         return key;
     }
 
+    private static void WriteResources(Store store) => store.EnterpriseTransaction(db =>
+    {
+        db.Database.ExecuteSqlRaw("INSERT INTO rf_resource_usage(actor,org,day,seconds_used,relay_bytes,reserved) VALUES ('actor','org',1,5,6000000000,7)");
+        return db.Database.ExecuteSqlRaw("INSERT INTO rf_resource_deliveries(device,owner,revision,sent,ack,status) VALUES ('device','actor',8000000000,9,NULL,NULL)");
+    });
+
+    private static void CheckResources(Store store) => store.EnterpriseTransaction(db =>
+    {
+        Assert.Equal(6000000000L, db.Database.SqlQueryRaw<long>("SELECT relay_bytes AS \"Value\" FROM rf_resource_usage WHERE seconds_used=5 AND reserved=7").Single());
+        Assert.Equal(8000000000L, db.Database.SqlQueryRaw<long>("SELECT revision AS \"Value\" FROM rf_resource_deliveries WHERE ack IS NULL AND status IS NULL").Single());
+        return true;
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ResourceTablesSurviveCreationUpgradeAndReopen(bool alreadyPresent) => Databases.Each(open =>
+    {
+        using (var fresh = open("resources"))
+        {
+            WriteResources(fresh);
+            CheckResources(fresh);
+            fresh.EnterpriseTransaction(db =>
+            {
+                if (!alreadyPresent)
+                {
+                    db.Database.ExecuteSqlRaw("DROP TABLE rf_resource_usage");
+                    db.Database.ExecuteSqlRaw("DROP TABLE rf_resource_deliveries");
+                }
+                db.Database.ExecuteSqlRaw("DROP TABLE plan_entries");
+                return db.Database.ExecuteSqlRaw("UPDATE remoteflash_deployment SET version=1");
+            });
+        }
+        using (var upgraded = open("resources"))
+        {
+            if (!alreadyPresent) WriteResources(upgraded);
+            CheckResources(upgraded);
+        }
+        using var reopened = open("resources");
+        CheckResources(reopened);
+    });
+
+    [PostgresFact]
+    public void PostgresCreatesOnlyInEmptyDeploymentSchema()
+    {
+        Postgres.WithSchema(first => Postgres.WithSchema(second =>
+        {
+            using var existing = Store.OpenPostgres(first.ConnectionString, "first");
+            WriteResources(existing);
+            using (var independent = Store.OpenPostgres(second.ConnectionString, "second"))
+                WriteResources(independent);
+            CheckResources(existing);
+            Postgres.WithSchema(foreign =>
+            {
+                using var connection = new NpgsqlConnection(foreign.ConnectionString);
+                connection.Open();
+                using var command = connection.CreateCommand();
+                command.CommandText = "CREATE TABLE unrelated (id integer)";
+                command.ExecuteNonQuery();
+                Assert.Throws<InvalidOperationException>(() => Store.OpenPostgres(foreign.ConnectionString, "foreign"));
+                command.CommandText = "SELECT pg_catalog.to_regclass('rf_resource_usage') IS NULL";
+                Assert.True(command.ExecuteScalar() is true);
+            });
+        }));
+    }
+
     [PostgresFact]
     public void PostgresUsesMarkerSchemaForUpgradePolicyAndLock()
     {
@@ -152,9 +218,10 @@ public sealed class StoreTests : IDisposable
     {
         Postgres.WithSchema(options =>
         {
-            using (Store.OpenPostgres(options.ConnectionString, "read-only")) { }
+            using (var fresh = Store.OpenPostgres(options.ConnectionString, "read-only")) WriteResources(fresh);
             options.Options = "-c default_transaction_read_only=on";
             using var readOnly = Store.OpenPostgres(options.ConnectionString, "read-only");
+            CheckResources(readOnly);
             Assert.Empty(readOnly.LoadAccount().Users);
         });
     }

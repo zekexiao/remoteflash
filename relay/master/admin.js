@@ -135,6 +135,7 @@ function persistKey(key, remember) {
 }
 
 function showLogin(message, focus = true) {
+  clearPlanView();
   stopRefresh();
   clearAuth();
   closeModal();
@@ -203,6 +204,7 @@ function setTab(name, force) {
     }
   }
   if (name === 'relay') loadSessions();
+  if (name === 'plans') loadPlanView();
   if (name === 'auth' && accountsOn() && !state.busy.has('auth')) {
     if (!state.authMode) loadAuth();
     else loadAccountOrgs($('authOrgStatus'), authForm.elements.orgId);
@@ -236,13 +238,38 @@ async function loadStatus(silent) {
 const loadStats = () => accountsOn() &&
   load('/v1/admin/stats', stats => { state.stats = stats; renderStats(); }, { prefix: '读取账号统计失败：' });
 const loadAccounts = () => accountsOn() &&
-  load('/v1/admin/users', accounts => { state.accounts = accounts; renderAccounts(); },
+  load('/v1/admin/users', accounts => { state.accounts = accounts; renderAccounts(); updatePlanCounts(); },
     { rows: 'accountRows', prefix: '读取账号失败：' });
 const sessionsOn = () => !!(state.status && state.status.enterpriseSessions);
 const loadSessions = () => sessionsOn() &&
   load('/api/sessions', data => { state.sessions = data.sessions || []; renderSessions(); }, { rows: 'sessionRows' });
 const loadAudit = () =>
-  load('/api/audit?limit=500', data => { state.audit = data.events || []; renderAudit(); }, { rows: 'auditRows' });
+  load('/api/audit?limit=500', data => { state.audit = combinePlanAudit(data.events || []); renderAudit(); }, { rows: 'auditRows' });
+
+function combinePlanAudit(events) {
+  const combined = [], batches = new Map();
+  for (const event of events) {
+    let info;
+    if (event.kind === 'plan') {
+      try { info = JSON.parse(event.detail); } catch { /* Older plain-text events. */ }
+    }
+    if (!info?.operation || !info.parts || typeof info.fragment !== 'string') {
+      combined.push(event);
+      continue;
+    }
+    if (!batches.has(info.operation)) {
+      const row = { ...event };
+      batches.set(info.operation, { row, parts: info.parts, fragments: new Map() });
+      combined.push(row);
+    }
+    batches.get(info.operation).fragments.set(info.part, info.fragment);
+  }
+  for (const [operation, { row, parts, fragments }] of batches) {
+    const text = [...fragments].sort(([a], [b]) => a - b).map(([, value]) => value).join('');
+    row.detail = fragments.size === parts ? text : `操作 ${operation}：当前记录仅含 ${fragments.size}/${parts} 段。${text}`;
+  }
+  return combined;
+}
 
 async function loadOrgs() {
   if (!enterpriseOn() || state.orgs) return;
@@ -261,7 +288,8 @@ const loadJoinLinks = () => enterpriseOn() &&
 
 async function refreshAll() {
   if (!await loadStatus()) return;
-  if (accountsOn()) await Promise.all([loadStats(), loadAccounts()]);
+  if (accountsOn()) await Promise.all([loadStats(), loadAccounts(), loadPlans()]);
+  if (state.tab === 'plans') refreshResources();
   if (state.tab === 'relay') await loadSessions();
   if (state.tab === 'audit') await loadAudit();
 }
@@ -272,6 +300,7 @@ function startRefresh() {
   state.timer = setInterval(async () => {
     if (document.hidden || !await loadStatus(true)) return;
     if (state.tab === 'relay') await loadSessions();
+    if (state.tab === 'plans') refreshResources();
     if (++state.tick % 2) return;
     if (accountsOn() && (state.tab === 'overview' || state.tab === 'accounts')) {
       await loadStats();
@@ -310,7 +339,7 @@ function hostRow(host) {
   return `<tr><td class="mono">${esc(host.id)}</td><td class="mono">${esc(host.endpoint)}</td>
     <td>${ago(host.lastSeenSeconds)}</td>
     <td>${pill(host.account ? '账号' : '密钥', host.account ? 'account' : '')} <span class="mono muted">${esc(host.key)}</span></td>
-    <td class="muted">${host.maxBitrateMbps ? host.maxBitrateMbps + ' Mb/s' : '—'}</td>
+    <td>${host.account && accountsOn() ? button('查看签名策略', { action: 'host-policy', id: host.id }) : '不适用'}</td>
     <td class="actions">${button('解除绑定', { action: 'forget-id', id: host.id })}</td></tr>`;
 }
 
@@ -409,7 +438,7 @@ function deviceCell(devices) {
 }
 
 const roleLabel = role => role === 'admin' ? '管理员 / Admin' : role === 'member' ? '成员 / Member' : '—';
-const planPill = user => pill(user.plan, user.plan === 'pro' ? 'account' : '');
+const planPill = user => pill(state.catalog?.plans.find(p => p.id === user.plan)?.name || user.plan, 'account');
 const statusPill = active => pill(active ? '正常' : '停用', active ? 'ok' : 'bad');
 
 function renderAccounts() {
@@ -445,6 +474,7 @@ function renderJoinLinks() {
 }
 
 const auditKinds = {
+  plan: ['套餐变更', 'account'],
   login_ok: ['登录成功', 'ok'], login_fail: ['登录失败', 'bad'], login_blocked: ['登录封禁', 'bad'],
   join_claim: ['注册链接登记', 'account'], device_delete: ['设备删除', 'warn'], admin: ['管理员操作', 'warn'],
 };
@@ -455,7 +485,7 @@ function renderAudit() {
   tbody('auditRows', pager('audit', events).items.map(e => {
     const [label, cls] = auditKinds[e.kind] || [e.kind, ''];
     return `<tr><td class="muted">${esc(fmtTime(e.time))}</td><td>${pill(label, cls)}</td>
-      <td>${esc(e.actor)}</td><td>${esc(e.detail)}</td><td class="mono">${esc(e.remote)}</td></tr>`;
+      <td>${esc(e.actor)}</td><td>${e.kind === 'plan' ? `<details><summary>${esc(e.detail.slice(0, 110))}</summary><pre>${esc(e.detail)}</pre></details>` : esc(e.detail)}</td><td class="mono">${esc(e.remote)}</td></tr>`;
   }), 5, all.length ? '没有匹配的事件' : '暂无事件');
   fill({ auditSummary: events.length === all.length ? `最近 ${all.length} 条事件` : `${events.length} / ${all.length} 条事件` });
 }
@@ -503,9 +533,7 @@ function openUserModal(userId) {
       <button class="btn" type="button" data-action="user-password" data-id="${esc(user.id)}" data-busy="${busyKey}">重置密码</button>
     </div>
     <p class="muted">重置后该账号的所有登录会话立即失效。</p>`}`;
-  $('modalFooter').innerHTML = ['free', 'pro'].map(plan =>
-    button('设为 ' + plan, { action: 'user-plan', id: user.id, plan }, '', user.plan === plan ? ' disabled' : '')
-  ).join('') + button(active ? '停用账号' : '启用账号',
+  $('modalFooter').innerHTML = button('管理套餐与权益', { action: 'user-plan', id: user.id }) + button(active ? '停用账号' : '启用账号',
     { action: 'user-status', id: user.id, status: active ? 'disabled' : 'active' }, active ? 'danger' : '');
   $('modal').hidden = false;
   document.body.classList.add('modal-open');
@@ -837,7 +865,8 @@ const actions = {
     act({ path: '/v1/admin/users', body: { email: email.value.trim(), username, phone, password: password.value, role: $('createRole').value, org: org.value },
       ok: '账号已创建', busy: 'create-user', after: async () => { if (org.isConnected) closeModal(); await reloadAccountViews(); } });
   },
-  'user-plan': d => act({ path: user(d.id) + '/plan', body: { plan: d.plan }, ok: '套餐已更新为 ' + d.plan, busy: 'user' }),
+  'user-plan': d => { closeModal(); state.planUser = d.id; setTab('plans'); },
+  'host-policy': d => { state.hostPolicy = d.id; setTab('plans'); },
   'user-status': d => {
     const text = d.status === 'disabled' ? '停用' : '启用';
     act({ ask: text + '该账号？', path: user(d.id) + '/status', body: { status: d.status }, ok: '账号已' + text });
@@ -927,6 +956,431 @@ document.addEventListener('click', event => {
   if (actions[data.action]) actions[data.action](data);
 });
 document.addEventListener('keydown', event => { if (event.key === 'Escape') closeModal(); });
+
+// Deployment-only plan administration. Keep the editor independent of live polling.
+const planEditor = $('planEditor');
+const planPath = '/v1/admin/plans';
+const planById = id => state.catalog.plans.find(p => p.id === id);
+const planName = id => planById(id)?.name || id || '默认套餐';
+const accountName = id => state.accounts?.users.find(u => u.id === id)?.email || id;
+const planButton = (label, op, id, danger = false) => button(label, { 'plan-op': op, id }, danger ? 'danger' : '');
+const planOption = (value, label, selected) => `<option value="${esc(value)}"${value === selected ? ' selected' : ''}>${esc(label)}</option>`;
+const planChoices = (selected, except) => state.catalog.plans.filter(p => p.enabled && p.id !== except)
+  .map(p => planOption(p.id, p.name, selected)).join('');
+const planField = (label, html) => `<label class="field"><span>${esc(label)}</span>${html}</label>`;
+const planDate = t => t ? new Date(t * 1000).toLocaleString() : '—';
+function subscriptionStatus(s) {
+  const now = Date.now() / 1000;
+  if (s.paused) return '暂停';
+  if (s.pending || s.startsAt > now) return '待生效';
+  if (!s.expiresAt) return '生效中';
+  if (s.expiresAt <= now) return '已到期';
+  return s.expiresAt - now <= 7 * 86400 ? pill('即将到期', 'warn') : '生效中';
+}
+const planJson = data => `<pre>${esc(JSON.stringify(data, null, 2))}</pre>`;
+const planDetails = (label, data) => `<details><summary>${esc(label)}</summary>${planJson(data)}</details>`;
+function clearPlanView() {
+  for (const id of ['planList', 'planRecords', 'resourceStats', 'resourceUser', 'resourceDevice', 'resourceTime']) $(id).replaceChildren();
+  closePlanEditor();
+  state.catalog = null;
+  state.resourceRequest = null;
+  state.planUser = null;
+  state.hostPolicy = null;
+  lists.account.plan = '';
+  document.querySelector('[data-filter="account.plan"]').replaceChildren(new Option('全部套餐', ''));
+}
+
+function updatePlanCounts() {
+  const counts = new Map();
+  for (const user of state.accounts?.users || []) counts.set(user.plan, (counts.get(user.plan) || 0) + 1);
+  $$('[data-plan-count]').forEach(cell => { cell.textContent = state.accounts ? counts.get(cell.dataset.planCount) || 0 : '加载中'; });
+}
+
+function renderCatalog(catalog) {
+  state.catalog = catalog;
+  const { plans, subscriptions, overrides, history } = catalog;
+  const filter = document.querySelector('[data-filter="account.plan"]');
+  filter.replaceChildren(new Option('全部套餐', ''), ...plans.map(p => new Option(p.name, p.id)));
+  if (!planById(lists.account.plan)) lists.account.plan = '';
+  filter.value = lists.account.plan;
+  renderAccounts();
+  $('planList').innerHTML = table(['名称 / 标识', '状态', '当前生效账号数', '期限 / 回退', '版本', '操作'], plans.map(p => {
+    const op = (label, action) => planButton(label, action, p.id, action === 'delete');
+    return `<tr><td><input type="color" disabled aria-label="套餐颜色" value="${esc(p.color)}"> ${esc(p.name)}
+      <span class="sub">${esc(p.id)}</span>${esc(p.description)}</td>
+      <td>${pill(p.enabled ? '启用' : '停用', p.enabled ? 'ok' : 'bad')} ${p.isDefault ? pill('默认', 'account') : ''} ${p.isPublic ? '公开' : '内部'}</td>
+      <td data-plan-count="${esc(p.id)}"></td><td>${p.durationDays ? esc(p.durationDays) + ' 天' : '长期'}<span class="sub">${esc(planName(p.fallbackPlanId))}</span></td>
+      <td>${esc(p.revision)}</td><td>${op('编辑', 'edit')} ${op('复制', 'copy')} ${op('版本', 'history')}
+      ${p.enabled ? op('分配', 'assign') : ''} ${p.isDefault ? '' : `${op(p.enabled ? '停用' : '启用', 'toggle')}
+      ${p.enabled ? op('设为默认', 'default') : ''} ${op('删除迁移', 'delete')}`}</td></tr>`;
+  }).join(''));
+  updatePlanCounts();
+  $('planRecords').innerHTML = `<h2>订阅与覆盖</h2><details><summary>订阅 · ${subscriptions.length}</summary>` +
+    table(['账号', '套餐', '开始', '到期', '状态', '操作'], subscriptions.map(s => `<tr><td>${esc(accountName(s.userId))}</td>
+      <td>${esc(planName(s.planId))}</td><td>${planDate(s.startsAt)}</td><td>${planDate(s.expiresAt)}</td>
+      <td>${subscriptionStatus(s)}</td>
+      <td>${planButton('管理', 'subscriber', s.userId)}</td></tr>`).join('')) + '</details>' +
+    `<details><summary>限制与赠送 · ${overrides.length}</summary>${overrides.map((r, i) =>
+      planButton(r.pending ? '编辑预约' : '编辑当前', 'rule', i) + planDetails(`${r.pending ? '待生效' : '当前项'} · ${r.bonus ? '赠送' : '覆盖'} · ${r.scope} · ${accountName(r.targetId) || '全局'} · ${planDate(r.startsAt)} 至 ${planDate(r.expiresAt)}`, r)).join('')}</details>` +
+    `<details><summary>历史记录 · ${history.length}</summary>${history.map(h => planDetails(`${h.plan.name} · v${h.revision} · ${planDate(h.createdAt)}`, h.plan)).join('')}</details>`;
+}
+
+function loadPlans() {
+  const session = state;
+  return load(planPath, data => { if (session === state && !$('shell').hidden) renderCatalog(data); }, { prefix: '加载套餐失败：' });
+}
+
+function resourceDevices() {
+  const user = $('resourceUser').value;
+  $('resourceDevice').replaceChildren(new Option('账号策略', ''), ...(state.accounts || EMPTY).devices
+    .filter(d => d.user_id === user).map(d => new Option(`${d.name} · ${d.device_id}`, d.device_id)));
+  $('resourceDevice').disabled = !user;
+}
+
+async function loadPlanView() {
+  const session = state;
+  const target = state.hostPolicy, request = state.planViewRequest = Symbol();
+  state.resourceRequest = null;
+  state.resourcesReady = false;
+  $('resourceStats').replaceChildren();
+  $('resourceTime').textContent = '正在加载…';
+  const [, loaded] = await Promise.all([loadPlans(), loadAccounts(), load('/api/orgs', rows => { session.planOrgs = rows; }, { prefix: '读取组织失败：' })]);
+  if (session !== state || state.planViewRequest !== request || state.tab !== 'plans') return;
+  state.hostPolicy = null;
+  const owner = target && loaded && state.accounts.devices.find(d => d.device_id === target)?.user_id;
+  const user = $('resourceUser'), selected = owner || state.planUser || user.value;
+  user.replaceChildren(new Option('全部账号', ''), ...(state.accounts || EMPTY).users.map(u => new Option(u.email, u.id)));
+  user.value = selected;
+  resourceDevices();
+  if (target) {
+    closePlanEditor();
+    $('resourceDevice').value = target;
+    user.scrollIntoView({ block: 'center' });
+    if (!owner || user.value !== owner || $('resourceDevice').value !== target) {
+      $('resourceTime').textContent = '未找到该设备的归属账号，请刷新后重试';
+      return;
+    }
+  }
+  state.resourcesReady = true;
+  refreshResources(!!target);
+  if (state.planUser && state.catalog) {
+    openAssignment('', state.planUser);
+    state.planUser = null;
+  }
+}
+
+function deliveryStatus(row, expiry) {
+  // Server verifies the serial against the signed policy. Resends preserve its ACK.
+  const until = Math.min(row.validUntil, expiry || Infinity) - state.resourceClockOffset;
+  if (!(row.serial && row.policySerial === row.serial && row.acknowledged > 0 && Date.now() / 1000 < until))
+    return pill('待确认', 'warn');
+  return `<span data-policy-until="${until}">${row.status === 0 ? pill('已应用', 'ok') : row.status === 1 ? pill('失败', 'bad') : pill('待确认', 'warn')}</span>`;
+}
+
+function expireReceipts() {
+  const now = Date.now() / 1000;
+  $$('[data-policy-until]', $('resourceStats')).forEach(el => {
+    if (Number(el.dataset.policyUntil) <= now) el.outerHTML = pill('待确认', 'warn');
+  });
+}
+document.addEventListener('visibilitychange', expireReceipts);
+setInterval(expireReceipts, 1000);
+
+function resourceTable(title, values, expiry) {
+  const rows = Array.isArray(values) ? values : values ? [values] : [];
+  const labels = { id: '会话', userId: '账号', organization: '组织', device: '设备', issued: '签发时间', expires: '租约到期',
+    date: '日期', seconds: '秒数', relayBytes: '中继字节', reservedBytes: '预留字节', serial: '下发序列号',
+    sent: '下发时间', acknowledged: '确认时间', validUntil: '确认有效至', status: '确认状态' };
+  const keys = [...new Set(rows.flatMap(row => Object.keys(row)))].filter(key => key !== 'revision' || !rows[0]?.serial);
+  return `<h3>${title} · ${rows.length}</h3>` + (rows.length ? table(keys.map(k => esc(labels[k] || k)), rows.map(row => `<tr>${keys.map(k => {
+    const value = row[k];
+    if (k === 'userId') return `<td>${esc(accountName(value))}</td>`;
+    if (['issued', 'expires', 'sent', 'acknowledged', 'validUntil'].includes(k)) return `<td>${planDate(value)}</td>`;
+    if (k === 'status') return `<td>${deliveryStatus(row, expiry)}</td>`;
+    return `<td>${value && typeof value === 'object' ? planDetails('明细', value) : esc(value ?? '—')}</td>`;
+  }).join('')}</tr>`).join('')) : '<p class="muted">暂无记录</p>');
+}
+
+async function refreshResources(expand = false) {
+  if (!state.resourcesReady) return;
+  const request = state.resourceRequest = Symbol();
+  const query = new URLSearchParams({ userId: $('resourceUser').value, deviceId: $('resourceDevice').value });
+  try {
+    const requestedAt = Date.now() / 1000;
+    const data = await api('/v1/admin/resources?' + query);
+    if (state.resourceRequest !== request) return;
+    const open = Array.from($$('details', $('resourceStats')), el => el.open);
+    const device = query.get('deviceId');
+    const deliveries = device ? data.deliveries.filter(d => d.device === device) : data.deliveries;
+    if (device) for (const delivery of deliveries)
+      if (delivery.policySerial !== data.policySerial) delivery.policySerial = null;
+    state.resourceClockOffset = data.serverTime - requestedAt;
+    const boundary = device ? data.resourcePolicy?.nextChangeAt : null;
+    $('resourceStats').innerHTML = (device ? `<p>签名策略 ${deliveryStatus(deliveries[0] || {}, boundary)}</p>` : '') +
+      (data.resourcePolicy ? planDetails(`最终权益 · ${data.resourcePolicy.name} · v${data.resourcePolicy.revision}`, data.resourcePolicy) : '') +
+      resourceTable('策略下发与确认', deliveries, boundary) + resourceTable('账号活跃会话', data.sessions) + resourceTable('账号用量', data.usage);
+    $$('details', $('resourceStats')).forEach((el, i) => { el.open = (expand && i === 0) || !!open[i]; });
+    $('resourceTime').textContent = '更新于 ' + new Date().toLocaleTimeString();
+  } catch (e) {
+    if (state.resourceRequest === request) {
+      $('resourceStats').replaceChildren();
+      $('resourceTime').textContent = '刷新失败：' + e.message;
+    }
+  }
+}
+$('resourceUser').onchange = () => { resourceDevices(); $('resourceDevice').onchange(); };
+$('resourceDevice').onchange = () => { state.resourcesReady = true; $('resourceStats').replaceChildren(); refreshResources(true); };
+
+const limitSections = [
+  ['设备与会话', { maxDevices: '设备数', maxOnlineDevices: '在线设备', maxLogins: '同时登录', maxOutgoing: '并发主控',
+    maxIncoming: '并发被控', maxPerDevice: '单设备会话', maxRelaySessions: '中继会话', maxDurationSeconds: '单次时长（秒）',
+    idleTimeoutSeconds: '空闲超时（秒）', dailySeconds: '每日秒数', monthlySeconds: '每月秒数', maxShares: '共享数',
+    excessSessions: '超额会话处理', excessDevices: '超额设备处理' }],
+  ...[['lan', '局域网'], ['p2p', '点对点'], ['relay', '中继']].map(([key, label]) => [label, {
+    [key+'Enabled']: '允许连接', [key+'VideoKbps']: '视频 kbps', [key+'Fps']: '帧率', [key+'Width']: '宽（像素）',
+    [key+'Height']: '高（像素）', [key+'FileKbps']: '文件 kbps', [key+'Audio']: '音频' }]),
+  ['带宽与流量', { sessionKbps: '会话 kbps', accountKbps: '账号 kbps', organizationKbps: '组织 kbps',
+    dailyRelayBytes: '日中继字节', monthlyRelayBytes: '月中继字节', periodRelayBytes: '周期中继字节', resetDay: '重置日',
+    nodeGroups: '节点组', weight: '权重', onExhausted: '耗尽处理', throttleKbps: '限速 kbps' }],
+  ['文件传输', { maxFileBytes: '单文件字节', maxBatchBytes: '单批字节', uploadKbps: '上传 kbps', downloadKbps: '下载 kbps',
+    dailyFileBytes: '日文件字节', monthlyFileBytes: '月文件字节' }],
+  ['功能权限', { control: '主控', accept: '被控', input: '输入', keyboard: '键盘', mouse: '鼠标', ime: '输入法',
+    clipboardRead: '读取剪贴板', clipboardWrite: '写入剪贴板', upload: '上传', download: '下载', browse: '浏览',
+    delete: '删除', rename: '重命名', createDirectory: '新建目录', audio: '音频', hevc: 'HEVC', h264: 'H.264',
+    chroma444: '4:4:4', chroma420: '4:2:0', originalResolution: '原始分辨率', customQuality: '自定义画质',
+    customFps: '自定义帧率', share: '共享' }],
+];
+const limitEnums = {
+  onExhausted: ['deny', 'throttle', 'disconnect'], excessSessions: ['deny', 'disconnect'], excessDevices: ['deny', 'disconnect'],
+};
+function limitsEditor(limits = {}, bonus = false) {
+  return (bonus ? '<p>填写追加数值，赠送必须指定到期时间。</p>' : `<p class="muted">留空继承上层设置。数值按标注单位填写，选择无限时忽略输入框。权限可单独允许或禁止。</p>`) +
+    limitSections.filter(([section]) => !bonus || section !== '功能权限').map(([section, fields]) => `<details><summary>${section}</summary><div class="plan-grid">` +
+      Object.entries(fields).map(([key, label]) => {
+        const value = limits[key];
+        const flag = section === '功能权限' || /Enabled$|Audio$/.test(key);
+        const choices = flag ? ['true', 'false'] : limitEnums[key];
+        if (bonus && (choices || key === 'resetDay' || key === 'nodeGroups')) return '';
+        if (choices && !flag && value && !choices.includes(value)) choices.push(value);
+        if (choices) return planField(label, `<select data-limit="${key}"><option value="">继承</option>` +
+          choices.map(v => planOption(v, flag ? (v === 'true' ? '允许' : '禁止') : v, String(value))).join('') + '</select>');
+        if (key === 'nodeGroups') {
+          const mode = value === undefined ? 'inherit' : value === null ? 'all' : value.length ? 'list' : 'none';
+          return `<div>${planField('节点组', `<select id="groupMode">${[['inherit','继承'],['all','无限'],['none','禁止所有节点'],['list','仅允许指定节点组']]
+            .map(([id, name]) => planOption(id, name, mode)).join('')}</select>`)}
+            ${planField('允许列表（JSON 字符串数组）', `<input id="groupList" value="${esc(JSON.stringify(value || []))}" ${mode === 'list' ? '' : 'disabled'}>`)}</div>`;
+        }
+        return `<div>${planField(label, `<input data-limit="${key}" type="number" min="0" max="9007199254740991" placeholder="继承" value="${esc(value)}"${value === null ? ' disabled' : ''}>`)}
+          ${bonus ? '' : `<label><input type="checkbox" data-unlimited="${key}" ${value === null ? 'checked' : ''}> 无限</label>`}</div>`;
+      }).join('') + '</div></details>').join('');
+}
+planEditor.onchange = ({ target }) => {
+  if (target.id === 'groupMode') $('groupList').disabled = target.value !== 'list';
+  if (target.dataset.unlimited) planEditor.querySelector(`[data-limit="${target.dataset.unlimited}"]`).disabled = target.checked;
+};
+function readLimits() {
+  const result = {};
+  const mode = $('groupMode')?.value;
+  if (mode === 'none') result.nodeGroups = [];
+  if (mode === 'all') result.nodeGroups = null;
+  if (mode === 'list') {
+    let groups;
+    try { groups = JSON.parse($('groupList').value); } catch { groups = null; }
+    if (!Array.isArray(groups) || !groups.length || groups.some(g => typeof g !== 'string' || !g.trim()))
+      throw new Error('请填写非空节点组数组，例如 ["east","west"]，或选择禁止所有节点。');
+    result.nodeGroups = groups;
+  }
+  for (const input of $$('[data-limit]', planEditor)) {
+    const key = input.dataset.limit, value = input.value.trim();
+    if (input.disabled) result[key] = null;
+    else if (value !== '') result[key] = input.type === 'number' ? Number(value) : limitEnums[key] ? value : value === 'true';
+  }
+  return result;
+}
+
+function closePlanEditor() {
+  planEditor.replaceChildren();
+  planEditor.hidden = true;
+  planEditor.onsubmit = null;
+}
+function showPlanEditor(title, body, submit, label = '保存') {
+  planEditor.innerHTML = `<h2>${esc(title)}</h2>${body}<div class="form-row">
+    ${submit ? `<button type="submit" class="btn primary">${esc(label)}</button>` : ''}
+    ${planButton('关闭', 'close', '')}</div>`;
+  planEditor.hidden = false;
+  planEditor.onsubmit = event => {
+    event.preventDefault();
+    try { if (submit) submit(new FormData(planEditor)); } catch (error) { toast(error.message, true); }
+  };
+  planEditor.scrollIntoView({ block: 'start' });
+}
+async function applyPlan(payload, question) {
+  if (['save', 'delete', 'rollback'].includes(payload.action)) {
+    const id = payload.plan?.id || payload.planId;
+    const count = state.accounts?.users.filter(u => u.plan === id).length;
+    const pending = state.catalog.subscriptions.filter(s => s.planId === id && s.startsAt > Date.now() / 1000).length;
+    question += `\n当前生效账号：${count ?? '未知'}；待生效订阅：${pending}。`;
+    if (count || pending || count == null) question += '\n变更可能影响关联账号的权益、在线设备及进行中的会话。';
+    if (payload.plan?.isDefault || planById(id)?.isDefault || (payload.action === 'rollback' &&
+        state.catalog.history.some(h => h.planId === id && h.revision === payload.revision && h.plan.isDefault)))
+      question += '\n默认套餐变更还可能影响继承默认限制的其他账号、新账号及到期回退。';
+    if (payload.plan?.enabled === false) question += '\n停用后关联账号将使用回退套餐。';
+  }
+  if (state.busy.has('plans') || !confirm(question)) return;
+  const session = state;
+  session.busy.add('plans');
+  try {
+    await api(planPath, { method: 'POST', body: JSON.stringify(payload) });
+    if (session !== state || $('shell').hidden) return;
+    closePlanEditor();
+    toast('套餐变更已保存');
+    await Promise.all([loadPlans(), loadAccounts(), loadAudit(), refreshResources()]);
+  } catch (error) {
+    if (!error.silent) toast(error.message, true);
+  } finally { session.busy.delete('plans'); }
+}
+
+function editPlan(p = {}, copy = false) {
+  const id = copy ? '' : p.id;
+  const field = (label, key, options = '') => planField(label, `<input name="${key}" value="${esc(p[key])}" ${options}>`);
+  const check = (label, key, checked) => `<label><input type="checkbox" name="${key}" ${checked ? 'checked' : ''}> ${label}</label>`;
+  showPlanEditor(id ? '编辑套餐' : copy ? '复制套餐' : '新建套餐', `<div class="plan-grid">
+    ${planField('标识（留空自动生成）', `<input name="id" pattern="[A-Za-z0-9_\\-]{1,64}" value="${esc(id)}" ${id ? 'readonly' : ''}>`)}
+    ${field('名称', 'name', 'required maxlength="128"')}${field('描述', 'description', 'maxlength="4096"')}
+    ${planField('颜色', `<input type="color" name="color" value="${esc(p.color || '#2563eb')}">`)}
+    ${field('排序', 'sortOrder', 'type="number"')}${field('有效天数（留空长期）', 'durationDays', 'type="number" min="0" max="365000"')}
+    ${planField('到期回退', `<select name="fallbackPlanId"><option value="">默认套餐</option>${planChoices(p.fallbackPlanId, id)}</select>`)}
+    </div><div class="toolbar">${check('启用', 'enabled', p.enabled !== false)}${check('公开', 'isPublic', p.isPublic)}
+    ${check('设为默认', 'isDefault', !copy && p.isDefault)}</div>${limitsEditor(p.limits)}`, data => {
+    const plan = { id: data.get('id'), revision: id ? p.revision : 0, name: data.get('name').trim(), description: data.get('description'),
+      color: data.get('color'), sortOrder: Number(data.get('sortOrder')), durationDays: Number(data.get('durationDays')) || null,
+      fallbackPlanId: data.get('fallbackPlanId') || null, enabled: data.has('enabled'), isPublic: data.has('isPublic'),
+      isDefault: data.has('isDefault'), limits: readLimits() };
+    applyPlan({ action: 'save', plan }, `发布「${plan.name}」${plan.isDefault ? '并设为默认套餐' : ''}？`);
+  });
+}
+
+function dateField(key, label, time) {
+  const date = new Date(time * 1000);
+  const local = time ? new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 19) : '';
+  return planField(label, `<input type="datetime-local" step="1" name="${key}" value="${local}">`);
+}
+const unixTime = value => value ? Math.floor(new Date(value).getTime() / 1000) : 0;
+function openAssignment(planId, userId) {
+  const users = (state.accounts || EMPTY).users;
+  const selected = users.find(u => u.id === userId);
+  showPlanEditor('分配与订阅管理', `<div class="toolbar"><input type="search" id="planSearch" placeholder="搜索邮箱或账号标识">
+    <button class="btn" type="button" id="selectMatches">选中匹配账号</button><button class="btn" type="button" id="clearMatches">清空选择</button>
+    <span id="selectedCount"></span></div><div class="plan-users">${users.map(u => `<label><input type="checkbox" name="userIds" value="${esc(u.id)}" ${u.id === userId ? 'checked' : ''}>
+    ${esc(u.email)} · ${esc(planName(u.plan))}<span class="sub">${esc(u.id)}</span></label>`).join('')}</div>
+    <div class="plan-grid">${planField('操作', `<select name="operation"><option value="assign">分配套餐</option><option value="extend">续期</option>
+      <option value="pause">暂停</option><option value="resume">恢复</option><option value="bonus">赠送额度</option></select>`)}
+    ${planField('套餐', `<select name="planId" required>${planChoices(planId || selected?.plan)}</select>`)}
+    ${planField('到期回退', `<select name="fallbackPlanId"><option value="">跟随套餐</option>${planChoices()}</select>`)}
+    ${dateField('startsAt', '开始时间（留空立即）')}${dateField('expiresAt', '到期时间（优先于天数）')}
+    ${planField('天数（留空跟随套餐）', '<input type="number" name="days" min="1" max="365000">')}</div>
+    <div id="bonusLimits" hidden></div>`, data => {
+    const action = data.get('operation'), userIds = data.getAll('userIds');
+    if (!userIds.length) return toast('请选择账号', true);
+    const payload = { action, userIds };
+    if (action === 'assign') Object.assign(payload, { planId: data.get('planId'), fallbackPlanId: data.get('fallbackPlanId') });
+    if (action === 'bonus') {
+      payload.scope = 'user';
+      payload.limits = readLimits();
+      if (!Object.keys(payload.limits).length) return toast('请填写赠送额度', true);
+    }
+    for (const key of ['startsAt', 'expiresAt', 'days']) if (data.get(key)) payload[key] = key === 'days' ? Number(data.get(key)) : unixTime(data.get(key));
+    if (['extend', 'bonus'].includes(action) && !payload.days && !payload.expiresAt) return toast('请填写到期时间或天数', true);
+    applyPlan(payload, `确认对 ${userIds.length} 个账号执行「${operation.selectedOptions[0].text}」${action === 'assign' ? planName(payload.planId) : ''}？`);
+  }, '应用到所选账号');
+  const operation = planEditor.elements.operation;
+  operation.onchange = () => {
+    const action = operation.value;
+    for (const key of ['planId', 'fallbackPlanId', 'startsAt', 'expiresAt', 'days']) {
+      const field = planEditor.elements[key];
+      field.closest('label').hidden = field.disabled = action !== 'assign' && !(action === 'bonus' && key === 'startsAt') &&
+        !(['extend', 'bonus'].includes(action) && ['days', 'expiresAt'].includes(key));
+    }
+    $('bonusLimits').hidden = action !== 'bonus';
+    $('bonusLimits').innerHTML = action === 'bonus' ? limitsEditor({}, true) : '';
+  };
+  const boxes = $$('[name="userIds"]', planEditor);
+  const count = () => { $('selectedCount').textContent = `已选 ${Array.from(boxes).filter(b => b.checked).length} 个账号`; };
+  boxes.forEach(b => { b.onchange = count; });
+  $('planSearch').oninput = e => boxes.forEach(b => { b.parentElement.hidden = !matches(e.target.value.trim().toLowerCase(), b.parentElement.textContent); });
+  $('selectMatches').onclick = () => { boxes.forEach(b => { if (!b.parentElement.hidden) b.checked = true; }); count(); };
+  $('clearMatches').onclick = () => { boxes.forEach(b => { b.checked = false; }); count(); };
+  count();
+}
+
+function openRule(rule = {}) {
+  const users = state.accounts || EMPTY;
+  const targets = { global: [], organization: (state.planOrgs || []).map(o => [o.id, o.name]),
+    user: users.users.map(u => [u.id, u.email]), device: users.devices.map(d => [d.device_id, `${d.name} · ${d.device_id}`]) };
+  const scopes = { user: '账号', device: '设备', organization: '组织', global: '全局' };
+  showPlanEditor('限制与赠送', `<div class="plan-grid">${planField('范围', `<select name="scope">${Object.entries(scopes)
+    .map(([key, name]) => planOption(key, name, rule.scope)).join('')}</select>`)}
+    ${planField('目标', '<select name="targetId" required></select>')}
+    ${planField('类型', `<select name="operation"><option value="override">限制覆盖</option>${planOption('bonus', '赠送额度', rule.bonus ? 'bonus' : '')}</select>`)}
+    ${planField('生效项', `<select name="slot"><option value="current">当前项</option>${planOption('pending', '待生效预约', rule.pending ? 'pending' : '')}</select>`)}
+    </div><div id="ruleBody"></div>`, data => {
+    const limits = readLimits(), scope = data.get('scope'), targetId = data.get('targetId') || '';
+    const action = data.get('operation'), clear = !Object.keys(limits).length;
+    const pending = data.get('slot') === 'pending';
+    const startsAt = clear ? 0 : unixTime(data.get('startsAt'));
+    if (!clear && pending !== (startsAt > Date.now() / 1000)) return toast('预约必须指定未来时间；当前项不能设置未来时间。', true);
+    applyPlan({ action, scope, targetId, limits, pending, startsAt, expiresAt: clear ? 0 : unixTime(data.get('expiresAt')) },
+      `${clear ? '清除' : '保存'}${scopes[scope]} ${targetId} 的${pending ? '待生效预约' : '当前项'}（${action === 'bonus' ? '赠送额度' : '限制覆盖'}）？`);
+  });
+  const { scope, targetId, operation, slot } = planEditor.elements;
+  const render = () => {
+    const bonus = operation.value === 'bonus';
+    const current = state.catalog.overrides.find(r => r.scope === scope.value && r.targetId === targetId.value && !!r.bonus === bonus && !!r.pending === (slot.value === 'pending'));
+    $('ruleBody').innerHTML = `<div class="plan-grid">${dateField('startsAt', '开始时间', current?.startsAt)}${dateField('expiresAt', '到期时间', current?.expiresAt)}</div>
+      <p>清空所有限制后保存可移除此规则。切换目标会重新载入已保存的设置。</p>${limitsEditor(current?.limits, bonus)}`;
+  };
+  scope.onchange = () => {
+    targetId.closest('label').hidden = targetId.disabled = scope.value === 'global';
+    targetId.innerHTML = targets[scope.value].map(([id, name]) => planOption(id, name, rule.targetId || $('resourceUser').value)).join('');
+    render();
+  };
+  targetId.onchange = operation.onchange = slot.onchange = render;
+  scope.onchange();
+}
+
+$('view-plans').addEventListener('click', event => {
+  const target = event.target.closest('[data-plan-op]');
+  if (!target || state.busy.has('plans')) return;
+  const { planOp, id } = target.dataset;
+  if (planOp === 'close') return closePlanEditor();
+  if (!state.catalog) return toast('请先加载套餐列表', true);
+  const p = planById(id);
+  switch (planOp) {
+    case 'new': return editPlan();
+    case 'copy': return editPlan(p, true);
+    case 'edit': return editPlan(p);
+    case 'assign': return openAssignment(id);
+    case 'subscriber': return openAssignment('', id);
+    case 'override': return openRule();
+    case 'rule': return openRule(state.catalog.overrides[Number(id)]);
+    case 'default': return applyPlan({action: 'save', plan: {...p, isDefault: true}}, `设「${p.name}」为默认套餐？`);
+    case 'toggle': return applyPlan({action: 'save', plan: {...p, enabled: !p.enabled}}, `${p.enabled ? '停用' : '启用'}「${p.name}」？`);
+    case 'delete': return showPlanEditor('删除并迁移 · ' + p.name, planField('迁移到', `<select name="replacement" required><option value="">请选择</option>${planChoices('', id)}</select>`),
+      data => applyPlan({ action: 'delete', planId: id, fallbackPlanId: data.get('replacement') }, `删除「${p.name}」并迁移至「${planName(data.get('replacement'))}」？`), '确认删除并迁移');
+    case 'history': {
+      const versions = state.catalog.history.filter(h => h.planId === id);
+      return showPlanEditor('版本历史 · ' + p.name, versions.map(h => planDetails(`v${h.revision} · ${planDate(h.createdAt)}`, h.plan)).join('') +
+        planField('回滚到', `<select name="revision" required><option value="">请选择</option>${versions.filter(h => h.revision !== p.revision).map(h => planOption(h.revision, 'v' + h.revision)).join('')}</select>`),
+        data => applyPlan({ action: 'rollback', planId: id, revision: Number(data.get('revision')) }, `将「${p.name}」回滚至 v${data.get('revision')}？`), '回滚并发布');
+    }
+    case 'audit':
+      lists.audit.page = 0;
+      lists.audit.kind = document.querySelector('[data-filter="audit.kind"]').value = 'plan';
+      lists.audit.query = document.querySelector('[data-filter="audit.query"]').value = '';
+      state.audit = null;
+      setTab('audit');
+  }
+});
 
 const saved = storedKey();
 if (saved) {

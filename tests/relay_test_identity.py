@@ -33,7 +33,17 @@ class HostIdentity:
     def registration(self, base, cert):
         credential = struct.pack("<BQH", 2, int(time.time()), len(cert)) + cert
         message = base + credential + os.urandom(16)
+        return self.sign(message)
+
+    def sign(self, message):
         signature = ctypes.create_string_buffer(64)
         if self.sodium.crypto_sign_detached(signature, None, message, len(message), self._secret) != 0:
-            raise RuntimeError("could not sign test host registration")
+            raise RuntimeError("could not sign test host message")
         return message + signature.raw
+
+    def verify(self, message, public_key):
+        if len(message) < 64 or len(public_key) != 32:
+            return False
+        verify = self.sodium.crypto_sign_verify_detached
+        verify.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_ulonglong, ctypes.c_char_p]
+        return verify(message[-64:], message[:-64], len(message) - 64, public_key) == 0

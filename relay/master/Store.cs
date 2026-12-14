@@ -20,6 +20,8 @@ using System.Data.Common;
 using System.Net.Sockets;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 
 namespace Remoteflash.Master;
@@ -27,13 +29,24 @@ namespace Remoteflash.Master;
 public sealed class Store : IDisposable
 {
     /// <summary>
-    /// Version of the model in Database.cs. A database created by an older
-    /// master is refused instead of being opened against a model it does not
-    /// match; this master does not migrate an existing database.
+    /// Version 3 persists lease billing and host confirmation across restarts.
     /// </summary>
-    public const int SchemaVersion = 1;
+    public const int SchemaVersion = 3;
 
     private readonly object _gate = new();
+    private Action<MasterDbContext>? _planAudit;
+
+    internal T WithPlanAudit<T>(AccountService account, Action<MasterDbContext> audit, Func<T> apply)
+    {
+        lock (account.ResourceGate)
+        lock (_gate)
+        {
+            if (_planAudit != null) throw new InvalidOperationException("Nested plan audit");
+            _planAudit = audit;
+            try { return apply(); }
+            finally { _planAudit = null; }
+        }
+    }
     private readonly DbContextOptions<MasterDbContext> _options;
     private readonly IDeploymentLock _deploymentLock;
     private readonly string _label;
@@ -120,7 +133,7 @@ public sealed class Store : IDisposable
         try
         {
             using var context = new MasterDbContext(options);
-            if (!context.Database.EnsureCreated())
+            if (!EnsureDeploymentCreated(context))
             {
                 DeploymentRow? marker;
                 try
@@ -141,9 +154,55 @@ public sealed class Store : IDisposable
                 {
                     throw new InvalidOperationException($"{label} database belongs to a different deployment");
                 }
-                if (marker.SchemaVersion != SchemaVersion)
-                {
+                if (marker.SchemaVersion is < 1 or > SchemaVersion)
                     throw new InvalidOperationException($"unsupported {label} schema version {marker.SchemaVersion}");
+                // Early v2 deployments may already have one or both resource tables.
+                // Never issue CREATE (even IF NOT EXISTS) on a complete read-only schema.
+                var tables = context.Database.SqlQueryRaw<string>(context.Database.IsSqlite()
+                    ? "SELECT name AS \"Value\" FROM main.sqlite_schema WHERE type='table'"
+                    : "SELECT tablename::text AS \"Value\" FROM pg_catalog.pg_tables WHERE schemaname=current_schema()")
+                    .ToHashSet(StringComparer.Ordinal);
+                if (marker.SchemaVersion < SchemaVersion || !tables.Contains("rf_resource_usage") || !tables.Contains("rf_resource_deliveries"))
+                {
+                    using var upgrade = context.Database.BeginTransaction();
+                    if (!tables.Contains("rf_resource_usage"))
+                        context.Database.ExecuteSqlRaw("""
+                            CREATE TABLE rf_resource_usage (
+                                actor TEXT NOT NULL, org TEXT NOT NULL, day BIGINT NOT NULL,
+                                seconds_used BIGINT NOT NULL, relay_bytes BIGINT NOT NULL, reserved BIGINT NOT NULL,
+                                PRIMARY KEY(actor, org, day))
+                            """);
+                    if (!tables.Contains("rf_resource_deliveries"))
+                        context.Database.ExecuteSqlRaw("""
+                            CREATE TABLE rf_resource_deliveries (
+                                device TEXT NOT NULL PRIMARY KEY, owner TEXT NOT NULL, revision BIGINT NOT NULL,
+                                sent BIGINT NOT NULL, ack BIGINT NULL, status INTEGER NULL)
+                            """);
+                    if (marker.SchemaVersion < SchemaVersion)
+                    {
+                        if (!tables.Contains("plan_entries"))
+                            context.Database.ExecuteSqlRaw("CREATE TABLE plan_entries (entry_key text PRIMARY KEY, entry_value text NOT NULL)");
+                        var columns = context.Database.SqlQueryRaw<string>(context.Database.IsSqlite()
+                            ? "SELECT name AS \"Value\" FROM pragma_table_info('enterprise_session_leases')"
+                            : "SELECT column_name::text AS \"Value\" FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='enterprise_session_leases'")
+                            .ToHashSet(StringComparer.Ordinal);
+                        if (!columns.Contains("billed_until"))
+                        {
+                            context.Database.ExecuteSqlRaw("ALTER TABLE enterprise_session_leases ADD COLUMN billed_until BIGINT NOT NULL DEFAULT 0");
+                            context.Database.ExecuteSqlRaw("UPDATE enterprise_session_leases SET billed_until=expires");
+                        }
+                        // Pre-upgrade tickets have no activation record. Conservatively
+                        // reserve their slots until confirmation or the signed deadline.
+                        if (!columns.Contains("host_active"))
+                        {
+                            context.Database.ExecuteSqlRaw("ALTER TABLE enterprise_session_leases ADD COLUMN host_active BOOLEAN NOT NULL DEFAULT FALSE");
+                            context.Database.ExecuteSqlRaw("UPDATE enterprise_session_leases SET host_active=TRUE");
+                        }
+                        if (!columns.Contains("host_ended"))
+                            context.Database.ExecuteSqlRaw("ALTER TABLE enterprise_session_leases ADD COLUMN host_ended BOOLEAN NOT NULL DEFAULT FALSE");
+                        context.Deployments.ExecuteUpdate(set => set.SetProperty(row => row.SchemaVersion, SchemaVersion));
+                    }
+                    upgrade.Commit();
                 }
             }
             else
@@ -177,12 +236,38 @@ public sealed class Store : IDisposable
         }
     }
 
+    private static bool EnsureDeploymentCreated(MasterDbContext context)
+    {
+        if (!context.Database.IsNpgsql()) return context.Database.EnsureCreated();
+        // Npgsql EnsureCreated/HasTables checks the entire database, including
+        // other deployments' schemas. Our deployment lock and search_path are
+        // schema-scoped, so inspect only the pinned schema before creating.
+        // Any existing relation still requires a valid deployment marker.
+        bool occupied = context.Database.SqlQueryRaw<int>("""
+            SELECT 1 AS "Value" FROM pg_catalog.pg_class AS c
+            JOIN pg_catalog.pg_namespace AS n ON n.oid=c.relnamespace
+            WHERE n.nspname=current_schema() AND c.relkind IN ('r','p','v','m','f','S')
+            LIMIT 1
+            """).Any();
+        if (occupied) return false;
+        context.GetService<IRelationalDatabaseCreator>().CreateTables();
+        return true;
+    }
+
     /// <summary>
     /// Runs one operation in its own transaction. The operation flushes what
     /// it needs with SaveChanges; whatever it left pending is flushed here
     /// before the commit.
     /// </summary>
     internal T EnterpriseTransaction<T>(Func<MasterDbContext, T> operation)
+        => Transaction(operation, planCommit: false);
+
+    // Only PlanService.Commit may consume the audit callback. Validation and
+    // snapshot reads can open ordinary transactions before that commit.
+    internal T PlanCommitTransaction<T>(Func<MasterDbContext, T> operation)
+        => Transaction(operation, planCommit: true);
+
+    private T Transaction<T>(Func<MasterDbContext, T> operation, bool planCommit)
     {
         lock (_gate)
         {
@@ -190,6 +275,13 @@ public sealed class Store : IDisposable
             using var transaction = context.Database.BeginTransaction();
             T result = operation(context);
             context.SaveChanges();
+            if (planCommit && _planAudit != null)
+            {
+                var audit = _planAudit;
+                _planAudit = null;
+                audit(context);
+                context.SaveChanges();
+            }
             transaction.Commit();
             return result;
         }
@@ -443,6 +535,20 @@ public sealed class Store : IDisposable
             transaction.Commit();
         }
     }
+
+    internal void DeleteAccountDevice(string id, long cutoff) => EnterpriseTransaction(db =>
+    {
+        db.Devices.Where(d => d.DeviceId == id).ExecuteDelete();
+        db.DeviceAccess.Where(d => d.Device == id).ExecuteDelete();
+        db.DeviceControls.Where(d => d.Device == id).ExecuteDelete();
+        db.SessionLeases.Where(l => l.Device == id).ExecuteDelete();
+        var revocation = db.Revocations.Find("device", id);
+        if (revocation == null) db.Revocations.Add(new RevocationRow { Kind = "device", Key = id, Cutoff = cutoff });
+        else revocation.Cutoff = cutoff;
+        string rule = $"rule:device:{id}:override", bonus = $"rule:device:{id}:bonus";
+        db.PlanEntries.Where(e => e.Key == rule || e.Key == bonus || e.Key == rule + ":pending" || e.Key == bonus + ":pending").ExecuteDelete();
+        return db.Database.ExecuteSql($"DELETE FROM rf_resource_deliveries WHERE device={id}");
+    });
 
     private static IEnumerable<RevocationRow> RevocationRows(string kind, Dictionary<string, long> entries) =>
         entries.Select(entry => new RevocationRow { Kind = kind, Key = entry.Key, Cutoff = entry.Value });

@@ -190,15 +190,20 @@ inline constexpr uint8_t kChromaCapYuv444 = 1 << 1;
 inline constexpr uint8_t kChromaCapGray = 1 << 2;
 
 // Host -> client after SessionOpen: the encoder/capture ceilings the client
-// picks its requirements within. maxFps 0 = the host sets no cap; maxBitrate 0
-// = no fixed host ceiling (the adaptive controller follows the client's cap).
+// picks its requirements within. Zero maxFps or maxVideoKbps means no fixed cap.
+// maxBitrateMbps is only an integer menu hint, never the exact rate.
+inline constexpr uint8_t kMediaOriginal = 1 << 0;
+inline constexpr uint8_t kMediaCustomQuality = 1 << 1;
+inline constexpr uint8_t kMediaCustomFps = 1 << 2;
 struct MediaInfoMsg {
     uint8_t codecCaps = 0;
     uint8_t chromaCaps = 0;
     uint16_t maxFps = 0;
     uint16_t maxBitrateMbps = 0;
+    uint32_t maxVideoKbps = 0;
+    uint8_t policyOptions = kMediaOriginal | kMediaCustomQuality | kMediaCustomFps;
 };
-inline constexpr size_t kMediaInfoBodySize = 6;
+inline constexpr size_t kMediaInfoBodySize = 11;
 
 // Host -> client runtime metadata shown in the HUD. Each field is a short
 // UTF-8 string length-prefixed with a u8 (capped at kHostInfoMaxFieldBytes).
@@ -1252,12 +1257,12 @@ inline bool parseSessionConfig(std::span<const uint8_t> msg, SessionConfigMsg& o
 
 inline size_t buildMediaInfo(std::span<uint8_t> out, const MediaInfoMsg& m) {
     return protocol_detail::writeFields(out, ReliableApp::MediaInfo, m.codecCaps, m.chromaCaps, m.maxFps,
-                                        m.maxBitrateMbps);
+                                        m.maxBitrateMbps, m.maxVideoKbps, m.policyOptions);
 }
 
 inline bool parseMediaInfo(std::span<const uint8_t> msg, MediaInfoMsg& out) {
     return protocol_detail::readTaggedBody<kMediaInfoBodySize>(msg, out.codecCaps, out.chromaCaps, out.maxFps,
-                                                               out.maxBitrateMbps);
+                                                               out.maxBitrateMbps, out.maxVideoKbps, out.policyOptions);
 }
 
 inline size_t buildHostInfo(std::span<uint8_t> out, const HostInfoMsg& m) {

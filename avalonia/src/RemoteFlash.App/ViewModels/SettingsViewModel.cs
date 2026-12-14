@@ -21,9 +21,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         _account = new AccountApi(() => Main.Settings.AppProxy);
         _accountTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
         _accountTimer.Tick += async (_, _) => await RefreshManagedLeasesAsync();
-        // The device policy is only polled while this computer controls others,
-        // so a revoked permission ends the session instead of lingering until
-        // the next connect attempt.
+        // Refresh account and device policy even between sessions.
         _policyTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(60) };
         _policyTimer.Tick += async (_, _) => await RefreshDevicePolicyTickAsync();
     }
@@ -256,12 +254,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(AccountPlanLabel))]
     private string _accountPlan = "";
-    public string AccountPlanLabel => AccountPlan switch
-    {
-        "free" => Strings.FreePlan,
-        "pro" => Strings.ProPlan,
-        _ => AccountPlan,
-    };
+    public string AccountPlanLabel => AccountDetails?.Name ?? AccountPlan;
     [ObservableProperty] private bool _accountBusy;
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowHostRegistration), nameof(ShowAccountDevices), nameof(CanControlOthers),
@@ -315,10 +308,10 @@ public sealed partial class SettingsViewModel : ObservableObject
     /// Whether this computer may remote other computers. The server decides
     /// through the device policy; signing in is still required on top of it.
     /// </summary>
-    public bool CanControlOthers => !IsEnterprise || (ServerAllowControl && AccountSignedIn);
+    public bool CanControlOthers => !IsEnterprise || (ServerAllowControl && AccountSignedIn && AccountDetails?.Control != false);
 
     public string ControlPolicyText => !IsEnterprise ? ""
-        : !ServerAllowControl ? Strings.ControlPolicyControlledOnly
+        : !ServerAllowControl || AccountDetails?.Control == false ? Strings.ControlPolicyControlledOnly
         : AccountSignedIn ? Strings.ControlPolicyMayControl : Strings.ControlPolicySignInRequired;
     public string ServiceConnectionLabel => IsEnterprise ? Strings.ConnectViaEnterpriseService : Strings.ConnectViaRelayService;
     public string SharingServerHeading => !UseServer ? Strings.JoinAServer
@@ -409,6 +402,7 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     partial void OnRelayAddressChanged(string value)
     {
+        ResetPlans();
         var configured = ConfiguredServer;
         var newScope = configured.CredentialScope;
         if (_relayKeyScope != newScope && _settingsLoaded)
@@ -476,7 +470,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     {
         RefreshProxyRoute();
         _ = RefreshHostEnrollmentAsync();
-        _ = RefreshDevicePolicyAsync();
+        if (IsEnterprise && RelayEnabled) StartPolicyRefresh();
     }
 
     internal void RefreshProxyRoute()
@@ -491,16 +485,22 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     internal void StartPolicyRefresh() => _policyTimer.Start();
 
-    internal void StopPolicyRefresh() => _policyTimer.Stop();
+    internal void StopPolicyRefresh()
+    {
+        _policyTimer.Stop();
+        ++_planGeneration;
+        ++_accountQuery;
+    }
 
     private async Task RefreshDevicePolicyTickAsync()
     {
-        if (Main.Sessions.Count == 0 || !IsEnterprise)
+        if (!IsEnterprise || !RelayEnabled)
         {
             _policyTimer.Stop();
             return;
         }
-        await RefreshDevicePolicyAsync();
+        if (DeploymentId.Length == 0) await RefreshCapabilitiesAsync();
+        else await RefreshPlansAsync();
     }
 
     [RelayCommand]
@@ -545,6 +545,7 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     private void ApplyCapabilities(MasterCapabilities? capabilities)
     {
+        if (DeploymentId.Length > 0 && DeploymentId != capabilities?.DeploymentId) ResetPlans();
         _capabilities = capabilities;
         OnPropertyChanged(nameof(DeploymentId));
         NotifyCapabilityChanged();
@@ -561,6 +562,11 @@ public sealed partial class SettingsViewModel : ObservableObject
             SaveSettings();
         }
         Main.DeviceList.RefreshDeviceEntries();
+        if (IsEnterprise && DeploymentId.Length > 0)
+        {
+            StartPolicyRefresh();
+            _ = RefreshPlansAsync();
+        }
     }
 
     partial void OnRelayLinkInputChanged(string value)
@@ -718,31 +724,48 @@ public sealed partial class SettingsViewModel : ObservableObject
     {
         if (!IsEnterprise || !Main.Sharing.CanShareHost || AccountServer.Length == 0)
             return;
-        var status = await Main.Sharing.Hosting.ReadAccountStatusAsync();
-        if (!status.Enrolled || status.RefreshToken.Length == 0)
-            return;
-        var hostKey = await Main.Sharing.Hosting.ReadHostPublicKeyAsync();
-        if (hostKey is null)
-            return;
         var origin = AccountServer;
+        var deployment = DeploymentId;
+        var generation = ++_planGeneration;
+        bool Current() => generation == _planGeneration && origin == AccountServer && deployment == DeploymentId &&
+            EnrollmentMatchesServer(ConnectionMode, Main.Settings.HostEnrollmentDeploymentId, deployment);
+        if (!Current()) return;
+        var status = await Main.Sharing.Hosting.ReadAccountStatusAsync();
+        if (!Current()) return;
+        if (!status.Enrolled || status.RefreshToken.Length == 0)
+        {
+            DeviceDetails = null;
+            return;
+        }
+        if (status.CertExpiresAt <= DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds() && !AccountHostBusy)
+            await RefreshHostCertificateAsync();
+        var hostKey = await Main.Sharing.Hosting.ReadHostPublicKeyAsync();
+        if (hostKey is null || !Current())
+            return;
         try
         {
             var policy = await _account.DevicePolicyAsync(origin, status.DeviceId, status.RefreshToken, hostKey);
-            if (origin != AccountServer)
+            if (!Current())
                 return;
-            await Dispatcher.UIThread.InvokeAsync(() =>
+            DeviceDetails = PlanDetails.Read(policy.ResourcePolicy, policy.Usage);
+            if (DeviceDetails is null) DevicePlanError = Strings.AccountServerInvalidResponse;
+            var allowed = policy.AllowControl && DeviceDetails?.Control != false;
+            if (ServerAllowControl != allowed || policy.Organization.Length > 0 && JoinedOrganization != policy.Organization)
             {
-                ServerAllowControl = policy.AllowControl;
-                if (policy.Organization.Length > 0)
-                    JoinedOrganization = policy.Organization;
+                ServerAllowControl = allowed;
+                if (policy.Organization.Length > 0) JoinedOrganization = policy.Organization;
                 SaveSettings();
-            });
-            if (!policy.AllowControl)
+            }
+            if (!allowed)
                 await EndOutboundSessionsAsync(Strings.ControlPolicyControlledOnly);
         }
-        catch (AccountException)
+        catch (AccountException error)
         {
-            // Keep the last known policy when the server cannot be reached.
+            if (Current()) DevicePlanError = error.Message;
+        }
+        catch (Exception error) when (error is InvalidOperationException or System.Text.Json.JsonException)
+        {
+            if (Current()) DevicePlanError = Strings.AccountServerInvalidResponse;
         }
     }
 
@@ -984,19 +1007,88 @@ public sealed partial class SettingsViewModel : ObservableObject
                     : Main.Settings.AccountDeploymentId != DeploymentId
                         ? EnterpriseFailure.SignInRequired : EnterpriseFailure.None;
 
-    internal async Task<(ManagedSessionGrant? Grant, EnterpriseFailure Failure)> GetManagedGrantAsync(
-        string deviceId, byte[] controller, string sessionId)
+    // UI-thread owned. A scope survives removal of a session tab while its
+    // grant request or best-effort release is still on the wire.
+    internal sealed class LeaseScope(string server, string deployment, string token)
+    {
+        private readonly HashSet<Task> _pending = [];
+        internal readonly HashSet<ManagedSessionGrant> Owners = new(ReferenceEqualityComparer.Instance);
+        internal bool Draining { get; set; }
+        internal bool Matches(string origin, string id, string principal) =>
+            server == origin && deployment == id && token == principal;
+
+        internal async Task TrackAsync(Task operation)
+        {
+            _pending.Add(operation);
+            try { await operation; }
+            finally { _pending.Remove(operation); }
+        }
+
+        internal async Task DrainAsync()
+        {
+            // Also cover the gap between grant allocation and the awaiting
+            // connection adopting its owner (including a removed tab).
+            foreach (var owner in Owners.ToArray()) owner.Release();
+            // A late initial grant can enqueue its release during this await.
+            while (_pending.Count != 0)
+            {
+                var batch = _pending.ToArray();
+                await Task.WhenAll(batch);
+                _pending.ExceptWith(batch);
+            }
+        }
+    }
+
+    private LeaseScope? _leaseScope;
+    internal LeaseScope? CurrentLeaseScope()
+    {
+        if (EnterpriseConnectionFailure != EnterpriseFailure.None || _loggingOut) return null;
+        if (_leaseScope?.Matches(AccountServer, DeploymentId, _accountToken) != true)
+            _leaseScope = new(AccountServer, DeploymentId, _accountToken);
+        return _leaseScope;
+    }
+
+    private bool _loggingOut;
+    internal Task<(ManagedSessionGrant? Grant, EnterpriseFailure Failure)> GetManagedGrantAsync(
+        LeaseScope scope, string deviceId, byte[] controller, string sessionId)
+    {
+        if (scope.Draining || scope != CurrentLeaseScope())
+            return Task.FromResult<(ManagedSessionGrant?, EnterpriseFailure)>((null, EnterpriseFailure.SignInRequired));
+        var request = RequestManagedGrantAsync(scope, deviceId, controller, sessionId);
+        _ = scope.TrackAsync(request);
+        return request;
+    }
+
+    private async Task<(ManagedSessionGrant? Grant, EnterpriseFailure Failure)> RequestManagedGrantAsync(
+        LeaseScope scope, string deviceId, byte[] controller, string sessionId)
     {
         var server = AccountServer;
         var deployment = DeploymentId;
         var principal = _accountToken;
         if (EnterpriseConnectionFailure is var readiness && readiness != EnterpriseFailure.None)
             return (null, readiness);
-        bool IsCurrent() => server == AccountServer && deployment == DeploymentId && principal == _accountToken;
+        bool IsCurrent() => !scope.Draining && scope == _leaseScope && scope.Matches(AccountServer, DeploymentId, _accountToken);
         try
         {
             var grant = await _account.SessionGrantAsync(server, principal, deviceId, controller, sessionId);
-            return IsCurrent() ? (grant, EnterpriseFailure.None) : (null, EnterpriseFailure.SetupRequired);
+            // Only a fresh allocation owns the slot. A late renewal must never
+            // release a still-active session. Pin both origin and principal.
+            if (sessionId.Length == 0)
+            {
+                var id = grant.SessionId;
+                scope.Owners.Add(grant);
+                grant.BindRelease(() =>
+                {
+                    scope.Owners.Remove(grant);
+                    if (server == AccountServer && deployment != DeploymentId) return;
+                    _ = scope.TrackAsync(_account.ReleaseGrantAsync(server, principal, id));
+                });
+            }
+            else if (grant.SessionId != sessionId)
+                return (null, EnterpriseFailure.LeaseEnded);
+            if (IsCurrent()) return (grant, EnterpriseFailure.None);
+            grant.Release();
+            return (null, EnterpriseFailure.SetupRequired);
         }
         catch (AccountException error)
         {
@@ -1116,6 +1208,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             AccountStatus = Strings.Format(success, login.Email, AccountPlanLabel);
             Main.Settings.AccountServerAddress = AccountServer;
             Main.Settings.AccountDeploymentId = deployment;
+            _ = RefreshPlansAsync();
             SaveSettings();
             await RefreshAccountDevicesAsync();
         }
@@ -1130,22 +1223,52 @@ public sealed partial class SettingsViewModel : ObservableObject
         }
     }
 
+    internal static bool CanLogoutSavedAccount(string savedOrigin, string configuredOrigin,
+        string savedDeployment, string? confirmedDeployment) =>
+        savedOrigin.Length > 0 && string.Equals(savedOrigin, configuredOrigin, StringComparison.OrdinalIgnoreCase) &&
+        (confirmedDeployment is null || savedDeployment == confirmedDeployment && confirmedDeployment.Length > 0);
+
     [RelayCommand]
     private async Task LogoutAccountAsync()
     {
         if (AccountBusy)
             return;
+        // Credentials belong to this saved origin even before /v1/meta returns.
+        var server = Main.Settings.AccountServerAddress;
+        var deployment = Main.Settings.AccountDeploymentId;
+        var principal = _accountToken;
+        var scope = _leaseScope;
+        _loggingOut = true;
         AccountBusy = true;
         try
         {
+            if (scope != null && scope.Matches(server, deployment, principal))
+            {
+                scope.Draining = true;
+                var closing = Main.Sessions.ToArray().Select(session => session.EndLeaseScopeAsync(scope)).ToArray();
+                try
+                {
+                    await Task.WhenAll(Task.WhenAll(closing), scope.DrainAsync()).WaitAsync(TimeSpan.FromSeconds(4));
+                }
+                catch (Exception error) when (error is TimeoutException or OperationCanceledException or
+                    AccountException or HttpRequestException or IOException)
+                {
+                    // Outstanding leases expire on the master; logout must still proceed.
+                }
+            }
             try
             {
-                await _account.LogoutAsync(AccountServer, _accountToken);
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                if (string.Equals(server, Main.Settings.AccountServerAddress, StringComparison.OrdinalIgnoreCase) &&
+                    deployment == Main.Settings.AccountDeploymentId && principal == _accountToken &&
+                    CanLogoutSavedAccount(server, AccountServer, deployment, _capabilities is null ? null : DeploymentId))
+                    await _account.LogoutAsync(server, principal, timeout.Token);
             }
-            catch (AccountException)
+            catch (Exception error) when (error is AccountException or OperationCanceledException or HttpRequestException or IOException)
             {
                 // Local state is cleared even when the server is unreachable.
             }
+            if (principal != _accountToken) return;
             ClearAccountCredentials();
             AccountSignedIn = false;
             AccountPlan = "";
@@ -1153,10 +1276,11 @@ public sealed partial class SettingsViewModel : ObservableObject
             AccountStatus = Strings.SignedOut;
             Main.Settings.AccountServerAddress = "";
             SaveSettings();
-            await EndAccountSessionAsync(Strings.SignedOutSessionEnded);
         }
         finally
         {
+            if (_leaseScope == scope) _leaseScope = null;
+            _loggingOut = false;
             AccountBusy = false;
         }
     }
@@ -1196,7 +1320,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             AccountHostRegistrationText = Strings.ThisComputerIsNotEnrolled;
             return;
         }
-        var expiry = _hostEnrollment.CertExpiresAt > 0
+        var expiry = _hostEnrollment.CertExpiresAt is > 0 and <= 253402300799
             ? DateTimeOffset.FromUnixTimeSeconds(_hostEnrollment.CertExpiresAt).LocalDateTime.ToString("g", CultureInfo.CurrentCulture)
             : Strings.Unknown;
         AccountHostRegistrationText = Strings.Format(Strings.CertificateExpiry, _hostEnrollment.DeviceId, expiry);
@@ -1238,11 +1362,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     [RelayCommand]
     private Task RefreshHostCertificateAsync() => RunHostEnrollmentAsync(async () =>
     {
-        if (!AccountSignedIn)
-        {
-            AccountStatus = Strings.SignInToYourAccountFirst;
-            return;
-        }
+        // Renewal authenticates with the enrolled device, including v1 migration.
         await RefreshHostEnrollmentAsync();
         var enrollment = _hostEnrollment;
         var origin = AccountServer;
@@ -1270,6 +1390,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         AccountStatus = Strings.RefreshingDeviceCertificate;
         var refreshed = await _account.RefreshCertAsync(
             origin, enrollment.DeviceId, enrollment.RefreshToken, hostKey);
+        if (refreshed.DeviceId != enrollment.DeviceId) throw new AccountException(Strings.InvalidDeviceCertificate);
         if (origin != AccountServer || deployment != DeploymentId || mode != ConnectionMode ||
             !await WriteHostCertificateAsync(refreshed.Cert, refreshed.DeviceId, enrollment.RefreshToken))
             return;
@@ -1328,6 +1449,9 @@ public sealed partial class SettingsViewModel : ObservableObject
         }
 
         Main.Settings.HostEnrollmentDeploymentId = "";
+        ++_planGeneration;
+        DeviceDetails = null;
+        DevicePlanError = "";
         SaveHostEnrollment(HostEnrollmentStatus.None);
         if (unlink != EnrollmentUnlink.MigratedLocalOnly)
             await RefreshAccountDevicesAsync();

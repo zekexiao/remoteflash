@@ -1,5 +1,11 @@
 name: remoteflash-enterprise
 
+# Upgrade master, all forwarders, hosts and controllers together. Managed Register
+# uses a v2 identity certificate (138 bytes, 275 bytes including proof and headers).
+# Renew existing certificates using the stored device credentials before sharing.
+# Both UDP and TCP require authenticated credit-capable Hello v2 and v2 Bind MACs.
+# Stop legacy workers before upgrading. All nodes below share forwarder_secret.
+
 x-relay: &relay
   build:
     context: .

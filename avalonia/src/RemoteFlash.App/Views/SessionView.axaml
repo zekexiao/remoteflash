@@ -43,7 +43,7 @@
             <!-- The desktop browses the host's files in its own window; the
                  phone hosts the same page inside the session page. -->
             <Button Classes="chrome" Content="{x:Static loc:Strings.FileTransfer}" Click="OpenFileTransfer_Click"
-                    IsEnabled="{Binding SessionConnected}" />
+                    IsEnabled="{Binding CanBrowseFiles}" />
             <Button Classes="chrome" Content="{x:Static loc:Strings.TakeControl}" Click="TakeControl_Click"
                     IsVisible="{Binding WatchMode}" />
             <Button Name="MoreButton" Classes="chrome" Click="More_Click">
@@ -114,6 +114,10 @@
       <!-- On-screen PC keyboard / shortcuts panel. Living in its own row keeps
            the video viewport above it instead of covering the picture. -->
       <StackPanel Grid.Row="4">
+        <Border Background="{DynamicResource SessionBarBrush}" Padding="12,5"
+                IsVisible="{Binding RestrictionText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+          <TextBlock Text="{Binding RestrictionText}" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource SessionTextBrush}" />
+        </Border>
         <Border Background="{DynamicResource SessionBarBrush}" Padding="12,6" IsVisible="{Binding VirtualDisplayVisible}">
           <StackPanel Spacing="4">
             <WrapPanel>
@@ -133,15 +137,15 @@
       <Border Grid.Row="5" IsVisible="{Binding ShowMobileToolbar}" Background="{DynamicResource SessionBarBrush}"
               BorderBrush="{DynamicResource SessionHairlineBrush}" BorderThickness="0,1,0,0" Padding="6">
         <Grid ColumnDefinitions="*,*,*,*,*">
-          <Button Grid.Column="0" Classes="chrome" Content="{x:Static loc:Strings.Keyboard}" Click="Keyboard_Click"
+          <Button Grid.Column="0" Classes="chrome" Content="{x:Static loc:Strings.Keyboard}" Click="Keyboard_Click" IsEnabled="{Binding CanUseIme}"
                   HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
-          <Button Grid.Column="1" Classes="chrome" Content="{x:Static loc:Strings.FullKeyboard}" Click="FullKeyboard_Click"
+          <Button Grid.Column="1" Classes="chrome" Content="{x:Static loc:Strings.FullKeyboard}" Click="FullKeyboard_Click" IsEnabled="{Binding CanUseKeyboard}"
                   HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
-          <Button Grid.Column="2" Classes="chrome" Content="{x:Static loc:Strings.Shortcuts}" Click="Shortcuts_Click"
+          <Button Grid.Column="2" Classes="chrome" Content="{x:Static loc:Strings.Shortcuts}" Click="Shortcuts_Click" IsEnabled="{Binding CanUseKeyboard}"
                   HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
           <Button Grid.Column="3" Classes="chrome" Content="{x:Static loc:Strings.Clipboard}" Click="More_Click"
                   HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
-          <Button Grid.Column="4" Classes="chrome" Content="{x:Static loc:Strings.Files}" Click="SendFile_Click"
+          <Button Grid.Column="4" Classes="chrome" Content="{x:Static loc:Strings.Files}" Click="SendFile_Click" IsEnabled="{Binding CanSendFiles}"
                   HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
         </Grid>
       </Border>

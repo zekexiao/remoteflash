@@ -27,6 +27,9 @@ public static class Wire
     public const int SignatureSize = 64;
     public const int RegisterProofSize = RegisterProofNonceSize + SignatureSize; // 80
     public const int RegisterAckSize = HeaderSize + 1;                            // 6
+    public const int ResourcePolicyAckSize = 87;
+    public const int SessionStateSignedSize = 39;
+    public const int SessionStateSize = SessionStateSignedSize + SignatureSize;
     public const int LookupIdSize = HeaderSize + IdSize;                          // 14
     public const int LookupReplySize = HeaderSize + 1;                            // 6
     public const int LookupReplyOkSize = HeaderSize + 1 + TokenSize + 6 + IdentityKeySize; // 60
@@ -41,16 +44,16 @@ public static class Wire
 
     public const int AuthHeaderSize = 1 + 8 + 2;        // 11
 
-    public const int DeviceCertType = 1;
-    public const int DeviceCertSignedSize = 1 + IdSize + IdentityKeySize + 16 + 8 + 8 + 2; // 76
-    public const int DeviceCertSize = DeviceCertSignedSize + SignatureSize;                // 140
+    public const int DeviceCertType = 2;
+    public const int DeviceCertSignedSize = 1 + IdSize + IdentityKeySize + 16 + 8 + 8; // 74
+    public const int DeviceCertSize = DeviceCertSignedSize + SignatureSize;                // 138
 
     public const int ForwarderHelloSize = HeaderSize + 2 + 4 + 8 + 32; // 51
     public const int ForwarderHelloTimestampOffset = HeaderSize + 6;   // 11
     public const int ForwarderHelloMacOffset = ForwarderHelloTimestampOffset + 8; // 19
-    // Optional extension after the base hello: version, u16 BE load, region
+    // Mandatory credit-capable extension: version, u16 BE load, region
     // length, region, HMAC over everything after the type byte before it.
-    public const byte ForwarderHelloExtVersion = 1;
+    public const byte ForwarderHelloExtVersion = 2;
     public const int MaxRegionSize = 32;
     public const int ForwarderHelloExtMinSize = ForwarderHelloSize + 4 + 32; // 87
     public const int ForwarderHelloExtMaxSize = ForwarderHelloExtMinSize + MaxRegionSize; // 119
@@ -75,6 +78,9 @@ public enum MessageType : byte
     Bind = 10,
     NatProbe = 11,
     NatReply = 12,
+    ResourcePolicyAck = 60,
+    SessionState = 61,
+    SessionRevoke = 62,
 }
 
 public enum ReplyStatus : byte
@@ -109,7 +115,6 @@ public sealed class DeviceCertificate
     public required byte[] TenantId { get; init; }
     public ulong IssuedAt { get; init; }
     public ulong NotAfter { get; init; }
-    public ushort MaxBitrate { get; init; }
 }
 
 public static class Protocol
@@ -140,6 +145,35 @@ public static class Protocol
 
     public static ulong NowSeconds() => (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
+    internal static bool VerifySessionState(ReadOnlySpan<byte> data, ReadOnlySpan<byte> hostKey, ulong now,
+        out string session, out bool active, out ulong issued)
+    {
+        session = "";
+        active = false;
+        issued = 0;
+        if (data.Length != Wire.SessionStateSize || !IsControl(data) || data[4] != (byte)MessageType.SessionState ||
+            data[30] > 1 || !ValidId(Encoding.ASCII.GetString(data.Slice(5, Wire.IdSize)))) return false;
+        issued = BinaryPrimitives.ReadUInt64LittleEndian(data[31..]);
+        if ((issued > now ? issued - now : now - issued) > 30 ||
+            !Ed25519Ops.Verify(hostKey, data[..Wire.SessionStateSignedSize], data[Wire.SessionStateSignedSize..])) return false;
+        session = Convert.ToHexStringLower(data.Slice(14, 16));
+        active = data[30] == 1;
+        return true;
+    }
+
+    internal static byte[] WriteSessionRevoke(string device, string session, AccountService account)
+    {
+        if (!ValidId(device) || session.Length != 32) throw new ArgumentException("Invalid session target");
+        byte[] output = new byte[Wire.SessionStateSize];
+        "TFR3"u8.CopyTo(output);
+        output[4] = (byte)MessageType.SessionRevoke;
+        Encoding.ASCII.GetBytes(device, output.AsSpan(5, Wire.IdSize));
+        Convert.FromHexString(session).CopyTo(output, 14);
+        BinaryPrimitives.WriteUInt64LittleEndian(output.AsSpan(31), NowSeconds());
+        account.Sign(output.AsSpan(0, Wire.SessionStateSignedSize)).CopyTo(output, Wire.SessionStateSignedSize);
+        return output;
+    }
+
     public static bool TimestampFresh(ulong timestamp)
     {
         ulong now = NowSeconds();
@@ -158,15 +192,16 @@ public static class Protocol
         return HMACSHA256.HashData(derived, data);
     }
 
-    public static byte[] TokenMac(ReadOnlySpan<byte> token, string secret) => HmacSha256(secret, token);
+    public static byte[] TokenMac(ReadOnlySpan<byte> token, string secret)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(secret);
+        if (token.Length != Wire.TokenSize) throw new ArgumentException("Invalid token size", nameof(token));
+        return HmacSha256(secret, [.. "RF-credit-v2:"u8, .. token]);
+    }
 
     public static bool VerifyTokenMac(ReadOnlySpan<byte> token, ReadOnlySpan<byte> mac, string secret)
     {
-        if (secret.Length == 0)
-        {
-            return true;
-        }
-        if (mac.Length != Wire.RelayTokenMacSize)
+        if (string.IsNullOrWhiteSpace(secret) || token.Length != Wire.TokenSize || mac.Length != Wire.RelayTokenMacSize)
         {
             return false;
         }
@@ -181,13 +216,13 @@ public static class Protocol
             message[Wire.HeaderSize..Wire.ForwarderHelloMacOffset]);
     }
 
-    public static bool VerifyForwarderHello(ReadOnlySpan<byte> message, string secret)
+    public static bool VerifyForwarderHello(ReadOnlySpan<byte> message, string secret) =>
+        TryReadForwarderHelloExt(message, secret, out _, out _);
+
+    private static bool VerifyHelloPrefix(ReadOnlySpan<byte> message, string secret)
     {
-        if (secret.Length == 0)
-        {
-            return true;
-        }
-        if (message.Length < Wire.ForwarderHelloSize)
+        if (string.IsNullOrWhiteSpace(secret) || message.Length < Wire.ForwarderHelloSize ||
+            !IsControl(message) || message[4] != (byte)MessageType.ForwarderHello)
         {
             return false;
         }
@@ -211,9 +246,8 @@ public static class Protocol
         HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret), message[Wire.HeaderSize..^32]);
 
     /// <summary>
-    /// Reads the load/region extension of an already verified ForwarderHello.
-    /// Returns false for a base-only hello or a malformed or unauthenticated
-    /// extension, which the caller treats as a hello without metadata.
+    /// Verifies both signatures and the mandatory credit capability before
+    /// returning any scheduling metadata. No legacy fallback.
     /// </summary>
     public static bool TryReadForwarderHelloExt(ReadOnlySpan<byte> message, string secret,
         out ushort activePairs, out string region)
@@ -221,7 +255,7 @@ public static class Protocol
         activePairs = 0;
         region = "";
         if (message.Length < Wire.ForwarderHelloExtMinSize ||
-            message[Wire.ForwarderHelloSize] != Wire.ForwarderHelloExtVersion)
+            message[Wire.ForwarderHelloSize] != Wire.ForwarderHelloExtVersion || !VerifyHelloPrefix(message, secret))
         {
             return false;
         }
@@ -230,7 +264,7 @@ public static class Protocol
         {
             return false;
         }
-        if (secret.Length > 0 && !CryptographicOperations.FixedTimeEquals(
+        if (!CryptographicOperations.FixedTimeEquals(
                 ForwarderHelloExtMac(message, secret), message[^32..]))
         {
             return false;
@@ -302,7 +336,6 @@ public static class Protocol
             TenantId = payload.Slice(1 + Wire.IdSize + Wire.IdentityKeySize, 16).ToArray(),
             IssuedAt = BinaryPrimitives.ReadUInt64LittleEndian(payload[offset..]),
             NotAfter = BinaryPrimitives.ReadUInt64LittleEndian(payload[(offset + 8)..]),
-            MaxBitrate = BinaryPrimitives.ReadUInt16LittleEndian(payload[(offset + 16)..]),
         };
     }
 
@@ -325,9 +358,10 @@ public static class Protocol
         return output;
     }
 
-    public static byte[] WriteRegisterAck(ReplyStatus status)
+    public static byte[] WriteRegisterAck(ReplyStatus status, ReadOnlySpan<byte> policy = default)
     {
-        byte[] output = new byte[Wire.RegisterAckSize];
+        byte[] output = new byte[Wire.RegisterAckSize + policy.Length];
+        policy.CopyTo(output.AsSpan(Wire.RegisterAckSize));
         Encoding.ASCII.GetBytes(Wire.Magic, output);
         output[4] = (byte)MessageType.RegisterAck;
         output[5] = (byte)status;

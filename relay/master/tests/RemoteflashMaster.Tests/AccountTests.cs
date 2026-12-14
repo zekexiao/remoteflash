@@ -190,7 +190,7 @@ public sealed class AccountTests : IDisposable
             DeviceCertificate? decoded = Protocol.DecodeDeviceCert(cert);
             Assert.NotNull(decoded);
             Assert.Equal(claim.DeviceId, decoded!.DeviceId);
-            Assert.Equal(2, decoded.MaxBitrate);
+            Assert.Equal((ulong)AccountService.DeviceCertTtl, decoded.NotAfter - decoded.IssuedAt);
             Assert.Equal(hostKey, decoded.HostKey);
             // The certificate carries the organization of its owner.
             Assert.Equal(Convert.FromHexString(member.Org), decoded.TenantId);
@@ -392,6 +392,36 @@ public sealed class AccountTests : IDisposable
 
             // Deleting an unknown device is an error for the admin path.
             Assert.Equal(404, Assert.Throws<AccountException>(() => account.DeleteDevice("999999999")).Status);
+        });
+    }
+
+    [Fact]
+    public void ChangingPlanUpdatesSignedPolicyWithoutInvalidatingDeviceIdentity()
+    {
+        WithAccount((account, organizations, _) =>
+        {
+            var member = AdminServer.ProvisionEnterpriseUser(account, "test-deployment",
+                "policy@example.com", "password123", "member", "", "");
+            byte[] host = TestKeys.HostKey();
+            AccountClaim claim = account.ClaimDevice(member.User.Id, "pc", host, organizations);
+            DeviceCertificate identity = Protocol.DecodeDeviceCert(Convert.FromBase64String(claim.Cert))!;
+            byte[] ReadSignedPolicy()
+            {
+                byte[] signed = account.MakeResourcePolicy(claim.DeviceId);
+                Assert.InRange(signed.Length, Wire.SignatureSize + 1, 1200 - Wire.RegisterAckSize);
+                Assert.True(TestKeys.Verify(account.PublicKey, signed.AsSpan(..^Wire.SignatureSize),
+                    signed.AsSpan(^Wire.SignatureSize..)));
+                return signed;
+            }
+
+            byte[] initial = ReadSignedPolicy();
+            account.SetPlan(member.User.Id, "pro");
+            byte[] updated = ReadSignedPolicy();
+            Assert.False(initial.AsSpan().SequenceEqual(updated));
+            Assert.False(TestKeys.Verify(account.PublicKey, updated.AsSpan(..^Wire.SignatureSize),
+                initial.AsSpan(^Wire.SignatureSize..)));
+            Assert.False(account.RevokedCert(identity.DeviceId, identity.TenantId, identity.IssuedAt));
+            Assert.Equal("pro", account.RefreshCert(claim.DeviceId, claim.RefreshToken, host, organizations).Plan);
         });
     }
 

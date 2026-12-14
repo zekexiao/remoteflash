@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "host_network.h"
+#include "remoteflash/grant_revocation.h"
 #include "remoteflash/endpoint.h"
 #include "remoteflash/nat_probe.h"
 #include "remoteflash/uv_socket.h"
@@ -24,6 +25,9 @@ class Passwords;
 // What relay registration needs from the session host, and nothing more.
 class RelayHost {
 public:
+    virtual void revokeGrant(std::span<const uint8_t> record) = 0;
+    virtual std::optional<bool> applyPolicy(std::span<const uint8_t> bytes) = 0;
+    virtual std::optional<bool> resourcePolicyResult(uint64_t serial, bool timeout) = 0;
     virtual ~RelayHost() = default;
 
     // The relay layer has accepted a pairing offer for `forwarder`. The
@@ -53,6 +57,7 @@ public:
 
     // Housekeeping pass: probe rounds, master TCP, registration, punch, bind.
     void pump(uint64_t now);
+    void grantStatus(const SessionGrant& grant, bool active);
 
     // Inbound classification for the session socket. consumeProbe/consumeControl
     // return true when the datagram belonged to the relay layer.
@@ -60,6 +65,7 @@ public:
     bool consumeControl(const Endpoint& from, const uint8_t* data, size_t n);
 
     // --force-relay: everything that is not the paired forwarder is dropped.
+    bool isForwarder(const Endpoint& from) const;
     bool blockedSource(const Endpoint& from) const;
 
     // Loop-thread teardown of the master connection.
@@ -74,6 +80,7 @@ private:
     void sendRegistration();
     size_t writeRegistration(std::span<uint8_t> out);
     void handleRegisterAck(remoteflash::relay::Status status);
+    void sendPolicyAck(std::span<const uint8_t> policy, bool applied, bool tcp);
 
     UvSocket& sock;
     RelayHost& host;
@@ -99,6 +106,13 @@ private:
     remoteflash::relay::Binding binding;
     uint64_t pairOfferUs = 0;
     uint64_t lastBindUs = 0;
+    std::vector<uint8_t> confirmedPolicy;
+    bool confirmedUdp = false;
+    std::weak_ptr<TcpConn> confirmedTcp;
+    std::vector<uint8_t> pendingPolicy;
+    uint64_t pendingPolicySinceUs = 0;
+    bool pendingUdp = false;
+    std::weak_ptr<TcpConn> pendingTcp;
     uint64_t lastRegisterUs = 0;
     std::optional<remoteflash::relay::Status> lastRegisterStatus;
     uint64_t lastDailyCheckUs = 0;

@@ -65,8 +65,10 @@ bool D3d11VideoConverter::initialize(const FrameSource& source, int width, int h
 
     D3D11_VIDEO_PROCESSOR_CONTENT_DESC cd{};
     cd.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
-    cd.InputWidth = cd.OutputWidth = width_;
-    cd.InputHeight = cd.OutputHeight = height_;
+    cd.InputWidth = static_cast<UINT>(source.format().width);
+    cd.InputHeight = static_cast<UINT>(source.format().height);
+    cd.OutputWidth = width_;
+    cd.OutputHeight = height_;
     cd.InputFrameRate = cd.OutputFrameRate = {static_cast<UINT>(fps), 1};
     cd.Usage = D3D11_VIDEO_USAGE_OPTIMAL_SPEED;
     if (FAILED(vdev_->CreateVideoProcessorEnumerator(&cd, &enum_)) ||
@@ -74,6 +76,10 @@ bool D3d11VideoConverter::initialize(const FrameSource& source, int width, int h
         return false;
 
     vctx_->VideoProcessorSetStreamFrameFormat(vp_.Get(), 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
+    const RECT input{0, 0, source.format().width, source.format().height};
+    const RECT output{0, 0, width, height};
+    vctx_->VideoProcessorSetStreamSourceRect(vp_.Get(), 0, TRUE, &input);
+    vctx_->VideoProcessorSetStreamDestRect(vp_.Get(), 0, TRUE, &output);
     vctx_->VideoProcessorSetStreamAutoProcessingMode(vp_.Get(), 0, FALSE);
 
     D3D11_VIDEO_PROCESSOR_COLOR_SPACE in{};

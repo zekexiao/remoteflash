@@ -5,6 +5,7 @@ enrolls a computer, asks the control plane for a grant and then watches what
 the client reports while the relay knows nothing about the device.
 """
 
+import base64
 import ctypes
 import os
 import socket
@@ -87,7 +88,10 @@ def main():
             with socket.socket(type=socket.SOCK_DGRAM) as host:
                 host.settimeout(3)
                 host.sendto(identity.registration(base, cert), ("127.0.0.1", relay_port))
-                assert host.recv(256) == b"TFR3\x02\x00"
+                ack = host.recv(1200)
+                assert len(ack) == 299 and ack[:10] == b"TFR3\x02\x00RFP1", ack.hex()
+                issuer = base64.b64decode((Path(temp) / 'account' / 'account.pub').read_bytes())
+                assert identity.verify(ack[6:], issuer)
             wait_for_stage(ffi, handle, NO_FORWARDER)
         finally:
             ffi.rf_destroy(handle)

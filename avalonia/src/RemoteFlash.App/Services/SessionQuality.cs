@@ -2,10 +2,57 @@ namespace RemoteFlash.App.Services;
 
 public readonly record struct MediaQualityConfig(int BitrateMbps, int Fps, int Codec, int Chroma);
 
+public readonly record struct MediaLimits(int CodecCaps, int ChromaCaps, int Fps, uint MaxVideoKbps, byte PolicyOptions = 7)
+{
+    public bool Original => (PolicyOptions & 1) != 0;
+    public bool Custom => (PolicyOptions & 2) != 0;
+    public bool CustomFps => (PolicyOptions & 4) != 0;
+    public string RateLabel => MaxVideoKbps switch
+    {
+        0 => Strings.Auto,
+        < 1000 => $"{MaxVideoKbps} kbps",
+        _ => $"{MaxVideoKbps / 1000m:0.###} Mbps",
+    };
+    public bool SupportsRate(int mbps) => MaxVideoKbps == 0 || mbps * 1000L <= MaxVideoKbps;
+    public bool Allows(int index) => index switch
+    {
+        2 => Original,
+        SessionQuality.CustomIndex => Custom || CustomFps,
+        >= 0 and < SessionQuality.PresetCount => Apply(SessionQuality.Preset(index)) == SessionQuality.Preset(index),
+        _ => false,
+    };
+
+    // SessionConfig requests whole Mbps. For a fractional ceiling let the
+    // host enforce its exact kbps budget rather than rounding it up or down.
+    public bool SupportsCodec(int codec) => codec < 0 || (CodecCaps & (1 << codec)) != 0;
+    public bool SupportsChroma(int chroma) => chroma < 0 || (ChromaCaps & (1 << chroma)) != 0;
+    public MediaQualityConfig Apply(MediaQualityConfig requested) => new(
+        !Custom ? 0 : SupportsRate(requested.BitrateMbps) ? requested.BitrateMbps :
+            MaxVideoKbps % 1000 == 0 ? (int)(MaxVideoKbps / 1000) : 0,
+        !CustomFps ? 0 : Fps > 0 ? Math.Min(requested.Fps, Fps) : requested.Fps,
+        Custom && SupportsCodec(requested.Codec) ? requested.Codec : -1,
+        Custom && SupportsChroma(requested.Chroma) ? requested.Chroma : -1);
+
+    public MediaQualityConfig Resolve(int index, MediaQualityConfig requested) =>
+        Allows(index) ? Apply(requested) : SessionQuality.Auto;
+
+    public bool TryChangeFps(MediaQualityConfig preference, int fps, out MediaQualityConfig updated)
+    {
+        updated = preference;
+        if (!CustomFps || Array.IndexOf(SessionQuality.FpsValues, fps) < 0 || Fps > 0 && fps > Fps)
+            return false;
+        // Keep quality preferences intact. Apply/Resolve independently strip
+        // forbidden bitrate, codec and chroma when producing a wire request.
+        updated = preference with { Fps = fps };
+        return true;
+    }
+}
+
 // Client-side media quality presets plus a custom profile where bitrate,
 // frame rate, codec and chroma are adjusted individually.
 public static class SessionQuality
 {
+    public static readonly MediaQualityConfig Auto = new(0, 0, -1, -1);
     public const int PresetCount = 5;
     public const int CustomIndex = PresetCount;
     public const int OptionCount = PresetCount + 1;

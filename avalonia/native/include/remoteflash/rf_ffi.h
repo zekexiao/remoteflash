@@ -91,6 +91,12 @@ RF_API void rf_set_clipboard_sync_enabled(void* h, int enabled);
 //   2 maxFps (0 = no host cap)     3 maxBitrateMbps (0 = no fixed ceiling)
 // Returns 1 when out was filled, 0 before MediaInfo or for a null handle.
 RF_API int rf_fill_media_info(void* h, int64_t* out);
+// Same snapshot plus out[4] exact video kbps (0 = adaptive), out[5] policy bits
+// (1 original, 2 custom quality, 4 custom fps). Count is in int64_t elements.
+// Returns 0 without writing when count < 6 or the snapshot is unavailable.
+RF_API int rf_fill_media_info_v2(void* h, int64_t* out, int count);
+// Current negotiated kCap* permissions, including live AllowUpdate changes.
+RF_API uint32_t rf_effective_allow(void* h);
 
 // Runtime session details for the HUD, formatted as newline-separated
 // "key=value" lines (malloc'ed; release with rf_free_string):
