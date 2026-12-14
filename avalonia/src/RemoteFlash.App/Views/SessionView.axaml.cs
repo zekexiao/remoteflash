@@ -815,7 +815,7 @@ public partial class SessionView : UserControl
     private void VideoArea_KeyDown(object? sender, KeyEventArgs e)
     {
         if (Vm is not { } vm || vm.WatchMode ||
-            _keyInputFilter.ShouldIgnoreVideoKey(_imeOn && ImeBox.IsFocused, ReferenceEquals(e.Source, ImeBox)))
+            _keyInputFilter.ShouldIgnoreVideoKey(_imeOn && ImeBox.IsFocused, ReferenceEquals(e.Source, ImeBox), e.PhysicalKey))
             return;
         var usage = PhysicalKeyMap.ToHidUsage(e.PhysicalKey);
         if (usage == 0)
@@ -834,7 +834,7 @@ public partial class SessionView : UserControl
     private void VideoArea_KeyUp(object? sender, KeyEventArgs e)
     {
         if (Vm is not { } vm || vm.WatchMode ||
-            _keyInputFilter.ShouldIgnoreVideoKey(_imeOn && ImeBox.IsFocused, ReferenceEquals(e.Source, ImeBox)))
+            _keyInputFilter.ShouldIgnoreVideoKey(_imeOn && ImeBox.IsFocused, ReferenceEquals(e.Source, ImeBox), e.PhysicalKey))
             return;
         var usage = PhysicalKeyMap.ToHidUsage(e.PhysicalKey);
         if (usage == 0)
@@ -880,8 +880,9 @@ public partial class SessionView : UserControl
         private string? _suppressedText;
         private int _generation;
 
-        public bool ShouldIgnoreVideoKey(bool imeFocused, bool fromImeBox) =>
-            imeFocused || fromImeBox;
+        public bool ShouldIgnoreVideoKey(bool imeFocused, bool fromImeBox, PhysicalKey physicalKey) =>
+            (imeFocused || fromImeBox) &&
+            physicalKey is not (PhysicalKey.Enter or PhysicalKey.NumPadEnter or PhysicalKey.Tab);
 
         public int RecordHandledKeyDown(string? keySymbol)
         {

@@ -1,3 +1,4 @@
+using Avalonia.Input;
 using RemoteFlash.App.Views;
 using Xunit;
 
@@ -85,14 +86,19 @@ public sealed class AndroidKeyInputFilterTests
     }
 
     [Theory]
-    [InlineData(false, false, false)]
-    [InlineData(true, false, true)]
-    [InlineData(false, true, true)]
-    [InlineData(true, true, true)]
-    public void IgnoresVideoKeyEventsFromOrWhileImeBoxIsFocused(bool imeFocused, bool fromImeBox, bool expected)
+    [InlineData(false, false, PhysicalKey.Space, false)]
+    [InlineData(true, false, PhysicalKey.Space, true)]
+    [InlineData(false, true, PhysicalKey.Space, true)]
+    [InlineData(true, true, PhysicalKey.Space, true)]
+    [InlineData(true, true, PhysicalKey.A, true)]
+    [InlineData(true, true, PhysicalKey.Enter, false)]
+    [InlineData(true, true, PhysicalKey.NumPadEnter, false)]
+    [InlineData(true, true, PhysicalKey.Tab, false)]
+    public void IgnoresVideoKeyEventsFromOrWhileImeBoxIsFocusedExceptEnterAndTab(
+        bool imeFocused, bool fromImeBox, PhysicalKey physicalKey, bool expected)
     {
         var filter = new SessionView.AndroidKeyInputFilter();
 
-        Assert.Equal(expected, filter.ShouldIgnoreVideoKey(imeFocused, fromImeBox));
+        Assert.Equal(expected, filter.ShouldIgnoreVideoKey(imeFocused, fromImeBox, physicalKey));
     }
 }
