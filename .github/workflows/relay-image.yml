@@ -109,8 +109,13 @@ jobs:
       - name: Start master and forwarder
         run: |
           set -euo pipefail
-          master=$(timeout 5 docker run --rm --init remoteflash-relay:smoke \
-            remoteflash_master --port 47810 2>&1 || true)
+          # Keep the smoke database and signing key in the disposable /data volume.
+          master=$(timeout 5 docker run --rm --init \
+            -e REMOTEFLASH_SQLITE=/data/smoke.db remoteflash-relay:smoke \
+            remoteflash_master --port 47810 --deployment-id smoke \
+            --public-addr 127.0.0.1:8080 --admin-addr 127.0.0.1:8081 \
+            --account-dir /data/account --forwarder-secret smoke-forwarder \
+            --admin-key smoke-admin 2>&1 || true)
           echo "$master"
           grep -q "listening on UDP 47810" <<<"$master"
           grep -q "listening on TCP 47810" <<<"$master"
