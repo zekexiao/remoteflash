@@ -8,7 +8,7 @@
     <RootNamespace>RemoteFlash.Android</RootNamespace>
     <ApplicationId>com.remoteflash.avalonia</ApplicationId>
     <ApplicationTitle>remoteflash</ApplicationTitle>
-    <ApplicationVersion>300</ApplicationVersion>
+    <ApplicationVersion>801</ApplicationVersion>
     <ApplicationDisplayVersion>$(RemoteflashVersion)</ApplicationDisplayVersion>
     <!-- The only shipped native library is arm64. Override with
          -p:RuntimeIdentifier=android-x64 for an emulator build; do not pass
