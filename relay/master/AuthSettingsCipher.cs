@@ -12,7 +12,7 @@ internal sealed class AuthSettingsCipher
 
     internal AuthSettingsCipher(byte[] seed)
     {
-        try { HKDF.DeriveKey(HashAlgorithmName.SHA256, seed.AsSpan(), _key.AsSpan(), info: Context); }
+        try { HKDF.DeriveKey(HashAlgorithmName.SHA256, seed.AsSpan(), _key.AsSpan(), salt: default, info: Context); }
         finally { CryptographicOperations.ZeroMemory(seed); }
     }
 
