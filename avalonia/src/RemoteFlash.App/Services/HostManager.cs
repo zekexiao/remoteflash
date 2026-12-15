@@ -64,14 +64,28 @@ public sealed class HostManager : IDisposable
     private long _serviceConnectionId;
     private bool _serviceReconnectPending;
     private bool _elevationPending;
+    // Identifies the current share attempt. Host events reach the view through
+    // Dispatcher.Post, so a line from a replaced pipe or a host that has since
+    // been stopped can still be queued when the view has moved on; the view
+    // drops anything that does not belong to the attempt it captured.
+    private int _shareEpoch;
     private volatile IReadOnlyList<IncomingSession> _incomingSessions = [];
 
     public HostManager() => _job = OperatingSystem.IsWindows() ? CreateJob() : IntPtr.Zero;
 
-    public event Action<bool>? RunningChanged;
+    public event Action<bool, int>? RunningChanged; // running, share epoch
+    // HostEvent also carries the local "service disconnected" value when the
+    // pipe to the service is lost; the service never sends that one.
     public event Action<string, string>? HostEvent; // event name, value
     internal event Action? IncomingSessionsChanged;
     internal IReadOnlyList<IncomingSession> IncomingSessions => _incomingSessions;
+
+    // Bumped whenever the host behind the current share attempt is replaced,
+    // stopped or lost. A receiver that queues events for another thread compares
+    // it there and ignores everything from an older attempt.
+    internal int ShareEpoch => Volatile.Read(ref _shareEpoch);
+
+    private void BeginShareEpochLocked() => ++_shareEpoch;
 
     public bool Running => _running;
     public string? LastError { get; private set; }
@@ -116,6 +130,9 @@ public sealed class HostManager : IDisposable
         {
             if (_disposed)
                 return false;
+            // A new share attempt starts here: anything still queued for the
+            // view from the previous one must not land in it.
+            BeginShareEpochLocked();
             var previous = _config;
             _config = config;
             _permanent = permanentPassword ?? "";
@@ -153,13 +170,18 @@ public sealed class HostManager : IDisposable
     {
         ServicePipe? service;
         lock (_gate)
+        {
             service = ReleaseHostLocked();
+            // Bind "not running" to the attempt being stopped. A Start that
+            // wins the race afterwards runs in a newer epoch, so its posted
+            // running change is the one the view must keep.
+            SetRunning(false);
+        }
         if (service is not null)
         {
             service.TryWriteLine("stop");
             service.Dispose();
         }
-        SetRunning(false);
         LastError = null;
     }
 
@@ -167,6 +189,7 @@ public sealed class HostManager : IDisposable
     {
         _wanted = false;
         ++_generation;
+        BeginShareEpochLocked();
         _serviceReconnectPending = false;
         var service = _service;
         _service = null;
@@ -629,7 +652,7 @@ public sealed class HostManager : IDisposable
     {
         var connectionId = ++_serviceConnectionId;
         _service = pipe;
-        pipe.LineReceived += line => OnLine(line, pipe);
+        pipe.LineReceived += line => OnLine(line, pipe, connectionId);
         pipe.Closed += _ => OnServiceClosed(connectionId);
         pipe.StartReading();
     }
@@ -671,13 +694,21 @@ public sealed class HostManager : IDisposable
             _service = null;
             SetIncomingSessions([]);
             ++_serviceConnectionId;
+            BeginShareEpochLocked();
+            // The view watched this host through this pipe. Tell it directly:
+            // after a retry promise the running flag is already false, so the
+            // running change below is deduplicated and the view would keep
+            // showing "will restart automatically" over a dead pipe. Both the
+            // running change and this signal are bound to the epoch advanced
+            // here, so a Start/Stop that follows owns the state afterwards.
+            SetRunning(false);
+            HostEvent?.Invoke("service", "disconnected");
             reconnect = _wanted && !_disposed;
             token = _generation;
             _serviceReconnectPending = reconnect;
         }
 
         pipe.Dispose();
-        SetRunning(false);
         if (reconnect)
             _ = ReconnectServiceAsync(token);
     }
@@ -711,7 +742,7 @@ public sealed class HostManager : IDisposable
     private bool ShouldReconnect(int token) =>
         !_disposed && _wanted && token == _generation && _serviceReconnectPending;
 
-    private void OnLine(string? line, object source)
+    private void OnLine(string? line, object source, long serviceConnection = 0)
     {
         if (line is null || !line.StartsWith("@event ", StringComparison.Ordinal))
             return;
@@ -720,19 +751,57 @@ public sealed class HostManager : IDisposable
         var split = body.IndexOf(' ');
         var name = split < 0 ? body : body[..split];
         var value = split < 0 ? "" : body[(split + 1)..];
+
+        if (source is ServicePipe)
+        {
+            // Validating the pipe, applying the state it describes and handing
+            // it to the view share one critical section: a Start/Stop between a
+            // separate check and this dispatch would otherwise let a line from
+            // the replaced pipe land in the new attempt under its epoch. The
+            // view's handlers only post to the dispatcher, so holding the lock
+            // here cannot call back into this manager.
+            lock (_gate)
+            {
+                if (_service is null || serviceConnection != _serviceConnectionId ||
+                    !ReferenceEquals(source, _service))
+                    return;
+
+                if (name == "incoming")
+                {
+                    if (IncomingSession.TryParseSnapshot(value, out var sessions))
+                        SetIncomingSessions(sessions);
+                }
+                else if (name == "service")
+                {
+                    HandleServiceEvent(value);
+                }
+                else
+                {
+                    HostEvent?.Invoke(name, value);
+                }
+            }
+            return;
+        }
+
+        // Portable child. This path deliberately stays outside the manager lock:
+        // a stop holds it while waiting for the child to exit, and the async
+        // stdout reader must keep draining so the child can finish. The child
+        // never emits `service` events, so a line read after a stop cannot
+        // re-arm the restart notice; the view still drops anything queued for
+        // an attempt whose epoch has moved on.
         if (name == "incoming")
         {
             lock (_gate)
             {
-                if ((ReferenceEquals(source, _process) || ReferenceEquals(source, _service)) &&
+                if (ReferenceEquals(source, _process) &&
                     IncomingSession.TryParseSnapshot(value, out var sessions))
                     SetIncomingSessions(sessions);
             }
         }
-        else if (source is ServicePipe && name == "service")
-            HandleServiceEvent(value);
         else
+        {
             HostEvent?.Invoke(name, value);
+        }
     }
 
     private void SetIncomingSessions(IReadOnlyList<IncomingSession> sessions)
@@ -913,10 +982,16 @@ public sealed class HostManager : IDisposable
         var exe = ResolveExecutable();
         if (exe is null || _config is null)
         {
-            LastError = ServiceInstalled
+            var error = ServiceInstalled
                 ? Strings.ServiceAndPortableHostUnavailable
                 : Strings.Format(Strings.ExecutableNotFound, ExecutableName);
+            LastError = error;
             SetRunning(false);
+            // The automatic restart reaches this path after the retry notice is
+            // already on screen. Terminate it with the same event the failure
+            // below sends, so the view shows the real error instead of waiting
+            // for a host that will never start.
+            HostEvent?.Invoke("service", "failed " + error);
             return false;
         }
 
@@ -1062,6 +1137,9 @@ public sealed class HostManager : IDisposable
             if (!ReferenceEquals(_process, process))
                 return;
             _process = null;
+            // The child that produced the queued lines is gone; the relaunch
+            // that follows (if any) is a new attempt for the view.
+            BeginShareEpochLocked();
             generation = _generation;
             var restart = _wanted && !_disposed;
             SetRunning(false);
@@ -1071,7 +1149,9 @@ public sealed class HostManager : IDisposable
                     HostEvent?.Invoke("service", "stopped");
                 return;
             }
-            HostEvent?.Invoke("service", $"exited {code?.ToString() ?? "?"}");
+            // This broker owns the relaunch, so it can promise it; the service
+            // uses the same vocabulary for the restart it schedules itself.
+            HostEvent?.Invoke("service", $"exited {code?.ToString() ?? "?"} retrying");
         }
 
         _ = RestartAfterBackoffAsync(generation);
@@ -1116,6 +1196,7 @@ public sealed class HostManager : IDisposable
 
     private void SetRunning(bool running)
     {
+        int epoch;
         lock (_gate)
         {
             if (!running)
@@ -1123,8 +1204,12 @@ public sealed class HostManager : IDisposable
             if (_running == running)
                 return;
             _running = running;
+            // Tag the transition with the attempt it belongs to: the view
+            // applies it through the dispatcher and must ignore it if a later
+            // Start/Stop has already advanced the epoch.
+            epoch = _shareEpoch;
         }
-        RunningChanged?.Invoke(running);
+        RunningChanged?.Invoke(running, epoch);
     }
 
     private static IntPtr CreateJob()

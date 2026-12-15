@@ -41,10 +41,21 @@
 //
 // service -> client:
 //   every host stdout line verbatim (ordinary log lines and @event lines), plus
-//   @event service starting|running|waiting-session|stopped|exited <code>|
-//           failed <reason>|error <text>|account-pubkey <base64>|
+//   @event service starting|running|waiting-session|stopped|
+//           exited <code> retrying|failed <reason>|error <text>|
+//           account-pubkey <base64>|
 //           account-status <id|-> <certExpiry|0> <refresh|->|
 //           account-cert ok|account-clear ok
+//
+// `exited <code> retrying` is the only event that promises an automatic host
+// restart. The service sends it only when sharing is still requested, a control
+// center on the active console session is connected and the relaunch has been
+// scheduled with the service's own backoff; the exit code stays in the service
+// log. It is addressed to the clients of that console session, so a control
+// center from another session must not treat it as its own restart. When no
+// relaunch is scheduled the service sends `stopped` instead, and a control
+// center must show the host as not running. A bare `exited <code>` from an
+// older service carries no such promise and must be shown as a plain exit.
 //
 // A start that would launch the host is refused for a non-elevated sender
 // (`error elevation-required`); the control center answers with a UAC helper.

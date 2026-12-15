@@ -523,6 +523,17 @@ void ServiceRuntime::broadcast(const std::string& line) {
         enqueueLocked(client.get(), line);
 }
 
+// One event can be about a session rather than the whole service: a client
+// that connected from another session after the console check must not receive
+// it. Pipe authorization and sharing rules are unaffected; this only narrows
+// the recipients of this line.
+void ServiceRuntime::broadcastToSession(DWORD session, const std::string& line) {
+    std::lock_guard lk(clientsMutex_);
+    for (const auto& client : clients_)
+        if (client->session == session)
+            enqueueLocked(client.get(), line);
+}
+
 // Caller holds outputMutex_ and clientsMutex_: the snapshot must reach the
 // client before any broadcast that follows its registration.
 void ServiceRuntime::sendSnapshotLocked(PipeClient* client) {
@@ -561,6 +572,15 @@ void ServiceRuntime::dropClient(PipeClient* client) {
 bool ServiceRuntime::hasClients() {
     std::lock_guard lk(clientsMutex_);
     return !clients_.empty();
+}
+
+// The console session can move between two checks (fast user switching), so the
+// retry decision asks per client instead of trusting the last observed console.
+bool ServiceRuntime::hasClientInSession(DWORD session) {
+    std::lock_guard lk(clientsMutex_);
+    return std::any_of(clients_.begin(), clients_.end(), [session](const std::unique_ptr<PipeClient>& client) {
+        return client->session == session;
+    });
 }
 
 void ServiceRuntime::dropClientsOutsideSession(DWORD consoleSession) {
@@ -1101,11 +1121,30 @@ void ServiceRuntime::restartHostForAccountChange() {
 
 void ServiceRuntime::reconcile() {
     const uint64_t now = remoteflash::nowUs();
+
+    // Fast user switching moves the console to another session. Clients from
+    // the previous session lose their right to drive this machine (they would
+    // otherwise control whoever is at the keyboard now). This runs before the
+    // host-exit branch: a restart may only be announced to the control centers
+    // that are still allowed to drive the active console.
+    const DWORD consoleSession = WTSGetActiveConsoleSessionId();
+    if (consoleSession != lastConsoleSession_) {
+        lastConsoleSession_ = consoleSession;
+        dropClientsOutsideSession(consoleSession);
+    }
+
+    // Reap an exited host before anything else can stop or replace it, so its
+    // exit code still reaches the log and the retry decision below.
+    bool exited = false;
+    DWORD exitCode = 0;
+    bool retryScheduled = false;
     if (hostPi_.hProcess && WaitForSingleObject(hostPi_.hProcess, 0) == WAIT_OBJECT_0) {
+        exited = true;
         const bool stable = now - startedUs_ > kStableRunUs;
-        const DWORD code = reapHost();
-        remoteflash::log::info("service: host exited with code %lu\n", code);
-        broadcast("@event service exited " + std::to_string(code));
+        exitCode = reapHost();
+        // The exit code belongs in the log, not in a state the control center
+        // could act on.
+        remoteflash::log::info("service: host exited with code %lu\n", exitCode);
         if (cfg_.wanted) {
             if (!stable) {
                 const int delay = kBackoffs[std::min(restartIndex_, static_cast<int>(kBackoffCount) - 1)];
@@ -1115,16 +1154,8 @@ void ServiceRuntime::reconcile() {
                 restartIndex_ = 0;
                 nextRestartUs_ = now + 1'000'000;
             }
+            retryScheduled = true;
         }
-    }
-
-    // Fast user switching moves the console to another session. Clients from
-    // the previous session lose their right to drive this machine (they would
-    // otherwise control whoever is at the keyboard now).
-    const DWORD consoleSession = WTSGetActiveConsoleSessionId();
-    if (consoleSession != lastConsoleSession_) {
-        lastConsoleSession_ = consoleSession;
-        dropClientsOutsideSession(consoleSession);
     }
 
     // The host belongs to the control center: no connected control center means
@@ -1136,6 +1167,33 @@ void ServiceRuntime::reconcile() {
         cfg_.wanted = false;
         saveConfig();
         stopHost(true);
+    }
+
+    // Announce the exit only after the conditions above are settled, and promise
+    // a restart only when the service really scheduled one: sharing still
+    // wanted, a control center on the active console and a console session that
+    // can host the capture. Otherwise the host is down for good and the control
+    // center must not show "will restart automatically" (a bare "exited" from an
+    // older service carries the same meaning, but that service cannot say so).
+    if (exited) {
+        // reapHost() waits for the host process to finish, so the console can
+        // move while that join runs. Re-read it here: the promise is only valid
+        // for the session that is still at the keyboard, and a client from the
+        // session the console moved to must not treat it as its own restart.
+        // hasClientInSession also rules out "no control center left" and "no
+        // active console session" (0xFFFFFFFF matches no client).
+        const DWORD currentConsole = WTSGetActiveConsoleSessionId();
+        const bool retrying = retryScheduled && cfg_.wanted && currentConsole == consoleSession &&
+                              hasClientInSession(consoleSession);
+        if (retrying) {
+            broadcastToSession(consoleSession, "@event service exited " + std::to_string(exitCode) + " retrying");
+        } else {
+            // Do not leave the previous state on screen: the host is not
+            // running. When sharing is still wanted the tail below re-announces
+            // "waiting-session", so re-send that one too.
+            waitingSessionReported_ = false;
+            broadcast("@event service stopped");
+        }
     }
 
     if (!cfg_.wanted) {

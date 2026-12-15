@@ -76,6 +76,7 @@ private:
     void clientWriter(PipeClient* client);
     void enqueueLocked(PipeClient* client, const std::string& line);
     void broadcast(const std::string& line);
+    void broadcastToSession(DWORD session, const std::string& line);
     void sendSnapshotLocked(PipeClient* client);
     void dropClient(PipeClient* client);
     void reapClients();
@@ -87,6 +88,7 @@ private:
 
     void reconcile();
     bool hasClients();
+    bool hasClientInSession(DWORD session);
     void dropClientsOutsideSession(DWORD consoleSession);
     bool launchHost(std::string& error);
     void stopHost(bool graceful);

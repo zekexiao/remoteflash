@@ -25,15 +25,23 @@ public sealed partial class SharingViewModel : ObservableObject, IDisposable
                 : Strings.BackgroundHostIsNotRunning
             : Strings.WindowsHostMissing;
         Hosting.HostEvent += OnHostEvent;
-        Hosting.RunningChanged += running => Dispatcher.UIThread.Post(() =>
+        Hosting.RunningChanged += (running, epoch) => Dispatcher.UIThread.Post(() =>
         {
+            // A running change queued for a replaced attempt must not overwrite
+            // the state the new attempt has already set.
+            if (epoch != Hosting.ShareEpoch)
+                return;
             ShareRunning = running;
-            if (!running)
-            {
-                SharePassword = "";
-                ConnectedClients = 0;
-                _streaming = false;
-            }
+            if (running)
+                return;
+            SharePassword = "";
+            ConnectedClients = 0;
+            _streaming = false;
+            // A notice that the host will come back only holds while this share
+            // is still the current one: stopping, losing the pipe or a session
+            // switch ends it here instead of leaving it on screen.
+            if (_restartAnnounced)
+                ClearRestartNotice();
         });
     }
 
@@ -46,6 +54,8 @@ public sealed partial class SharingViewModel : ObservableObject, IDisposable
     }
 
     private bool _streaming;
+    // True while the view shows the restart notice the host broker promised.
+    private bool _restartAnnounced;
     public HostManager Hosting { get; } = new();
     public bool CanShareHost => OperatingSystem.IsWindows() || OperatingSystem.IsLinux();
 
@@ -100,6 +110,7 @@ public sealed partial class SharingViewModel : ObservableObject, IDisposable
     {
         if (!TrySaveHostSettings(out var config))
             return;
+        _restartAnnounced = false;
         ShareRunning = true;
         HostStatus = Strings.StartingBackgroundHost;
         var ok = await Task.Run(() => Hosting.Start(config, PermanentPassword));
@@ -115,6 +126,7 @@ public sealed partial class SharingViewModel : ObservableObject, IDisposable
     private async Task StopShareAsync()
     {
         await Task.Run(Hosting.Stop);
+        _restartAnnounced = false;
         ShareRunning = false;
         SharePassword = "";
         ShareError = "";
@@ -194,12 +206,16 @@ public sealed partial class SharingViewModel : ObservableObject, IDisposable
     {
         if (!TrySaveHostSettings(out var config))
             return;
+        _restartAnnounced = false;
         if (ShareRunning)
         {
             var ok = await Task.Run(() => Hosting.Start(config, PermanentPassword));
             if (!ok)
             {
                 ShareError = Hosting.LastError ?? Strings.BackgroundHostFailedToStart;
+                // Do not leave the previous "will restart automatically" text
+                // behind after this attempt failed to bring the host back.
+                HostStatus = Strings.BackgroundHostFailedToStart;
                 ShareRunning = false;
             }
         }
@@ -278,94 +294,122 @@ public sealed partial class SharingViewModel : ObservableObject, IDisposable
 
     private void OnHostEvent(string name, string value)
     {
-        Dispatcher.UIThread.Post(() =>
+        // Host events reach the UI through Dispatcher.Post. A replaced pipe or
+        // a stopped child can still have lines queued, so the view only applies
+        // events raised by the share attempt it captured here.
+        var epoch = Hosting.ShareEpoch;
+        Dispatcher.UIThread.Post(() => TryApplyHostEvent(name, value, epoch));
+    }
+
+    // Applies one event when it still belongs to the attempt it was captured
+    // for. Internal so the tests can drive this state machine directly; the
+    // dispatcher callback above is its only production caller.
+    internal bool TryApplyHostEvent(string name, string value, int epoch)
+    {
+        if (epoch != Hosting.ShareEpoch)
+            return false;
+
+        switch (name)
         {
-            switch (name)
+        case "password":
+            SharePassword = value;
+            break;
+        case "device-id":
+            HostDeviceId = value;
+            break;
+        case "host-fingerprint":
+            HostFingerprint = value;
+            break;
+        case "relay":
+            switch (value)
             {
-            case "password":
-                SharePassword = value;
+            case "registering":
+                HostStatus = Strings.ConnectingToRelay;
                 break;
-            case "device-id":
-                HostDeviceId = value;
+            case "registered":
+                HostStatus = Strings.ConnectedToRelay;
                 break;
-            case "host-fingerprint":
-                HostFingerprint = value;
+            case "unauthorized":
+                HostStatus = Strings.RelayRejectedCredentials;
                 break;
-            case "relay":
-                switch (value)
-                {
-                case "registering":
-                    HostStatus = Strings.ConnectingToRelay;
-                    break;
-                case "registered":
-                    HostStatus = Strings.ConnectedToRelay;
-                    break;
-                case "unauthorized":
-                    HostStatus = Strings.RelayRejectedCredentials;
-                    break;
-                case "id-mismatch":
-                    HostStatus = Strings.DeviceIdAlreadyBound;
-                    break;
-                }
-                break;
-            case "clients":
-                if (int.TryParse(value, out var count) && count >= 0)
-                {
-                    ConnectedClients = count;
-                    ClientConnected = count > 0;
-                    if (count == 0)
-                    {
-                        _streaming = false;
-                        HostStatus = Strings.WaitingForClients;
-                    }
-                    else
-                        HostStatus = ClientStatus(_streaming, count);
-                }
-                break;
-            case "state":
-                if (value == "listening")
-                {
-                    ConnectedClients = 0;
-                    _streaming = false;
-                    ClientConnected = false;
-                }
-                else if (value == "capturing")
-                {
-                    ClientConnected = false;
-                }
-                else if (value == "connected")
-                {
-                    ClientConnected = true;
-                }
-                else if (value == "streaming")
-                {
-                    _streaming = true;
-                    ClientConnected = true;
-                }
-                HostStatus = value switch
-                {
-                    "capturing" => Strings.InitializingScreenCapture,
-                    "listening" => Strings.WaitingForClients,
-                    "connected" => ClientStatus(false, ConnectedClients),
-                    "streaming" => ClientStatus(true, ConnectedClients),
-                    _ => HostStatus,
-                };
-                break;
-            case "service":
-                HandleServiceEvent(value);
+            case "id-mismatch":
+                HostStatus = Strings.DeviceIdAlreadyBound;
                 break;
             }
-        });
+            break;
+        case "clients":
+            if (int.TryParse(value, out var count) && count >= 0)
+            {
+                ConnectedClients = count;
+                ClientConnected = count > 0;
+                if (count == 0)
+                {
+                    _streaming = false;
+                    HostStatus = Strings.WaitingForClients;
+                }
+                else
+                    HostStatus = ClientStatus(_streaming, count);
+            }
+            break;
+        case "state":
+            if (value == "listening")
+            {
+                ConnectedClients = 0;
+                _streaming = false;
+                ClientConnected = false;
+            }
+            else if (value == "capturing")
+            {
+                ClientConnected = false;
+            }
+            else if (value == "connected")
+            {
+                ClientConnected = true;
+            }
+            else if (value == "streaming")
+            {
+                _streaming = true;
+                ClientConnected = true;
+            }
+            HostStatus = value switch
+            {
+                "capturing" => Strings.InitializingScreenCapture,
+                "listening" => Strings.WaitingForClients,
+                "connected" => ClientStatus(false, ConnectedClients),
+                "streaming" => ClientStatus(true, ConnectedClients),
+                _ => HostStatus,
+            };
+            break;
+        case "service":
+            HandleServiceEvent(value);
+            break;
+        }
+        return true;
     }
 
     private static string ClientStatus(bool streaming, int clients) => streaming
         ? clients > 1 ? Strings.Format(Strings.StreamingClientCount, clients) : Strings.Streaming
         : clients > 1 ? Strings.Format(Strings.ConnectedClientCount, clients) : Strings.ClientConnected;
 
+    // "exited <code> retrying" is the only exit that promises a relaunch: the
+    // service confirms one only when it really scheduled the retry, and the
+    // portable broker confirms the retry it owns itself. A bare "exited <code>"
+    // comes from a service that cannot say, and "stopped" means no relaunch.
+    internal static bool IsRetryEvent(string value) =>
+        value.StartsWith("exited ", StringComparison.Ordinal) &&
+        value.EndsWith(" retrying", StringComparison.Ordinal);
+
+    private void ClearRestartNotice()
+    {
+        _restartAnnounced = false;
+        HostStatus = Strings.BackgroundHostIsNotRunning;
+    }
+
     private void HandleServiceEvent(string value)
     {
         if (value is "starting" or "waiting-session")
         {
+            _restartAnnounced = false;
             ShareRunning = true;
             ClientConnected = false;
             ConnectedClients = 0;
@@ -375,6 +419,7 @@ public sealed partial class SharingViewModel : ObservableObject, IDisposable
         }
         else if (value == "running")
         {
+            _restartAnnounced = false;
             ShareRunning = true;
             ShareError = "";
             HostStatus = Strings.BackgroundHostStarted;
@@ -385,26 +430,69 @@ public sealed partial class SharingViewModel : ObservableObject, IDisposable
             if (!ShareRunning)
                 HostStatus = Strings.StartingHostWithElevation;
         }
-        else if (value == "stopped" || value.StartsWith("exited ", StringComparison.Ordinal))
+        else if (value == "disconnected")
         {
+            // The pipe that carried the host state is gone. This arrives as a
+            // local signal because the host may already have stopped ("exited
+            // <code> retrying" cleared the running flag), so the broker's
+            // running change is deduplicated and would never reach the view.
+            // Doing nothing here would leave the restart promise and the stop
+            // button over a dead connection.
+            _restartAnnounced = false;
             ShareRunning = false;
             SharePassword = "";
-            if (value == "stopped")
-                HostStatus = Strings.BackgroundHostIsNotRunning;
+            ClientConnected = false;
+            ConnectedClients = 0;
+            _streaming = false;
+            HostStatus = Strings.BackgroundHostIsNotRunning;
+        }
+        else if (value == "stopped")
+        {
+            // A stop is final for this share attempt; never leave the restart
+            // notice standing next to a stopped host.
+            _restartAnnounced = false;
+            ShareRunning = false;
+            SharePassword = "";
+            HostStatus = Strings.BackgroundHostIsNotRunning;
+        }
+        else if (value.StartsWith("exited ", StringComparison.Ordinal))
+        {
+            SharePassword = "";
+            if (IsRetryEvent(value))
+            {
+                // The password and the client list belonged to the host that
+                // just died, but sharing stays requested so the retry can still
+                // be stopped while it is being waited for.
+                _restartAnnounced = true;
+                ShareRunning = true;
+                ClientConnected = false;
+                ConnectedClients = 0;
+                _streaming = false;
+                ShareError = "";
+                HostStatus = Strings.BackgroundHostRestarting;
+            }
             else
             {
-                ShareError = Strings.BackgroundHostRestarting;
-                HostStatus = Strings.BackgroundHostRestarting;
+                // A bare "exited <code>" from an older service, or a service that
+                // will not relaunch the host: it is down, not coming back.
+                _restartAnnounced = false;
+                ShareRunning = false;
+                HostStatus = Strings.BackgroundHostIsNotRunning;
             }
         }
         else if (value.StartsWith("failed ", StringComparison.Ordinal))
         {
+            _restartAnnounced = false;
             ShareRunning = false;
             ShareError = value[7..];
             HostStatus = Strings.BackgroundHostFailedToStart;
         }
         else if (value.StartsWith("error ", StringComparison.Ordinal))
         {
+            // Command errors (bad password, invalid start, account plumbing)
+            // do not cancel a retry the service already scheduled: keep the
+            // notice or the failure text of the current state, and only show
+            // the error itself.
             var error = value[6..];
             ShareError = error switch
             {
