@@ -15,6 +15,10 @@ public sealed class LinuxVideoHost : NativeControlHost, INativeVideoViewport, ID
 {
     private readonly SessionController _session;
     private bool _disposed;
+    // A detached NativeControlHost is destroyed on a later dispatcher pass.
+    // When the view has already attached a new host to the same session, that
+    // stale destruction must not clear the new native window/renderer.
+    private bool _sessionAttached;
     private IntPtr _videoWindow;
     private PixelRect _picture;
 
@@ -37,7 +41,16 @@ public sealed class LinuxVideoHost : NativeControlHost, INativeVideoViewport, ID
         }
         ApplyPictureBounds();
         _session.AttachDesktopWindow(_videoWindow);
+        _sessionAttached = true;
         return new PlatformHandle(viewport, "XID");
+    }
+
+    private void DetachSession()
+    {
+        if (!_sessionAttached)
+            return;
+        _sessionAttached = false;
+        _session.AttachDesktopWindow(IntPtr.Zero);
     }
 
     public void SetPictureBounds(PixelRect picture, double scaling)
@@ -56,7 +69,7 @@ public sealed class LinuxVideoHost : NativeControlHost, INativeVideoViewport, ID
 
     protected override void DestroyNativeControlCore(IPlatformHandle control)
     {
-        _session.AttachDesktopWindow(IntPtr.Zero);
+        DetachSession();
         if (_videoWindow != IntPtr.Zero)
         {
             _videoWindow = IntPtr.Zero;
@@ -71,6 +84,6 @@ public sealed class LinuxVideoHost : NativeControlHost, INativeVideoViewport, ID
         if (_disposed)
             return;
         _disposed = true;
-        _session.AttachDesktopWindow(IntPtr.Zero);
+        DetachSession();
     }
 }

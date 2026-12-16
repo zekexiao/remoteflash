@@ -14,6 +14,10 @@ public sealed class MacVideoHost : NativeControlHost, INativeVideoViewport, IDis
 {
     private readonly SessionController _session;
     private bool _disposed;
+    // A detached NativeControlHost is destroyed on a later dispatcher pass.
+    // When the view has already attached a new host to the same session, that
+    // stale destruction must not clear the new native view/renderer.
+    private bool _sessionAttached;
     private IntPtr _view;
     private PixelRect _picture;
     private double _scaling = 1;
@@ -34,12 +38,21 @@ public sealed class MacVideoHost : NativeControlHost, INativeVideoViewport, IDis
         _view = view;
         ApplyPictureBounds();
         _session.AttachDesktopWindow(view);
+        _sessionAttached = true;
         return new PlatformHandle(view, "NSView");
+    }
+
+    private void DetachSession()
+    {
+        if (!_sessionAttached)
+            return;
+        _sessionAttached = false;
+        _session.AttachDesktopWindow(IntPtr.Zero);
     }
 
     protected override void DestroyNativeControlCore(IPlatformHandle control)
     {
-        _session.AttachDesktopWindow(IntPtr.Zero);
+        DetachSession();
         _view = IntPtr.Zero;
         rf_mac_destroy_video_view(control.Handle);
     }
@@ -64,7 +77,7 @@ public sealed class MacVideoHost : NativeControlHost, INativeVideoViewport, IDis
         if (_disposed)
             return;
         _disposed = true;
-        _session.AttachDesktopWindow(IntPtr.Zero);
+        DetachSession();
     }
 
     [DllImport("remoteflash_ffi")]

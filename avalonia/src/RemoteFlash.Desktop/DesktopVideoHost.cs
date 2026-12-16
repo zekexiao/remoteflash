@@ -39,6 +39,10 @@ public sealed class DesktopVideoHost : NativeControlHost, INativeVideoViewport, 
     private IntPtr _holderHandle;
     private IntPtr _holderPreviousWndProc;
     private bool _disposed;
+    // A detached NativeControlHost is destroyed on a later dispatcher pass.
+    // When the view has already attached a new host to the same session, that
+    // stale destruction must not clear the new native window/renderer.
+    private bool _sessionAttached;
 
     public DesktopVideoHost(SessionController session)
     {
@@ -88,7 +92,16 @@ public sealed class DesktopVideoHost : NativeControlHost, INativeVideoViewport, 
                 _holderHandle, GwlWndProc, Marshal.GetFunctionPointerForDelegate(_holderWndProc));
         }
         _session.AttachDesktopWindow(hwnd);
+        _sessionAttached = true;
         return new PlatformHandle(viewport, "HWND");
+    }
+
+    private void DetachSession()
+    {
+        if (!_sessionAttached)
+            return;
+        _sessionAttached = false;
+        _session.AttachDesktopWindow(IntPtr.Zero);
     }
 
     private static IntPtr CreateVideoWindow(IntPtr parent) => CreateWindowEx(
@@ -118,7 +131,7 @@ public sealed class DesktopVideoHost : NativeControlHost, INativeVideoViewport, 
 
     protected override void DestroyNativeControlCore(IPlatformHandle control)
     {
-        _session.AttachDesktopWindow(IntPtr.Zero);
+        DetachSession();
         if (_holderPreviousWndProc != IntPtr.Zero)
         {
             SetWindowLongPtr(_holderHandle, GwlWndProc, _holderPreviousWndProc);
@@ -158,7 +171,7 @@ public sealed class DesktopVideoHost : NativeControlHost, INativeVideoViewport, 
         if (_disposed)
             return;
         _disposed = true;
-        _session.AttachDesktopWindow(IntPtr.Zero);
+        DetachSession();
     }
 
     private delegate IntPtr WndProcDelegate(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);

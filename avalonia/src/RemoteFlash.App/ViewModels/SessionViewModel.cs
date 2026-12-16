@@ -192,11 +192,19 @@ public sealed partial class SessionViewModel : ObservableObject
         get => _detachedWindow;
         internal set
         {
+            var wasPresented = IsPresented;
             if (SetProperty(ref _detachedWindow, value))
             {
                 OnPropertyChanged(nameof(IsDetached));
                 OnPropertyChanged(nameof(IsPresented));
                 OnPropertyChanged(nameof(HostedView));
+                // Detaching a background tab makes it presented again; restore
+                // full media quality and ask for a fresh reference frame.
+                if (!wasPresented && IsPresented && InSession)
+                {
+                    ApplyQuality();
+                    Session.RequestKeyFrame();
+                }
             }
         }
     }
