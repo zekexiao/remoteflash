@@ -228,6 +228,7 @@ public sealed class EnterpriseDirectory(Store store)
         }
         row.Role = role;
         db.SaveChanges();
+        RevokeLostLeases(db, org, actor: member);
         Record(db, org, actor, "role_set", member);
     }
 
@@ -291,7 +292,10 @@ public sealed class EnterpriseDirectory(Store store)
         return new OrganizationGroup(id, name);
     });
 
-    public void SetGroupMember(string org, string actor, string group, string member, bool enabled) =>
+    public void SetGroupMember(string org, string actor, string group, string member, bool enabled)
+    {
+        var resources = ResourceService.For(store);
+        lock (resources?.Gate ?? this)
         store.EnterpriseTransaction(db =>
         {
             RequireAdmin(db, org, actor);
@@ -320,9 +324,11 @@ public sealed class EnterpriseDirectory(Store store)
                 db.GroupMembers.Remove(row);
                 db.SaveChanges();
             }
+            RevokeLostLeases(db, org, actor: member);
             Record(db, org, actor, enabled ? "group_member_add" : "group_member_remove", $"{group}/{member}");
             return true;
         });
+    }
 
     public void SetDeviceAccess(string org, string actor, string group, string device, string permission)
     {
@@ -375,6 +381,7 @@ public sealed class EnterpriseDirectory(Store store)
                 }
                 db.SaveChanges();
             }
+            RevokeLostLeases(db, org, device: device);
             Record(db, org, actor, "device_access_" + permission, $"{group}/{device}");
             return true;
         });
@@ -562,6 +569,39 @@ public sealed class EnterpriseDirectory(Store store)
             _ => 0,
         };
         return permissions == 0 ? null : new ManagedTarget(grant.Org, grant.HostKey, permissions);
+    }
+
+    /// <summary>
+    /// Revokes unexpired leases whose effective grant target no longer matches
+    /// the organization, host key or exact permissions they were issued for.
+    /// Runs inside the same transaction as the access change, so restoring a
+    /// permission immediately afterwards cannot revive an old lease, while a
+    /// lease still backed by another source keeps working. Revoked rows stay
+    /// until their existing billed lifetime elapses so the host receives the
+    /// normal session revocation notification.
+    /// </summary>
+    private static int RevokeLostLeases(MasterDbContext db, string org, string? actor = null, string? device = null)
+    {
+        long now = (long)Protocol.NowSeconds();
+        List<SessionLeaseRow> leases = db.SessionLeases
+            .Where(l => l.Org == org && !l.Revoked && l.Expires > now)
+            .Where(l => actor == null || l.Actor == actor)
+            .Where(l => device == null || l.Device == device)
+            .ToList();
+        int revoked = 0;
+        foreach (SessionLeaseRow lease in leases)
+        {
+            ManagedTarget? target = GrantTarget(db, lease.Actor, lease.Device);
+            if (target is not null && target.Organization == lease.Org &&
+                target.HostKey.AsSpan().SequenceEqual(lease.HostKey) &&
+                target.Permissions == (GrantPermission)lease.Permissions)
+            {
+                continue;
+            }
+            lease.Revoked = true;
+            revoked++;
+        }
+        return revoked;
     }
 
     internal bool MayUseGrant(SessionGrant.Claims grant, string device) => store.EnterpriseTransaction(db =>

@@ -53,6 +53,75 @@ public sealed class ResourceTests
     }
 
     [Fact]
+    public void PermissionRevocationInvalidatesLeasesAndKeepsOtherSources()
+    {
+        Databases.Each(open =>
+        {
+            using var dir = new TempDirectory();
+            using var store = open("access-lease-test");
+            var account = new AccountService(dir.Root, store) { Iterations = 1000 };
+            var orgs = new EnterpriseDirectory(store);
+            const string deployment = "access-lease-test";
+            var admin = AdminServer.ProvisionEnterpriseUser(account, deployment,
+                "admin@example.com", "password123", "member", "", "");
+            string org = admin.Org;
+            var member = AdminServer.ProvisionEnterpriseUser(account, deployment,
+                "member@example.com", "password123", "member", org, "");
+            string device = account.ClaimDevice(admin.User.Id, "pc", TestKeys.HostKey(), orgs).DeviceId;
+            string groupA = orgs.CreateGroup(org, admin.User.Id, "group-a").Id;
+            string groupB = orgs.CreateGroup(org, admin.User.Id, "group-b").Id;
+            orgs.SetGroupMember(org, admin.User.Id, groupA, member.User.Id, true);
+            orgs.SetDeviceAccess(org, admin.User.Id, groupA, device, "control");
+            byte[] controller = Enumerable.Range(0, 32).Select(i => (byte)i).ToArray();
+            byte[] raw = orgs.IssueGrant(account, deployment, member.User.Id, device, controller);
+            var lease = SessionGrant.DecodeVerified(raw, account.PublicKey, deployment, device,
+                Protocol.NowSeconds())!;
+            Assert.True(orgs.MayUseGrant(lease, device));
+            Assert.NotNull(orgs.IssueGrant(account, deployment, member.User.Id, device, controller, lease.Id));
+
+            // Losing the shared permission persists the lease revocation in the
+            // same transaction, rejects renewal and queues host notification.
+            orgs.SetDeviceAccess(org, admin.User.Id, groupA, device, "none");
+            Assert.DoesNotContain(orgs.VisibleDevices(member.User.Id), d => d.Id == device);
+            Assert.False(orgs.MayUseGrant(lease, device));
+            Assert.Throws<AccountException>(() =>
+                orgs.IssueGrant(account, deployment, member.User.Id, device, controller, lease.Id));
+            Assert.Contains(lease.Id, account.Resources.PendingRevocations(device));
+            Assert.True(store.EnterpriseTransaction(db =>
+                db.SessionLeases.Single(l => l.Id == lease.Id).Revoked));
+
+            // Restoring the permission immediately must not resurrect the old
+            // lease or its signed grant.
+            orgs.SetDeviceAccess(org, admin.User.Id, groupA, device, "control");
+            Assert.Contains(orgs.VisibleDevices(member.User.Id),
+                d => d.Id == device && d.Permission == "control");
+            Assert.False(orgs.MayUseGrant(lease, device));
+            Assert.Throws<AccountException>(() =>
+                orgs.IssueGrant(account, deployment, member.User.Id, device, controller, lease.Id));
+
+            byte[] freshRaw = orgs.IssueGrant(account, deployment, member.User.Id, device, controller);
+            var fresh = SessionGrant.DecodeVerified(freshRaw, account.PublicKey, deployment, device,
+                Protocol.NowSeconds())!;
+            Assert.NotEqual(lease.Id, fresh.Id);
+            Assert.True(orgs.MayUseGrant(fresh, device));
+            Assert.True(account.Resources.RecordSessionState(device, lease.Id, false));
+            Assert.DoesNotContain(lease.Id, account.Resources.PendingRevocations(device));
+
+            // A second group granting the same permission protects the fresh lease.
+            orgs.SetGroupMember(org, admin.User.Id, groupB, member.User.Id, true);
+            orgs.SetDeviceAccess(org, admin.User.Id, groupB, device, "control");
+            orgs.SetDeviceAccess(org, admin.User.Id, groupA, device, "none");
+            Assert.True(orgs.MayUseGrant(fresh, device));
+            Assert.NotNull(orgs.IssueGrant(account, deployment, member.User.Id, device, controller, fresh.Id));
+
+            // Downgrading the remaining source to view invalidates control.
+            orgs.SetDeviceAccess(org, admin.User.Id, groupB, device, "view");
+            Assert.False(orgs.MayUseGrant(fresh, device));
+            Assert.Contains(fresh.Id, account.Resources.PendingRevocations(device));
+        });
+    }
+
+    [Fact]
     public void LateSendAndCachedAckCannotRestoreDeletedDelivery()
     {
         WithDevice(new JsonObject(), (account, orgs, owner, device) =>

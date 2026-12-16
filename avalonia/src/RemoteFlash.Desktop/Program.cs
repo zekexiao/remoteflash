@@ -9,12 +9,46 @@ using RemoteFlash.App.ViewModels;
 using RemoteFlash.App.Views;
 using RemoteFlash.Native;
 using System.Net.NetworkInformation;
+using System.Runtime.InteropServices;
 using RfApp = RemoteFlash.App.App;
 
 namespace RemoteFlash.Desktop;
 
 internal static class Program
 {
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void MacUrlHandler(IntPtr utf8);
+
+    [DllImport("remoteflash_ffi", EntryPoint = "rf_mac_set_url_handler")]
+    private static extern void RfMacSetUrlHandler(MacUrlHandler handler);
+
+    private static MacUrlHandler? _macUrlHandler;
+
+    private static void RegisterMacUrlHandler()
+    {
+        if (!OperatingSystem.IsMacOS())
+            return;
+        _macUrlHandler = pointer =>
+        {
+            try
+            {
+                string? value = Marshal.PtrToStringUTF8(pointer);
+                if (!string.IsNullOrWhiteSpace(value))
+                    RfApp.RequestIncomingLink(value);
+            }
+            catch (Exception)
+            {
+            }
+        };
+        try
+        {
+            RfMacSetUrlHandler(_macUrlHandler);
+        }
+        catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException)
+        {
+        }
+    }
+
     [STAThread]
     public static void Main(string[] args)
     {
@@ -22,12 +56,21 @@ internal static class Program
         // touch the single-instance mutex or create a second Avalonia app.
         if (ServiceElevationHelper.TryRun(args))
             return;
+        RegisterMacUrlHandler();
         if (DiagnosticLogElevationHelper.TryRun(args))
             return;
+        try
+        {
+            UriSchemeRegistration.EnsureRegistered();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+        }
+        string? incomingLink = args.FirstOrDefault(IncomingLink.LooksLikeLink);
 
         if (!SingleInstance.TryAcquire())
         {
-            for (var i = 0; i < 10 && !SingleInstance.SignalExisting(); ++i)
+            for (var i = 0; i < 10 && !SingleInstance.SignalExisting(incomingLink ?? "activate"); ++i)
                 Thread.Sleep(200);
             return;
         }
@@ -73,7 +116,7 @@ internal static class Program
             : OperatingSystem.IsLinux() ? new LinuxVideoHost(session)
             : new DesktopVideoHost(session);
         SessionViewFactory.Create = session => new SessionView { DataContext = session };
-        SingleInstance.StartServer(() => Dispatcher.UIThread.Post(() =>
+        SingleInstance.StartServer(message => Dispatcher.UIThread.Post(() =>
         {
             if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime
                 { MainWindow: MainWindow window })
@@ -84,6 +127,8 @@ internal static class Program
                 if (OperatingSystem.IsLinux() && window.TryGetPlatformHandle() is { } handle)
                     X11VideoWindow.Activate(handle.Handle);
             }
+            if (message != "activate")
+                RfApp.RequestIncomingLink(message);
         }));
 
         SingleInstance.StartQuitListener(() => Dispatcher.UIThread.Post(() =>
@@ -98,6 +143,8 @@ internal static class Program
         NetworkChange.NetworkAddressChanged += (_, _) => MainViewModel.Current?.NotifyNetworkChanged();
         NetworkChange.NetworkAvailabilityChanged += (_, _) => MainViewModel.Current?.NotifyNetworkChanged();
 
+        if (incomingLink is not null)
+            RfApp.RequestIncomingLink(incomingLink);
         BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
     }
 

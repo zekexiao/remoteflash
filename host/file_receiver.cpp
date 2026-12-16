@@ -138,7 +138,80 @@ bool reopenForResume(IncomingFile& f) {
 
 }  // namespace
 
-FileOpResult handleFileMeta(IncomingFileMap& files, UploadOwner owner, std::span<const uint8_t> p) {
+uint64_t incomingRemainingBytes(const IncomingFile& file) {
+    uint64_t remaining = 0;
+    for (uint32_t i = 0; i < file.chunkCount; ++i) {
+        if (file.bitmap[i / 64] & (1ull << (i % 64)))
+            continue;
+        const uint64_t offset = static_cast<uint64_t>(i) * kFileChunkSize;
+        remaining += static_cast<uint64_t>(std::min<uint64_t>(kFileChunkSize, file.fileSize - offset));
+    }
+    return remaining;
+}
+
+FileUploadPlan inspectFileMeta(const IncomingFileMap& files, UploadOwner owner, std::span<const uint8_t> p) {
+    FileUploadPlan plan;
+    FileMetaMsg meta;
+    if (!parseFileMeta(p, meta))
+        return plan;
+    plan.fileId = meta.fileId;
+    plan.fileSize = meta.fileSize;
+    const uint32_t chunkCount = meta.chunkCount;
+    const uint64_t fileSize = meta.fileSize;
+    if (fileSize > 64ull * 1024 * 1024 * 1024)
+        return plan;
+    const std::string name = sanitizeFileName(meta.name);
+    const uint64_t expectedChunks = fileSize == 0 ? 0 : (fileSize + kFileChunkSize - 1) / kFileChunkSize;
+    if (chunkCount != expectedChunks)
+        return plan;
+    std::string targetDirKey;
+    if (!meta.dir.empty()) {
+        const FilePathResult resolved = resolveHostPath(meta.dir);
+        if (resolved.status != FilePathStatus::Ok)
+            return plan;
+        UserImpersonation imp;
+        if (!imp.ok())
+            return plan;
+        std::error_code ec;
+        if (!std::filesystem::is_directory(resolved.path, ec) || ec)
+            return plan;
+        targetDirKey = resolved.utf8;
+    }
+    plan.chunkCount = chunkCount;
+    plan.declared = fileSize;
+    plan.name = name;
+    plan.targetDir = targetDirKey;
+    const auto existing = files.find(FileKey{owner, plan.fileId});
+    if (existing != files.end()) {
+        const IncomingFile& f = existing->second;
+        const bool same = f.chunkCount == chunkCount && f.fileSize == fileSize && f.displayName == name &&
+                          f.targetDir == targetDirKey;
+        bool usable = false;
+        if (same && f.owner == owner) {
+            std::error_code ec;
+            if (f.received == f.chunkCount) {
+                usable = std::filesystem::exists(f.path, ec) && !ec;
+            } else if (f.retiredAtUs == 0 && f.out.is_open()) {
+                usable = true;
+            } else {
+                usable = std::filesystem::exists(f.path, ec) && !ec &&
+                         std::filesystem::file_size(f.path, ec) == fileSize && !ec;
+            }
+        }
+        if (usable)
+            plan.declared = incomingRemainingBytes(f);
+    }
+    plan.ok = true;
+    return plan;
+}
+
+bool matchesFileUploadContract(const IncomingFile& file, const FileUploadPlan& plan) {
+    return file.fileSize == plan.fileSize && file.chunkCount == plan.chunkCount && file.displayName == plan.name &&
+           file.targetDir == plan.targetDir;
+}
+
+static FileOpResult handleFileMetaImpl(IncomingFileMap& files, UploadOwner owner, std::span<const uint8_t> p,
+                                       bool strictContract) {
     // The whole message, tag included: the shared parser reads the auth
     // prefix, the ids, the name and the optional target directory.
     FileOpResult result;
@@ -186,6 +259,11 @@ FileOpResult handleFileMeta(IncomingFileMap& files, UploadOwner owner, std::span
         const bool same = f.chunkCount == chunkCount && f.fileSize == fileSize && f.displayName == name &&
                           f.targetDir == targetDirKey;
         const bool owned = f.owner == owner;
+        if (strictContract && (!same || !owned)) {
+            // A conflicting declaration for an existing owner/fileId must not
+            // replace or reset the original upload record or partial file.
+            return result;
+        }
         if (same && owned) {
             // A complete upload (including an empty file) needs no handle; an
             // incomplete one was retired with the previous session and gets
@@ -202,6 +280,8 @@ FileOpResult handleFileMeta(IncomingFileMap& files, UploadOwner owner, std::span
                                        static_cast<unsigned long long>(fileSize), f.received, f.chunkCount);
                 return result;
             }
+            if (strictContract)
+                return result;
         }
         files.erase(existing);  // stale, another owner, or the partial file vanished
     }
@@ -236,6 +316,14 @@ FileOpResult handleFileMeta(IncomingFileMap& files, UploadOwner owner, std::span
     }
     result.status = FileStatus::Accepted;
     return result;
+}
+
+FileOpResult handleFileMeta(IncomingFileMap& files, UploadOwner owner, std::span<const uint8_t> p) {
+    return handleFileMetaImpl(files, owner, p, false);
+}
+
+FileOpResult handleFileMetaStrict(IncomingFileMap& files, UploadOwner owner, std::span<const uint8_t> p) {
+    return handleFileMetaImpl(files, owner, p, true);
 }
 
 FileOpResult handleFileChunk(IncomingFileMap& files, UploadOwner owner, std::span<const uint8_t> p) {

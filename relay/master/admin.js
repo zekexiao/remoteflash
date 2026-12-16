@@ -25,7 +25,8 @@ const lists = {
   audit: { query: '', kind: '', page: 0, size: 20 },
 };
 const fresh = () => ({ key: '', tab: 'overview', status: null, accounts: null, stats: null, audit: null, sessions: null,
-  orgs: null, joinLinks: null, modalUser: null, onlineIds: new Set(), busy: new Set(), timer: null, tick: 0 });
+  orgs: null, joinLinks: null, modalUser: null, onlineIds: new Set(), busy: new Set(), timer: null, tick: 0,
+  trends: null, trendDays: 30, socket: null, socketTimer: null, reconnectDelay: 1000, live: false, connected: false });
 let state = fresh();
 
 // --------------------------------------------------------------- utilities
@@ -137,11 +138,13 @@ function persistKey(key, remember) {
 function showLogin(message, focus = true) {
   clearPlanView();
   stopRefresh();
+  stopLive();
   clearAuth();
   closeModal();
   $('login').hidden = false;
   $('shell').hidden = true;
   $('loginError').textContent = message || '';
+  updateConnectionState(false);
   if (focus) {
     $('adminKey').focus();
     $('adminKey').select();
@@ -162,6 +165,7 @@ async function connect(key, auto) {
     setTab(state.tab, true);
     await refreshAll();
     startRefresh();
+    startLive();
   } catch (error) {
     showLogin(error.status === 401 ? (auto ? '管理密钥已失效，请重新输入' : '管理密钥无效')
       : '无法连接 master：' + error.message);
@@ -175,6 +179,7 @@ async function connect(key, auto) {
 function logout() {
   persistKey('');
   stopRefresh();
+  stopLive();
   state = fresh();
   lists.account.page = lists.audit.page = 0;
   $('adminKey').value = '';
@@ -218,6 +223,7 @@ function setTab(name, force) {
     $('auditRows').innerHTML = emptyRow(5, '加载中…');
     loadAudit();
   }
+  if (name === 'trends') loadTrends();
   if ((name === 'accounts' || name === 'overview') && accountsOn() && !state.stats) loadStats();
 }
 
@@ -230,8 +236,8 @@ async function loadStatus(silent) {
     renderStatus();
     if (state.tab === 'accounts' && state.accounts) renderAccounts();
   }, { prefix: silent ? '' : '刷新状态失败：' });
-  $('connState').textContent = ok ? '已连接' : '连接中断';
-  $('connState').classList.toggle('stale', !ok);
+  if (!silent || !ok) state.connected = ok;
+  updateConnectionState(ok);
   return ok;
 }
 
@@ -292,13 +298,21 @@ async function refreshAll() {
   if (state.tab === 'plans') refreshResources();
   if (state.tab === 'relay') await loadSessions();
   if (state.tab === 'audit') await loadAudit();
+  if (state.tab === 'trends') await loadTrends();
 }
 
 function startRefresh() {
   stopRefresh();
   state.tick = 0;
   state.timer = setInterval(async () => {
-    if (document.hidden || !await loadStatus(true)) return;
+    if (document.hidden) return;
+    if (state.live) {
+      // Audit and status arrive over the admin WebSocket; trends are fetched
+      // on demand and while the tab is open.
+      if (state.tab === 'trends') await loadTrends();
+      return;
+    }
+    if (!await loadStatus(true)) return;
     if (state.tab === 'relay') await loadSessions();
     if (state.tab === 'plans') refreshResources();
     if (++state.tick % 2) return;
@@ -307,12 +321,242 @@ function startRefresh() {
       if (!state.modalUser) await loadAccounts();
     }
     if (state.tab === 'audit') await loadAudit();
+    if (state.tab === 'trends') await loadTrends();
   }, REFRESH_MS);
 }
 
 function stopRefresh() {
   clearInterval(state.timer);
   state.timer = null;
+}
+
+function updateConnectionState(ok) {
+  const el = $('connState'), live = $('liveState');
+  if (!el) return;
+  el.textContent = ok === false ? '连接中断' : state.live ? '已连接 · 实时' : '已连接 · 轮询';
+  el.classList.toggle('stale', ok === false);
+  if (live) live.textContent = state.live ? 'WebSocket' : state.connected ? '5 秒轮询' : '';
+}
+
+function encodeSocketKey(key) {
+  const bytes = new TextEncoder().encode(key);
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function stopLive() {
+  clearTimeout(state.socketTimer);
+  state.socketTimer = null;
+  if (state.socket) {
+    const socket = state.socket;
+    state.socket = null;
+    socket.onopen = socket.onmessage = socket.onclose = socket.onerror = null;
+    try { socket.close(); } catch (_) { /* already closed */ }
+  }
+  state.live = false;
+  updateConnectionState(state.connected);
+}
+
+function startLive() {
+  clearTimeout(state.socketTimer);
+  state.socketTimer = null;
+  if (state.socket || typeof WebSocket === 'undefined' || $('shell').hidden) return;
+  const protocols = ['rf-admin'];
+  if (state.key) protocols.push('rf-key.' + encodeSocketKey(state.key));
+  const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/ws';
+  const socket = new WebSocket(url, protocols);
+  state.socket = socket;
+  socket.onopen = () => {
+    if (state.socket !== socket) return;
+    state.live = true;
+    state.reconnectDelay = 1000;
+    updateConnectionState(true);
+  };
+  socket.onmessage = event => {
+    if (state.socket !== socket || typeof event.data !== 'string') return;
+    try { handleLive(JSON.parse(event.data)); } catch (_) { /* ignore malformed frame */ }
+  };
+  socket.onerror = () => { /* onclose schedules fallback */ };
+  socket.onclose = () => {
+    if (state.socket !== socket) return;
+    state.socket = null;
+    state.live = false;
+    updateConnectionState(state.connected);
+    if ($('shell').hidden) return;
+    // Fall back to HTTP polling until the push channel comes back.
+    loadStatus(true);
+    scheduleLiveReconnect();
+  };
+}
+
+function scheduleLiveReconnect() {
+  if ($('shell').hidden) return;
+  clearTimeout(state.socketTimer);
+  const delay = state.reconnectDelay;
+  state.reconnectDelay = Math.min(15000, state.reconnectDelay * 2);
+  state.socketTimer = setTimeout(() => {
+    if (!$('shell').hidden) startLive();
+  }, delay);
+}
+
+function applyLiveStatus(status) {
+  if (!status) return;
+  state.status = status;
+  state.onlineIds = new Set((status.hostsUdp || []).concat(status.hostsTcp || []).map(host => host.id));
+  state.connected = true;
+  renderStatus();
+  if (state.tab === 'accounts' && state.accounts) renderAccounts();
+  updateConnectionState(true);
+}
+
+function mergeAuditEvents(incoming) {
+  if (!Array.isArray(incoming) || !incoming.length || !Array.isArray(state.audit)) return;
+  const entries = new Map();
+  let anon = 0;
+  const add = event => {
+    const key = event.id != null ? 'id:' + event.id : 'anon:' + (event.time || '') + ':' + (event.kind || '') +
+      ':' + (event.actor || '') + ':' + (event.detail || '') + ':' + (anon++);
+    entries.set(key, event);
+  };
+  for (const event of state.audit) add(event);
+  for (const event of incoming) add(event);
+  state.audit = [...entries.values()].sort((a, b) =>
+    (Number(b.id) || 0) - (Number(a.id) || 0) || (Number(b.time) || 0) - (Number(a.time) || 0)).slice(0, 500);
+  if (state.tab === 'audit') renderAudit();
+}
+
+function handleLive(message) {
+  if (!message || typeof message !== 'object') return;
+  switch (message.type) {
+    case 'hello':
+      applyLiveStatus(message.status);
+      if (message.stats) { state.stats = message.stats; renderStats(); }
+      mergeAuditEvents(message.audit);
+      break;
+    case 'status':
+      applyLiveStatus(message.status);
+      break;
+    case 'stats':
+      if (message.stats) { state.stats = message.stats; renderStats(); }
+      break;
+    case 'audit':
+      mergeAuditEvents(message.events);
+      break;
+  }
+}
+
+async function loadTrends() {
+  if ($('shell').hidden) return;
+  const select = $('trendDays');
+  const days = Number(select?.value) || state.trendDays || 30;
+  state.trendDays = days;
+  await load('/api/trends?days=' + enc(days), data => { state.trends = data; renderTrends(); },
+    { prefix: '读取趋势失败：' });
+}
+
+function formatBytes(value) {
+  const bytes = Number(value) || 0;
+  if (bytes < 1024) return bytes + ' B';
+  const units = ['KiB', 'MiB', 'GiB', 'TiB'];
+  let scaled = bytes / 1024, unit = 0;
+  while (scaled >= 1024 && unit < units.length - 1) { scaled /= 1024; unit++; }
+  return scaled.toFixed(scaled >= 100 ? 0 : scaled >= 10 ? 1 : 2) + ' ' + units[unit];
+}
+
+function drawTrendChart(target, buckets, series) {
+  target.replaceChildren();
+  const ns = 'http://www.w3.org/2000/svg';
+  const width = 320, height = 150, left = 8, right = 8, top = 8, bottom = 20;
+  const max = Math.max(1, ...series.flatMap(s => buckets.map(b => Number(b[s.key]) || 0)));
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  svg.setAttribute('preserveAspectRatio', 'none');
+  for (let i = 0; i <= 3; i++) {
+    const y = top + (height - top - bottom) * i / 3;
+    const line = document.createElementNS(ns, 'line');
+    line.setAttribute('x1', left); line.setAttribute('x2', width - right);
+    line.setAttribute('y1', y); line.setAttribute('y2', y);
+    line.setAttribute('class', 'grid-line');
+    svg.append(line);
+    const label = document.createElementNS(ns, 'text');
+    label.setAttribute('x', left); label.setAttribute('y', Math.max(9, y - 2));
+    label.setAttribute('class', 'axis');
+    label.textContent = series.length === 1 ? formatBytes(Math.round(max * (3 - i) / 3)) : String(Math.round(max * (3 - i) / 3));
+    svg.append(label);
+  }
+  const count = Math.max(1, buckets.length - 1);
+  series.forEach((item, index) => {
+    const points = buckets.map((bucket, i) => {
+      const value = Number(bucket[item.key]) || 0;
+      const x = left + (width - left - right) * (buckets.length <= 1 ? 0 : i / count);
+      const y = top + (height - top - bottom) * (1 - value / max);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    }).join(' ');
+    const polyline = document.createElementNS(ns, 'polyline');
+    polyline.setAttribute('points', buckets.length <= 1 ? `${left},${height - bottom} ${width - right},${height - bottom}` : points);
+    polyline.setAttribute('class', 'series series-' + 'abcd'[index % 4]);
+    svg.append(polyline);
+  });
+  if (buckets.length) {
+    const first = document.createElementNS(ns, 'text'), last = document.createElementNS(ns, 'text');
+    first.setAttribute('x', left); first.setAttribute('y', height - 4); first.setAttribute('class', 'axis');
+    last.setAttribute('x', width - right); last.setAttribute('y', height - 4);
+    last.setAttribute('text-anchor', 'end'); last.setAttribute('class', 'axis');
+    first.textContent = buckets[0].date; last.textContent = buckets[buckets.length - 1].date;
+    svg.append(first, last);
+  }
+  target.append(svg);
+  const legend = document.createElement('div');
+  legend.className = 'trend-legend';
+  series.forEach((item, index) => {
+    const span = document.createElement('span');
+    span.className = 'abcd'[index % 4];
+    span.textContent = item.label;
+    legend.append(span);
+  });
+  target.append(legend);
+}
+
+function renderTrends() {
+  const trends = state.trends;
+  if (!trends) return;
+  const buckets = trends.buckets || [];
+  const last = buckets[buckets.length - 1] || {};
+  const sumKey = key => buckets.reduce((sum, bucket) => sum + (Number(bucket[key]) || 0), 0);
+  fill({
+    trendUsers: last.users ?? 0,
+    trendDevices: last.devices ?? 0,
+    trendRelay: formatBytes(sumKey('relayBytes')),
+    trendFile: formatBytes(sumKey('fileBytes')),
+    trendFailures: sumKey('failedLogins'),
+    trendSummary: `${trends.days} 天 · UTC · ${buckets[0]?.date || '—'} 至 ${last.date || '—'}`,
+  });
+  drawTrendChart($('trendAccounts'), buckets, [
+    { key: 'users', label: '账号总数' },
+    { key: 'devices', label: '设备总数' },
+  ]);
+  drawTrendChart($('trendBandwidth'), buckets, [
+    { key: 'relayBytes', label: '中继流量' },
+    { key: 'fileBytes', label: '文件流量' },
+  ]);
+  drawTrendChart($('trendLogins'), buckets, [
+    { key: 'failedLogins', label: '登录失败' },
+    { key: 'blockedLogins', label: '登录封禁' },
+  ]);
+  const rows = [...buckets].reverse();
+  $('trendTable').innerHTML = table(['日期', '新增账号', '账号总数', '新增设备', '设备总数', '中继流量', '文件流量',
+    '登录失败', '登录封禁'], rows.map(row => `<tr><td>${esc(row.date)}</td>
+      <td>${esc(row.newUsers)}</td><td>${esc(row.users)}</td>
+      <td>${esc(row.newDevices)}</td><td>${esc(row.devices)}</td>
+      <td title="${esc(row.relayBytes)} 字节">${esc(formatBytes(row.relayBytes))}</td>
+      <td title="${esc(row.fileBytes)} 字节">${esc(formatBytes(row.fileBytes))}</td>
+      <td>${esc(row.failedLogins)}</td><td>${esc(row.blockedLogins)}</td></tr>`).join(''));
+  const semantics = trends.semantics || {};
+  const labels = { users: '账号', devices: '设备', relayBytes: '中继流量', fileBytes: '文件流量',
+    failedLogins: '登录失败', blockedLogins: '登录封禁' };
+  $('trendSemantics').textContent = Object.entries(semantics).map(([key, text]) =>
+    `${labels[key] || key}：${text}`).join('  ');
 }
 
 // -------------------------------------------------------------- rendering
@@ -816,6 +1060,7 @@ async function importUsers(event) {
 
 const user = id => '/v1/admin/users/' + enc(id);
 const actions = {
+  'trends-refresh': () => loadTrends(),
   'auth-load': loadAuth,
   'auth-invite': generateInvite,
   'import-users': openImport,
@@ -924,6 +1169,7 @@ $('adminKey').addEventListener('keyup', updateCapsHint);
 $('adminKey').addEventListener('blur', () => { $('capsHint').hidden = true; });
 $('logoutBtn').addEventListener('click', logout);
 $('joinOrg').addEventListener('change', () => { if (state.tab === 'join') loadJoinLinks(); });
+$('trendDays').addEventListener('change', () => { state.trends = null; loadTrends(); });
 $('refreshBtn').addEventListener('click', async ({ currentTarget: btn }) => {
   btn.disabled = true;
   $('refreshLabel').textContent = '刷新中…';
@@ -1088,14 +1334,16 @@ setInterval(expireReceipts, 1000);
 
 function resourceTable(title, values, expiry) {
   const rows = Array.isArray(values) ? values : values ? [values] : [];
-  const labels = { id: '会话', userId: '账号', organization: '组织', device: '设备', issued: '签发时间', expires: '租约到期',
+  const labels = { id: '标识', userId: '账号', organization: '组织', device: '设备', issued: '签发时间', expires: '租约到期',
     date: '日期', seconds: '秒数', relayBytes: '中继字节', reservedBytes: '预留字节', serial: '下发序列号',
-    sent: '下发时间', acknowledged: '确认时间', validUntil: '确认有效至', status: '确认状态' };
+    sent: '下发时间', acknowledged: '确认时间', validUntil: '确认有效至', status: '状态',
+    direction: '方向', state: '生命周期', declared: '声明字节', bytes: '已传输字节', opened: '批次开始',
+    updated: '最近更新', closed: '批次结束', fileBytes: '文件字节', fileReservedBytes: '文件预留' };
   const keys = [...new Set(rows.flatMap(row => Object.keys(row)))].filter(key => key !== 'revision' || !rows[0]?.serial);
   return `<h3>${title} · ${rows.length}</h3>` + (rows.length ? table(keys.map(k => esc(labels[k] || k)), rows.map(row => `<tr>${keys.map(k => {
     const value = row[k];
     if (k === 'userId') return `<td>${esc(accountName(value))}</td>`;
-    if (['issued', 'expires', 'sent', 'acknowledged', 'validUntil'].includes(k)) return `<td>${planDate(value)}</td>`;
+    if (['issued', 'expires', 'sent', 'acknowledged', 'validUntil', 'opened', 'updated', 'closed'].includes(k)) return `<td>${planDate(value)}</td>`;
     if (k === 'status') return `<td>${deliveryStatus(row, expiry)}</td>`;
     return `<td>${value && typeof value === 'object' ? planDetails('明细', value) : esc(value ?? '—')}</td>`;
   }).join('')}</tr>`).join('')) : '<p class="muted">暂无记录</p>');
@@ -1118,7 +1366,8 @@ async function refreshResources(expand = false) {
     const boundary = device ? data.resourcePolicy?.nextChangeAt : null;
     $('resourceStats').innerHTML = (device ? `<p>签名策略 ${deliveryStatus(deliveries[0] || {}, boundary)}</p>` : '') +
       (data.resourcePolicy ? planDetails(`最终权益 · ${data.resourcePolicy.name} · v${data.resourcePolicy.revision}`, data.resourcePolicy) : '') +
-      resourceTable('策略下发与确认', deliveries, boundary) + resourceTable('账号活跃会话', data.sessions) + resourceTable('账号用量', data.usage);
+      resourceTable('策略下发与确认', deliveries, boundary) + resourceTable('账号活跃会话', data.sessions) +
+      resourceTable('账号用量', data.usage) + resourceTable('文件传输批次', data.batches);
     $$('details', $('resourceStats')).forEach((el, i) => { el.open = (expand && i === 0) || !!open[i]; });
     $('resourceTime').textContent = '更新于 ' + new Date().toLocaleTimeString();
   } catch (e) {

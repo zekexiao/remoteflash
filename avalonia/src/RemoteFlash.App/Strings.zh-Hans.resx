@@ -1857,4 +1857,8 @@
   <data name="IncomingModifyPermission" xml:space="preserve"><value>修改文件</value></data>
   <data name="IncomingDisplayPermission" xml:space="preserve"><value>虚拟显示器</value></data>
   <data name="DisconnectedByHost" xml:space="preserve"><value>被控端已断开连接。</value></data>
+  <data name="ScanQrCode" xml:space="preserve"><value>扫码</value></data>
+  <data name="QrCodeNoResult" xml:space="preserve"><value>图片中没有识别到二维码。</value></data>
+  <data name="QrCodeInvalidLink" xml:space="preserve"><value>二维码不是 remoteflash 分享链接或注册链接。</value></data>
+  <data name="RegistrationLinkReady" xml:space="preserve"><value>注册链接已填入，请确认后点击“加入服务器”。</value></data>
 </root>

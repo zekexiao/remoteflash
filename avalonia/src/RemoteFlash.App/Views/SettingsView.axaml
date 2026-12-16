@@ -390,6 +390,8 @@
               <WrapPanel>
                 <TextBox Margin="0,0,8,8" HorizontalAlignment="Left" Text="{Binding JoinLinkInput}" PasswordChar="●"
                          PlaceholderText="{x:Static loc:Strings.RegistrationLinkExample}" />
+                <Button Margin="0,0,8,8" Content="{x:Static loc:Strings.ScanQrCode}" Classes="ghost"
+                        Click="ScanJoinQrCode_Click" />
                 <Button Content="{x:Static loc:Strings.JoinServer}" Classes="primary"
                          Command="{Binding JoinServerCommand}" IsEnabled="{Binding !JoinBusy}" />
               </WrapPanel>

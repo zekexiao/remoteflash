@@ -230,6 +230,20 @@ td.empty-row.bad { color: var(--danger); }
 .toast.show { opacity: 1; transform: none; }
 .toast.bad { background: var(--danger); }
 
+.trend-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+.trend-chart { min-height: 150px; }
+.trend-chart svg { width: 100%; height: 150px; display: block; }
+.trend-chart .axis { fill: var(--muted, #64748b); font-size: 9px; }
+.trend-chart .grid-line { stroke: currentColor; stroke-opacity: .12; stroke-width: 1; }
+.trend-chart .series { fill: none; stroke-width: 2; }
+.trend-chart .series-a { stroke: #2563eb; }
+.trend-chart .series-b { stroke: #16a34a; }
+.trend-chart .series-c { stroke: #d97706; }
+.trend-chart .series-d { stroke: #dc2626; }
+.trend-legend { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 4px; font-size: 11px; color: var(--muted, #64748b); }
+.trend-legend span::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: -1px; background: currentColor; }
+.trend-legend .a { color: #2563eb; } .trend-legend .b { color: #16a34a; }
+.trend-legend .c { color: #d97706; } .trend-legend .d { color: #dc2626; }
 @media (max-width: 900px) {
   #shell .page { grid-template-columns: 1fr; gap: 14px; }
   .tabs { position: static; flex-direction: row; padding: 0; }

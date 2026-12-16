@@ -34,6 +34,18 @@ internal sealed class HttpErrorMiddleware(RequestDelegate next, HttpErrorState s
             await HttpResponses.Json(context, new ErrorResponse(error.Code, error.Message), error.Status)
                 .ConfigureAwait(false);
         }
+        catch (LeaderLostException error)
+        {
+            // Every write transaction checks rf_leader_lease. Once a standby
+            // has taken the deployment lock the former leader must fail closed
+            // with a retryable service-unavailable reply, not a generic 500.
+            Log.Warn("request rejected by leader fence", ("path", path), ("error", error.Message));
+            if (!context.Response.HasStarted)
+            {
+                await HttpResponses.Json(context, new ErrorResponse("not_leader", "master leadership lost"), 503)
+                    .ConfigureAwait(false);
+            }
+        }
         catch (Exception error) when (error is not OperationCanceledException &&
                                       state.AccountConfigured && AnswersInternalError(path))
         {

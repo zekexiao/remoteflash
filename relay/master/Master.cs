@@ -572,6 +572,14 @@ public sealed class Master
                 try { HandleSessionState(data.Span, from); }
                 catch (Exception error) { Log.Warn("session state failed", ("error", error.Message)); }
                 break;
+            case MessageType.FileBatchReport:
+                try
+                {
+                    byte[]? reply = HandleFileBatchReport(data.Span, from);
+                    if (reply != null) return SendControlAsync(from, reply);
+                }
+                catch (Exception error) { Log.Warn("file batch report failed", ("error", error.Message)); }
+                break;
             case MessageType.ResourcePolicyAck:
                 HandlePolicyAck(data.Span, from);
                 break;
@@ -759,6 +767,36 @@ public sealed class Master
             if (!Account.Resources.RecordSessionState(device, session, active)) return;
             lock (_mu) _sessionReports[(device, session)] = (issued, active);
         }
+    }
+
+    private byte[]? HandleFileBatchReport(ReadOnlySpan<byte> data, ControlPeer from)
+    {
+        if (data.Length != Wire.FileBatchReportSize || Account == null) return null;
+        string device = Encoding.ASCII.GetString(data.Slice(5, Wire.IdSize));
+        if (!Protocol.ValidId(device)) return null;
+        var hosts = from.Tcp == null ? _hostsUdp : _hostsTcp;
+        Registration? host;
+        lock (_mu)
+            if (!hosts.TryGetValue(device, out host) || !host.Peer.Matches(from) ||
+                Environment.TickCount64 - host.LastSeenMs > RegistrationTtlMs ||
+                !_bindings.TryGetValue(device, out var bound) || !bound.AsSpan().SequenceEqual(host.HostKey)) return null;
+        if (!Protocol.VerifyFileBatchReport(data, host.HostKey, Protocol.NowSeconds(), out string id,
+                out string batchId, out byte direction, out byte state, out long declared, out long bytes)) return null;
+        var result = Account.Resources.RecordFileBatch(id, batchId, direction, state, declared, bytes);
+        if (!result.Accepted)
+            Log.Warn("file batch rejected", ("device", id), ("batch", batchId), ("reason", result.Reason));
+        byte reasonCode = (byte)FileBatchReason.None;
+        if (!result.Accepted)
+            reasonCode = result.Reason switch
+            {
+                "maxFileBytes" or "maxBatchBytes" or "dailyFileBytes" or "monthlyFileBytes" =>
+                    (byte)FileBatchReason.Quota,
+                "bad_batch" => (byte)FileBatchReason.Invalid,
+                _ => (byte)FileBatchReason.Policy,
+            };
+        ulong reportTimestamp = BinaryPrimitives.ReadUInt64LittleEndian(data[48..]);
+        return Protocol.WriteFileBatchReply(id, batchId, direction, result.Accepted, reasonCode, declared,
+            reportTimestamp, Account);
     }
 
     private void HandlePolicyAck(ReadOnlySpan<byte> data, ControlPeer from)
@@ -1171,6 +1209,15 @@ public sealed class Master
     private readonly SemaphoreSlim _policyWake = new(0, 1);
     private int _policyPending;
 
+    // Only cache the day after its subscription rows commit; a database
+    // failure leaves the day uncached so the next maintenance pass retries.
+    internal static void RecordSubscriptionDay(AccountService? account, ref long lastSubscriptionDay, long today)
+    {
+        if (account is null || today == lastSubscriptionDay) return;
+        account.Billing.RecordSubscriptionDay();
+        lastSubscriptionDay = today;
+    }
+
     internal void NotifyResourcePolicyChanged()
     {
         // One pending pass is enough: the sweeper reads the latest committed state.
@@ -1182,6 +1229,7 @@ public sealed class Master
         const int intervalMs = 5000;
         long lastPruneMs = Environment.TickCount64;
         long nextSweepMs = lastPruneMs + intervalMs;
+        long lastSubscriptionDay = -1;
         try
         {
             while (!cancellationToken.IsCancellationRequested)
@@ -1207,6 +1255,8 @@ public sealed class Master
                         continue;
                     }
                     if (periodic) Account?.Resources.Prune();
+                    long today = (long)Protocol.NowSeconds() / 86400;
+                    RecordSubscriptionDay(Account, ref lastSubscriptionDay, today);
                     await PushResourcePoliciesAsync().ConfigureAwait(false);
                     if (periodic && Account is not null && Environment.TickCount64 - lastPruneMs >= 60_000)
                     {

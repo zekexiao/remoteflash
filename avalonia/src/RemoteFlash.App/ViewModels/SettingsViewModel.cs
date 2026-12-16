@@ -20,7 +20,14 @@ public sealed partial class SettingsViewModel : ObservableObject
         Main = main;
         _account = new AccountApi(() => Main.Settings.AppProxy);
         _accountTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
-        _accountTimer.Tick += async (_, _) => await RefreshManagedLeasesAsync();
+        _accountTimer.Tick += async (_, _) =>
+        {
+            await RefreshManagedLeasesAsync();
+            // Account devices and group shares follow the server without a
+            // manual refresh; a failed poll keeps the last list and status.
+            if (!AccountBusy && AccountSignedIn && ShowAccountDevices)
+                await RefreshAccountDevicesAsync();
+        };
         // Refresh account and device policy even between sessions.
         _policyTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(60) };
         _policyTimer.Tick += async (_, _) => await RefreshDevicePolicyTickAsync();

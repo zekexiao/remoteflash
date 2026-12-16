@@ -12,6 +12,9 @@ public static class PlatformFeatures
     public static Action<bool>? Fullscreen { get; set; }
     public static Action? ShowSoftKeyboard { get; set; }
     public static Action? HideSoftKeyboard { get; set; }
+    // Android opens its document picker for a QR image; desktop falls back to
+    // Avalonia's StorageProvider when this hook is null.
+    public static Func<Task<byte[]?>>? PickQrImage { get; set; }
 
     // The Windows desktop head hosts the remote pointer in a separate
     // click-through window: Avalonia controls cannot be drawn above the native

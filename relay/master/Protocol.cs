@@ -28,6 +28,10 @@ public static class Wire
     public const int RegisterProofSize = RegisterProofNonceSize + SignatureSize; // 80
     public const int RegisterAckSize = HeaderSize + 1;                            // 6
     public const int ResourcePolicyAckSize = 87;
+    public const int FileBatchReportSignedSize = 56;
+    public const int FileBatchReportSize = FileBatchReportSignedSize + SignatureSize; // 120
+    public const int FileBatchReplySignedSize = 57;
+    public const int FileBatchReplySize = FileBatchReplySignedSize + SignatureSize; // 121
     public const int SessionStateSignedSize = 39;
     public const int SessionStateSize = SessionStateSignedSize + SignatureSize;
     public const int LookupIdSize = HeaderSize + IdSize;                          // 14
@@ -81,6 +85,24 @@ public enum MessageType : byte
     ResourcePolicyAck = 60,
     SessionState = 61,
     SessionRevoke = 62,
+    FileBatchReport = 63,
+    FileBatchReply = 64,
+}
+
+/// <summary>Master decision in a signed FileBatchReply.</summary>
+public enum FileBatchDecision : byte
+{
+    Accepted = 0,
+    Rejected = 1,
+}
+
+public enum FileBatchReason : byte
+{
+    None = 0,
+    Quota = 1,
+    Policy = 2,
+    Invalid = 3,
+    Unavailable = 4,
 }
 
 public enum ReplyStatus : byte
@@ -158,6 +180,89 @@ public static class Protocol
             !Ed25519Ops.Verify(hostKey, data[..Wire.SessionStateSignedSize], data[Wire.SessionStateSignedSize..])) return false;
         session = Convert.ToHexStringLower(data.Slice(14, 16));
         active = data[30] == 1;
+        return true;
+    }
+
+    internal static bool VerifyFileBatchReport(ReadOnlySpan<byte> data, ReadOnlySpan<byte> hostKey, ulong now,
+        out string device, out string batchId, out byte direction, out byte state, out long declared, out long bytes)
+    {
+        device = "";
+        batchId = "";
+        direction = 0;
+        state = 0;
+        declared = 0;
+        bytes = 0;
+        if (data.Length != Wire.FileBatchReportSize || !IsControl(data) ||
+            data[4] != (byte)MessageType.FileBatchReport)
+            return false;
+        device = Encoding.ASCII.GetString(data.Slice(5, Wire.IdSize));
+        if (!ValidId(device)) return false;
+        batchId = Convert.ToHexStringLower(data.Slice(14, 16));
+        direction = data[30];
+        state = data[31];
+        if (direction > 1 || state > 4) return false;
+        declared = BinaryPrimitives.ReadInt64LittleEndian(data[32..]);
+        bytes = BinaryPrimitives.ReadInt64LittleEndian(data[40..]);
+        ulong timestamp = BinaryPrimitives.ReadUInt64LittleEndian(data[48..]);
+        if (declared < 0 || bytes < 0 || (timestamp > now ? timestamp - now : now - timestamp) > 300)
+            return false;
+        return Ed25519Ops.Verify(hostKey, data[..Wire.FileBatchReportSignedSize],
+            data[Wire.FileBatchReportSignedSize..]);
+    }
+
+    internal static byte[] WriteFileBatchReply(string device, string batchId, byte direction, bool accepted,
+        byte reason, long declared, ulong reportTimestamp, AccountService account)
+    {
+        if (!ValidId(device) || batchId.Length != 32 || !batchId.All(char.IsAsciiHexDigitLower) ||
+            direction > 1 || reason > (byte)FileBatchReason.Unavailable || declared < 0)
+            throw new ArgumentException("Invalid file batch reply fields");
+        byte[] output = new byte[Wire.FileBatchReplySize];
+        Span<byte> signed = output.AsSpan(0, Wire.FileBatchReplySignedSize);
+        "TFR3"u8.CopyTo(signed);
+        signed[4] = (byte)MessageType.FileBatchReply;
+        Encoding.ASCII.GetBytes(device, signed.Slice(5, Wire.IdSize));
+        Convert.FromHexString(batchId).CopyTo(signed.Slice(14, 16));
+        signed[30] = direction;
+        signed[31] = (byte)(accepted ? FileBatchDecision.Accepted : FileBatchDecision.Rejected);
+        signed[32] = reason;
+        BinaryPrimitives.WriteInt64LittleEndian(signed.Slice(33), declared);
+        BinaryPrimitives.WriteUInt64LittleEndian(signed.Slice(41), reportTimestamp);
+        BinaryPrimitives.WriteUInt64LittleEndian(signed.Slice(49), NowSeconds());
+        account.Sign(signed).CopyTo(output.AsSpan(Wire.FileBatchReplySignedSize));
+        return output;
+    }
+
+    internal static bool VerifyFileBatchReply(ReadOnlySpan<byte> data, ReadOnlySpan<byte> issuerKey, ulong now,
+        out string device, out string batchId, out byte direction, out FileBatchDecision decision,
+        out FileBatchReason reason, out long declared, out ulong reportTimestamp, out ulong issued)
+    {
+        device = "";
+        batchId = "";
+        direction = 0;
+        decision = FileBatchDecision.Rejected;
+        reason = FileBatchReason.Invalid;
+        declared = 0;
+        reportTimestamp = 0;
+        issued = 0;
+        if (data.Length != Wire.FileBatchReplySize || !IsControl(data) ||
+            data[4] != (byte)MessageType.FileBatchReply || data[31] > (byte)FileBatchDecision.Rejected ||
+            data[32] > (byte)FileBatchReason.Unavailable || data[30] > 1)
+            return false;
+        device = Encoding.ASCII.GetString(data.Slice(5, Wire.IdSize));
+        if (!ValidId(device)) return false;
+        batchId = Convert.ToHexStringLower(data.Slice(14, 16));
+        direction = data[30];
+        decision = (FileBatchDecision)data[31];
+        reason = (FileBatchReason)data[32];
+        declared = BinaryPrimitives.ReadInt64LittleEndian(data[33..]);
+        reportTimestamp = BinaryPrimitives.ReadUInt64LittleEndian(data[41..]);
+        issued = BinaryPrimitives.ReadUInt64LittleEndian(data[49..]);
+        if (declared < 0 ||
+            (reportTimestamp > now ? reportTimestamp - now : now - reportTimestamp) > 300 ||
+            (issued > now ? issued - now : now - issued) > 300 ||
+            !Ed25519Ops.Verify(issuerKey, data[..Wire.FileBatchReplySignedSize],
+                data[Wire.FileBatchReplySignedSize..]))
+            return false;
         return true;
     }
 

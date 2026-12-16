@@ -51,14 +51,18 @@ public sealed partial class ResourceService
                 if (r.Closed || Math.Max(r.Until, r.Last + 30) < now)
                 {
                     if (!r.Closed && r.Ceiling > r.Used)
+                    {
+                        string planId = _account.Plans.Resolve(r.Owner, r.Device, r.Org)["planId"]?.ToString() ?? "";
                         _account.Store.EnterpriseTransaction(db =>
                         {
-                            Add(db, r.Owner, r.Org, r.Day, 0, r.Ceiling-r.Used, r.Used-r.Ceiling);
+                            Add(db, r.Owner, r.Org, r.Day, 0, r.Ceiling-r.Used, r.Used-r.Ceiling, planId);
                             return true;
                         });
+                    }
                     _routes.Remove(key);
                 }
         }
+        PruneFileBatches();
     }
 
     internal void ReleaseDevice(string device) => _account.Store.EnterpriseTransaction(db =>
@@ -98,6 +102,7 @@ public sealed partial class ResourceService
             // one. ACK N only retires grants strictly older than N.
             r.Grants = old.Grants.Where(g => g.Sequence >= acknowledged && g.Until > Math.Min(now, timestamp)).ToArray();
             r.Rate = 0;
+            string meterPlan = _account.Plans.Resolve(r.Owner, r.Device, r.Org)["planId"]?.ToString() ?? "";
             // Publish the high-water mark only after committing the increment.
             _account.Store.EnterpriseTransaction(db =>
             {
@@ -108,7 +113,7 @@ public sealed partial class ResourceService
                 bool rollover = r.Day != Day(now) && Day(timestamp) == Day(now);
                 bool surrender = r.Closed || idle || rollover || r.Grants.Length == 0;
                 if (delta > 0 || (surrender && r.Ceiling > used))
-                    Add(db, r.Owner, r.Org, r.Day, 0, delta, surrender ? r.Used - r.Ceiling : -delta);
+                    Add(db, r.Owner, r.Org, r.Day, 0, delta, surrender ? r.Used - r.Ceiling : -delta, meterPlan);
                 r.Used = used;
                 if (surrender) { r.Ceiling = used; r.Grants = []; }
                 if (rollover) r.Day = Day(now);

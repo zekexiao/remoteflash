@@ -57,7 +57,9 @@ public sealed partial class SharingViewModel : ObservableObject, IDisposable
     // True while the view shows the restart notice the host broker promised.
     private bool _restartAnnounced;
     public HostManager Hosting { get; } = new();
-    public bool CanShareHost => OperatingSystem.IsWindows() || OperatingSystem.IsLinux();
+    public bool CanShareHost => CanShareHostOverride?.Invoke() ?? (OperatingSystem.IsWindows() || OperatingSystem.IsLinux());
+    // Tests simulate the macOS/Android head, which has no local host to enroll.
+    internal static Func<bool>? CanShareHostOverride { get; set; }
 
     [ObservableProperty, NotifyPropertyChangedFor(nameof(LocalConnectionStatus))]
     private bool _shareRunning;

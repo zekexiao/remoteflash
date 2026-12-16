@@ -64,14 +64,14 @@ public static class SingleInstance
         return false;
     }
 
-    public static bool SignalExisting()
+    public static bool SignalExisting(string message = "activate")
     {
         try
         {
             using var client = new NamedPipeClientStream(".", PipeName, PipeDirection.Out);
             client.Connect(800);
             using var writer = new StreamWriter(client, Encoding.UTF8);
-            writer.Write("activate");
+            writer.Write(string.IsNullOrEmpty(message) ? "activate" : message);
             writer.Flush();
             return true;
         }
@@ -85,7 +85,7 @@ public static class SingleInstance
         }
     }
 
-    public static void StartServer(Action onActivate)
+    public static void StartServer(Action<string> onMessage)
     {
         _ = Task.Run(async () =>
         {
@@ -97,8 +97,8 @@ public static class SingleInstance
                         PipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
                     await server.WaitForConnectionAsync().ConfigureAwait(false);
                     using var reader = new StreamReader(server, Encoding.UTF8);
-                    _ = await reader.ReadToEndAsync().ConfigureAwait(false);
-                    onActivate();
+                    string message = await reader.ReadToEndAsync().ConfigureAwait(false);
+                    onMessage(string.IsNullOrEmpty(message) ? "activate" : message);
                 }
                 catch (IOException)
                 {

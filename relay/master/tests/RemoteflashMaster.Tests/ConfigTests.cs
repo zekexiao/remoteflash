@@ -266,6 +266,13 @@ public sealed class ConfigTests
     }
 
     [Fact]
+    public void StandbyFlagIsOptionalAndNeedsNoValue()
+    {
+        Assert.False(Parse(Baseline()).Standby);
+        Assert.True(Parse([.. Baseline(), "--standby"]).Standby);
+    }
+
+    [Fact]
     public void ThePublicAndAdminListenersMustUseDifferentPorts()
     {
         ConfigException error = Assert.Throws<ConfigException>(() =>

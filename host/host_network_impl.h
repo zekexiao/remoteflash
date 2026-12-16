@@ -24,6 +24,7 @@
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "file_browser.h"
@@ -133,44 +134,46 @@ struct HostSession {
     SendStore::NackHistory nackedAtUs;
 };
 
+class HostNetwork;
+
 // Bridges the file browser to the reliable channel of one session's path.
 // The browser only asks for bytes to be queued, so it never sees the
 // transport internals.
 class SessionFileTransport final : public FileBrowserTransport {
 public:
-    SessionFileTransport(HostSession& s, const ResourcePolicy& policy, FileBudget& usage)
-        : session(s), policy(policy), usage(usage) {}
-    bool allowDownload(uint64_t size) override {
-        return size <= policy.limits[ResourcePolicy::FileBytes] && usage.permits(policy, session.batchBytes, size);
-    }
-    bool readyForData(size_t bytes) override {
-        return !session.grant ||
-               (usage.ready(session.route, false, nowUs()) && usage.permits(policy, session.batchBytes, bytes));
-    }
-    bool queueMessage(std::span<const uint8_t> msg) override {
-        if (session.activePath->ch.rtx.inFlight() >= 8)
-            return false;
-        if (session.grant && msg.front() == static_cast<uint8_t>(ReliableApp::FileData)) {
-            const auto bytes = msg.size() - 1 - kFileDataHeaderSize;
-            session.activityUs = nowUs();
-            if (!usage.charge(policy, session.route, false, bytes, session.activityUs, policy.serial))
-                return false;
-            session.batchBytes += bytes;
-        }
-        return session.activePath->ch.rtx.queue(msg).has_value();
-    }
-    size_t inFlight() const override { return session.activePath->ch.rtx.inFlight(); }
+    SessionFileTransport(HostSession& s, const ResourcePolicy& policy, FileBudget& usage, HostNetwork& network);
+    bool allowDownload(uint64_t size) override;
+    bool readyForData(size_t bytes) override;
+    bool queueMessage(std::span<const uint8_t> msg) override;
+    size_t inFlight() const override;
 
 private:
     HostSession& session;
     const ResourcePolicy& policy;
     FileBudget& usage;
+    HostNetwork& network;
 };
 
 // The host network state machine. Everything here runs on the UvSocket loop
 // thread (receive callback, housekeeping timer and posted tasks), except
 // run(), which owns the socket lifetime from the network thread.
+// The complete normalized metadata a managed transfer was admitted for.
+// Uploads bind the total file size, chunk count, sanitized name and canonical
+// target directory (empty means the default receive directory); downloads also
+// bind the canonical path and start chunk.
+struct FileMetaContract {
+    uint8_t direction = 0;
+    uint64_t fileSize = 0;
+    uint32_t chunkCount = 0;
+    uint32_t startChunk = 0;
+    std::string name;
+    std::string target;
+    bool operator==(const FileMetaContract&) const = default;
+};
+
 class HostNetwork final : private RelayHost {
+    friend class SessionFileTransport;
+
 public:
     HostNetwork(UvSocket& sock, uint16_t hostPort, ClientState& state, SendStore& store, uint16_t session,
                 remoteflash::media::DisplayBounds monRect, Passwords& passwords, std::optional<Endpoint> relayEp,
@@ -250,6 +253,63 @@ private:
     void handleFileAckMessage(HostSession& s, std::vector<uint8_t>& msg);
     void handleFileCtlMessage(HostSession& s, std::vector<uint8_t>& msg);
     void handleFileOpMessage(HostSession& s, std::vector<uint8_t>& msg);
+
+    // Account-wide file batch lifecycle reporting to the master.
+    struct FileBatchState {
+        std::array<uint8_t, 16> id{};
+        uint8_t direction = 0;
+        int state = 0;
+        uint64_t declared = 0;
+        uint64_t bytes = 0;
+        uint32_t chunkCount = 0;
+        FileMetaContract contract;
+        bool preAdmitted = false;
+        std::unordered_set<uint32_t> seen;
+        std::unordered_set<uint32_t> acked;
+    };
+    // Managed transfers wait for a signed master decision bound to the random
+    // batch id, direction, declared size and host device before touching the
+    // file system or emitting data. The admission also captures the complete
+    // normalized metadata contract the decision was requested for.
+    struct FileAdmission {
+        std::array<uint8_t, 16> id{};
+        uint8_t direction = 0;
+        uint64_t declared = 0;
+        uint32_t chunkCount = 0;
+        uint64_t deadlineUs = 0;
+        uint64_t nextRetryUs = 0;
+        uint64_t sessionId = 0;
+        UploadOwner owner{};
+        uint32_t transferId = 0;
+        FileMetaContract contract;
+        std::vector<uint8_t> request;
+    };
+    std::map<std::array<uint8_t, 16>, FileAdmission> fileAdmissions;
+    std::unordered_map<FileKey, FileBatchState, FileKeyHash> uploadBatches;
+    std::unordered_map<std::string, FileBatchState> downloadBatches;
+    static std::string downloadBatchKey(uint64_t sessionId, uint32_t transferId);
+    void adoptFileBatch(FileBatchState& batch, const FileAdmission& admission);
+    void reportFileBatch(FileBatchState& batch, int state, uint64_t bytes);
+    void progressUploadBatch(const FileKey& key, size_t bytes, bool complete);
+    void closeUploadBatch(const FileKey& key, int state);
+    void closeUploadBatches(UploadOwner owner, int state);
+    void onFileBufferQueued(uint64_t sessionId, std::span<const uint8_t> msg);
+    void onDownloadAck(uint64_t sessionId, uint32_t transferId, uint32_t chunkIndex, uint8_t status);
+    void closeDownloadBatch(uint64_t sessionId, uint32_t transferId, int state);
+    void closeDownloadBatches(uint64_t sessionId, int state);
+    void requestFileAdmission(HostSession& s, uint8_t direction, uint32_t transferId, UploadOwner owner,
+                              uint64_t declared, uint32_t chunkCount, std::vector<uint8_t> request,
+                              FileMetaContract contract);
+    FileAdmission* findFileAdmission(uint8_t direction, uint64_t sessionId, UploadOwner owner, uint32_t transferId);
+    bool cancelFileAdmission(uint8_t direction, uint64_t sessionId, UploadOwner owner, uint32_t transferId);
+    void cancelFileAdmissions(uint64_t sessionId, uint8_t direction, std::optional<UploadOwner> owner = std::nullopt);
+    void pumpFileAdmissions(uint64_t now);
+    void fileBatchReply(std::span<const uint8_t> record) override;
+    void commitFileAdmission(const FileAdmission& admission);
+    void rejectFileAdmission(const FileAdmission& admission, uint8_t reason, bool timeout);
+    void reportAdmissionClosed(const FileAdmission& admission, int state);
+    void sendUploadFeedback(HostSession& s, uint32_t fileId, FileStatus status);
+    void sendDownloadFeedback(HostSession& s, uint32_t transferId);
     void handleClipUpdate(HostSession& s, std::vector<uint8_t>& msg);
     void queueClipResult(HostSession& s, uint64_t clock, ClipStatus status);
     void publishClipToSession(HostSession& s, uint8_t mode, const std::string& utf8);
@@ -284,6 +344,7 @@ private:
     Passwords& passwords;
     ClipboardState& clip;
     const HostIdentity& identity;
+    const std::string hostDeviceId;
     const std::optional<GrantBinding> managed;
     std::map<std::array<uint8_t, 16>, uint64_t> grantReplay;
 

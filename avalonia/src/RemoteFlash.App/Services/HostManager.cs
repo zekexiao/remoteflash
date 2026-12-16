@@ -103,7 +103,10 @@ public sealed class HostManager : IDisposable
 
     public bool Available => ResolveExecutable() is not null || ServiceInstalled;
 
-    public static bool ServiceInstalled => OperatingSystem.IsWindows() && WindowsServiceInfo.IsInstalled();
+    public static bool ServiceInstalled => ServiceInstalledOverride ??
+        (OperatingSystem.IsWindows() && WindowsServiceInfo.IsInstalled());
+    // Tests exercise the portable enrollment/policy path without touching a real service.
+    internal static bool? ServiceInstalledOverride { get; set; }
     public static bool ServiceRunning => OperatingSystem.IsWindows() && WindowsServiceInfo.IsRunning();
 
     public static string ExecutableName => OperatingSystem.IsWindows() ? "remoteflash_host.exe" : "remoteflash_host";

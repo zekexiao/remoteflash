@@ -30,9 +30,10 @@ HostNetwork::HostNetwork(UvSocket& sock, uint16_t hostPort, ClientState& state, 
       passwords(passwords),
       clip(clip),
       identity(identity),
+      hostDeviceId(std::move(deviceId)),
       managed(std::move(managedBinding)),
       mediaInfo(mediaInfo),
-      relay(sock, *this, identity, std::move(deviceId), std::move(relayEp), forceRelay, std::move(relayKey),
+      relay(sock, *this, identity, hostDeviceId, std::move(relayEp), forceRelay, std::move(relayKey),
             std::move(accountCert), passwords) {}
 
 bool HostNetwork::policyAllows(const HostSession& s, uint64_t now) const {
@@ -96,8 +97,12 @@ bool HostNetwork::configurePolicy(HostSession& s, const ResourcePolicy* previous
             std::erase_if(clip.incoming, [&](const IncomingClip& item) { return item.sessionId == s.id; });
         }
         p.ch.rtx.discardPayloadTag(static_cast<uint8_t>(ReliableApp::ClipUpdate));
-        if (!(s.hostAllow & kCapFileUpload))
-            closeIncomingFiles(files, uploadOwner(s.nonce, s.id));
+        if (!(s.hostAllow & kCapFileUpload)) {
+            const UploadOwner owner = uploadOwner(s.nonce, s.id);
+            cancelFileAdmissions(s.id, 0, owner);
+            closeUploadBatches(owner, 3);
+            closeIncomingFiles(files, owner);
+        }
     }
     if (!s.slot.reply().empty()) {
         using P = ResourcePolicy;
@@ -106,6 +111,8 @@ bool HostNetwork::configurePolicy(HostSession& s, const ResourcePolicy* previous
             (previous && policy.limits[P::FileBytes] < previous->limits[P::FileBytes])) {
             for (auto tag : {ReliableApp::DirListResult, ReliableApp::FileData, ReliableApp::FileGetMeta})
                 p.ch.rtx.discardPayloadTag(static_cast<uint8_t>(tag));
+            cancelFileAdmissions(s.id, 1);
+            closeDownloadBatches(s.id, 3);
             browser.closeSession(s.id);
         }
         p.ch.rtx.discardPayloadTag(static_cast<uint8_t>(ReliableApp::MediaInfo));
@@ -328,6 +335,10 @@ void HostNetwork::endSession(HostSession& s, const char* why, bool announce, boo
     }
     // Downloads and directory listings do not survive the session: the
     // handles belong to the path that is going away.
+    cancelFileAdmissions(sid, 0);
+    cancelFileAdmissions(sid, 1);
+    closeUploadBatches(uploadOwner(nonce, sid), 3);
+    closeDownloadBatches(sid, 3);
     browser.closeSession(sid);
     s.clientAuthz.reset();
     s.slot.release();
@@ -498,6 +509,7 @@ void HostNetwork::housekeeping() {
     std::erase_if(grantReplay, [now](const auto& entry) { return entry.second <= now; });
 
     relay.pump(now);
+    pumpFileAdmissions(now);
     if (managed)
         fileBudget.roll(relay::authNowSec());
     // Input injection and cursor polling are desktop-scoped: on the
@@ -592,7 +604,7 @@ void HostNetwork::housekeeping() {
         [&](HostSession& s) {
             if (!s.activePath || s.activePath->drop)
                 return;
-            SessionFileTransport tx(s, policy, fileBudget);
+            SessionFileTransport tx(s, policy, fileBudget, *this);
             browser.pump(s.id, tx);
         });
 
@@ -626,6 +638,7 @@ void HostNetwork::housekeeping() {
             if (budgetWaiting && !it->second.retiredAtUs)
                 it->second.lastTouchedUs = now;
             if (!budgetWaiting && now - it->second.lastTouchedUs > ttl) {
+                closeUploadBatch(it->first, 3);
                 if (it->second.received == it->second.chunkCount)
                     remoteflash::log::debug("file transfer: %s completion record expired\n",
                                             it->second.displayName.c_str());

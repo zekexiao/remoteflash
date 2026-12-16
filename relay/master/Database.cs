@@ -41,6 +41,13 @@ public sealed class MasterDbContext(DbContextOptions<MasterDbContext> options) :
     public DbSet<SessionLeaseRow> SessionLeases => Set<SessionLeaseRow>();
     public DbSet<JoinLinkRow> JoinLinks => Set<JoinLinkRow>();
     public DbSet<DeviceControlRow> DeviceControls => Set<DeviceControlRow>();
+    public DbSet<LeaderLeaseRow> LeaderLeases => Set<LeaderLeaseRow>();
+    public DbSet<LoginMetricRow> LoginMetrics => Set<LoginMetricRow>();
+    public DbSet<FileBatchRow> FileBatches => Set<FileBatchRow>();
+    public DbSet<BillingMeterRow> BillingMeters => Set<BillingMeterRow>();
+    public DbSet<SubscriptionDayRow> SubscriptionDays => Set<SubscriptionDayRow>();
+    public DbSet<BillingStatementRow> BillingStatements => Set<BillingStatementRow>();
+    public DbSet<BillingConfigRow> BillingConfigs => Set<BillingConfigRow>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -54,6 +61,8 @@ public sealed class MasterDbContext(DbContextOptions<MasterDbContext> options) :
             entity.IndexerProperty<long>("seconds_used");
             entity.IndexerProperty<long>("relay_bytes");
             entity.IndexerProperty<long>("reserved");
+            entity.IndexerProperty<long>("file_bytes").HasDefaultValue(0L);
+            entity.IndexerProperty<long>("file_reserved").HasDefaultValue(0L);
             entity.HasKey("actor", "org", "day");
         });
         builder.SharedTypeEntity<Dictionary<string, object>>("rf_resource_deliveries", entity =>
@@ -312,6 +321,96 @@ public sealed class MasterDbContext(DbContextOptions<MasterDbContext> options) :
             entity.HasOne<OrganizationRow>().WithMany().HasForeignKey(row => row.Org)
                 .OnDelete(DeleteBehavior.Restrict);
         });
+
+        builder.Entity<LeaderLeaseRow>(entity =>
+        {
+            entity.ToTable("rf_leader_lease",
+                table => table.HasCheckConstraint("leader_lease_singleton", "singleton"));
+            entity.HasKey(row => row.Singleton);
+            entity.Property(row => row.Singleton).HasColumnName("singleton");
+            entity.Property(row => row.Owner).HasColumnName("owner");
+            entity.Property(row => row.Epoch).HasColumnName("epoch");
+        });
+
+        builder.Entity<LoginMetricRow>(entity =>
+        {
+            entity.ToTable("rf_login_metrics");
+            entity.HasKey(row => row.Day);
+            entity.Property(row => row.Day).HasColumnName("day");
+            entity.Property(row => row.Failures).HasColumnName("failures");
+            entity.Property(row => row.Blocks).HasColumnName("blocks");
+        });
+
+        builder.Entity<FileBatchRow>(entity =>
+        {
+            entity.ToTable("rf_file_batches");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).HasColumnName("id");
+            entity.Property(row => row.Device).HasColumnName("device");
+            entity.Property(row => row.Owner).HasColumnName("owner");
+            entity.Property(row => row.Org).HasColumnName("org");
+            entity.Property(row => row.Direction).HasColumnName("direction");
+            entity.Property(row => row.State).HasColumnName("state");
+            entity.Property(row => row.Declared).HasColumnName("declared");
+            entity.Property(row => row.Bytes).HasColumnName("bytes");
+            entity.Property(row => row.Opened).HasColumnName("opened");
+            entity.Property(row => row.Updated).HasColumnName("updated");
+            entity.Property(row => row.Closed).HasColumnName("closed");
+            entity.HasIndex(row => new { row.Device, row.State }).HasDatabaseName("rf_file_batches_device");
+        });
+
+        builder.Entity<BillingMeterRow>(entity =>
+        {
+            entity.ToTable("rf_billing_meter");
+            entity.HasKey(row => new { row.Actor, row.Org, row.Day, row.PlanId });
+            entity.Property(row => row.Actor).HasColumnName("actor");
+            entity.Property(row => row.Org).HasColumnName("org");
+            entity.Property(row => row.Day).HasColumnName("day");
+            entity.Property(row => row.PlanId).HasColumnName("plan_id");
+            entity.Property(row => row.Seconds).HasColumnName("seconds");
+            entity.Property(row => row.RelayBytes).HasColumnName("relay_bytes");
+            entity.Property(row => row.FileBytes).HasColumnName("file_bytes");
+        });
+
+        builder.Entity<SubscriptionDayRow>(entity =>
+        {
+            entity.ToTable("rf_billing_subscription_days");
+            entity.HasKey(row => new { row.UserId, row.Day });
+            entity.Property(row => row.UserId).HasColumnName("user_id");
+            entity.Property(row => row.Day).HasColumnName("day");
+            entity.Property(row => row.PlanId).HasColumnName("plan_id");
+        });
+
+        builder.Entity<BillingStatementRow>(entity =>
+        {
+            entity.ToTable("rf_billing_statements");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).HasColumnName("id");
+            entity.Property(row => row.UserId).HasColumnName("user_id");
+            entity.Property(row => row.Org).HasColumnName("org");
+            entity.Property(row => row.PeriodStart).HasColumnName("period_start");
+            entity.Property(row => row.PeriodEnd).HasColumnName("period_end");
+            entity.Property(row => row.Currency).HasColumnName("currency");
+            entity.Property(row => row.AmountMicros).HasColumnName("amount_micros");
+            entity.Property(row => row.Status).HasColumnName("status");
+            entity.Property(row => row.ExternalRef).HasColumnName("external_ref");
+            entity.Property(row => row.SettledAt).HasColumnName("settled_at");
+            entity.Property(row => row.CreatedAt).HasColumnName("created_at");
+            entity.Property(row => row.LinesJson).HasColumnName("lines_json");
+            entity.HasIndex(row => new { row.UserId, row.PeriodStart, row.PeriodEnd }).IsUnique()
+                .HasDatabaseName("rf_billing_statements_period");
+            entity.HasIndex(row => new { row.Currency, row.ExternalRef }).IsUnique()
+                .HasDatabaseName("rf_billing_statements_external");
+        });
+
+        builder.Entity<BillingConfigRow>(entity =>
+        {
+            entity.ToTable("rf_billing_config",
+                table => table.HasCheckConstraint("billing_config_singleton", "singleton"));
+            entity.HasKey(row => row.Singleton);
+            entity.Property(row => row.Singleton).HasColumnName("singleton");
+            entity.Property(row => row.Json).HasColumnName("json");
+        });
     }
 }
 
@@ -478,4 +577,73 @@ public sealed class DeviceControlRow
     public string Org { get; set; } = "";
     public bool AllowControl { get; set; }
     public long Updated { get; set; }
+}
+
+public sealed class LeaderLeaseRow
+{
+    public bool Singleton { get; set; }
+    public string Owner { get; set; } = "";
+    public long Epoch { get; set; }
+}
+
+public sealed class LoginMetricRow
+{
+    public long Day { get; set; }
+    public long Failures { get; set; }
+    public long Blocks { get; set; }
+}
+
+public sealed class FileBatchRow
+{
+    public string Id { get; set; } = "";
+    public string Device { get; set; } = "";
+    public string Owner { get; set; } = "";
+    public string Org { get; set; } = "";
+    public int Direction { get; set; }
+    public int State { get; set; }
+    public long Declared { get; set; }
+    public long Bytes { get; set; }
+    public long Opened { get; set; }
+    public long Updated { get; set; }
+    public long? Closed { get; set; }
+}
+
+public sealed class BillingMeterRow
+{
+    public string Actor { get; set; } = "";
+    public string Org { get; set; } = "";
+    public long Day { get; set; }
+    public string PlanId { get; set; } = "";
+    public long Seconds { get; set; }
+    public long RelayBytes { get; set; }
+    public long FileBytes { get; set; }
+}
+
+public sealed class SubscriptionDayRow
+{
+    public string UserId { get; set; } = "";
+    public long Day { get; set; }
+    public string PlanId { get; set; } = "";
+}
+
+public sealed class BillingStatementRow
+{
+    public string Id { get; set; } = "";
+    public string UserId { get; set; } = "";
+    public string Org { get; set; } = "";
+    public long PeriodStart { get; set; }
+    public long PeriodEnd { get; set; }
+    public string Currency { get; set; } = "";
+    public long AmountMicros { get; set; }
+    public string Status { get; set; } = "open";
+    public string? ExternalRef { get; set; }
+    public long? SettledAt { get; set; }
+    public long CreatedAt { get; set; }
+    public string LinesJson { get; set; } = "[]";
+}
+
+public sealed class BillingConfigRow
+{
+    public bool Singleton { get; set; }
+    public string Json { get; set; } = "";
 }

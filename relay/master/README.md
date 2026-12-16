@@ -8,6 +8,7 @@ master 只有企业模式一种：没有 `--mode` 开关，不开放中继，也
 
 - 需要 .NET 11 SDK（构建）或 ASP.NET Core 11 运行时。CMake 预设会调用 `dotnet publish` 输出到 `build/win-release/bin/master`，与自包含 Avalonia 客户端和 forwarder 的运行时分开。
 - 启动必需项：`--deployment-id`（稳定的部署标识，1–128 个 ASCII 字母、数字、`-` 或 `.`）、`--public-addr`（客户 API 监听地址）、`--admin-addr`（私有控制台监听地址，必须与 `--public-addr` 用不同端口）、`--account-dir`（账号签名密钥目录）、转发密钥（`--forwarder-secret` 或 `--forwarder-secret-file`）、管理密钥（`--admin-key` 或 `--admin-key-file`；`--admin-addr` 是回环地址时可省），以及一个数据库环境变量：`REMOTEFLASH_POSTGRES`（Npgsql 连接串）或 `REMOTEFLASH_SQLITE`（数据库文件路径）。任何一项缺失都会在启动时退出，未知参数同样直接退出。完整参数见 `--help`。
+- `--standby` 让第二个 master 进程等待部署锁，取得锁后再加载账号和套餐快照并启动 HTTP/发现监听器。存储层用 PostgreSQL 会话级 advisory lock（多主机部署推荐）或 SQLite 独占锁文件保证同一时刻只有一个写者；取得锁时把 `rf_leader_lease` 的所有者/代次写入数据库，每个写事务都在事务内校验并锁住该行，旧 master 在锁连接丢失后即使仍能连数据库也无法提交写操作（写调用抛 `LeaderLostException`，健康检查返回 503，需要重启该进程）。没有 `--standby` 时第二个实例仍直接拒绝启动。备实例阻塞在部署锁上，不占用 master UDP/TCP 或 HTTP 端口。
 - `--admin-addr` 不是回环地址时必须提供 `--admin-key`；生产环境把控制台留在 `127.0.0.1`，经 SSH 隧道或带认证的反向代理访问。管理密钥默认只放会话存储，勾选“记住此浏览器”才写 `localStorage`。
 - 密钥不要放进命令行：`--admin-key`、`--forwarder-secret`、`--token-secret` 都有对应的 `--*-file` 形式，也可用 `REMOTEFLASH_ADMIN_KEY`、`REMOTEFLASH_FORWARDER_SECRET`、`REMOTEFLASH_TOKEN_SECRET` 环境变量。显式给出的值参数优先（即使是空值），同时给出值参数和文件参数会直接报错。forwarder 侧对应 `--master-secret-file`。
 - 登录失败按邮箱（15 分钟内 5 次）和来源地址（10 分钟内 40 次）限流，封禁期间返回 `429` 和 `Retry-After`；封禁期间的重试不再写审计表。公开写接口（`/v1/signin`、`/v1/signin/start`、`/v1/signin/poll`、`/v1/join`、`/v1/join/claim`、`/v1/devices/refresh`、`/v1/device/policy`）另有按来源地址的固定窗口限流，超限直接返回 `429`，请求不会进入处理器。
@@ -18,7 +19,7 @@ master 只有企业模式一种：没有 `--mode` 开关，不开放中继，也
 ## 客户 API 与私有控制台
 
 - 客户 API（`--public-addr`）：`GET /v1/meta`（无鉴权能力发现）、`POST /v1/signin/start`、`POST /v1/signin/poll`、`GET|POST /v1/signin`（本地或混合登录页）、`/v1/oidc/callback`（仅 IdP 重定向地址）、`GET /join`（说明页）、`POST /v1/join`、`POST /v1/join/claim`、`POST /v1/devices/refresh`、`POST /v1/device/policy`、`GET /v1/devices`、`DELETE /v1/devices/{deviceId}`、`POST /v2/devices/{deviceId}/session-grants`、`POST /v1/logout`、`GET /v1/me`。旧的注册、登录、登记码、领取、地址簿、设备票据和设备共享接口都不再存在，未知路径返回 `404`。
-- 私有控制台（`--admin-addr`）：静态控制台页面，`/api/*`（状态、审计、解除绑定、转发服务排空、组织、注册链接、设备控制策略、会话租约）和 `/v1/admin/*`（账号管理）。部署管理员用 `X-Admin-Key` 调用；组织管理员用登录后的 bearer token 调用 `/admin/v1/orgs/*`。
+- 私有控制台（`--admin-addr`）：静态控制台页面，`/api/*`（状态、趋势、审计、解除绑定、转发服务排空、组织、注册链接、设备控制策略、会话租约）、`GET /api/ws`（管理员 WebSocket：连接后先收到 `hello`（状态、统计和最近审计），随后推送新增审计事件、状态变化和统计变化；浏览器用 `Sec-WebSocket-Protocol: rf-admin, rf-key.<base64url(管理密钥)>` 鉴权，也接受 `X-Admin-Key`/Bearer 头，校验同源浏览器 Origin，鉴权失败 401，非升级请求 400，公开监听器 404；断线时控制台自动退回 5 秒轮询并按 1/2/4/8/15 秒退避重连）和 `/v1/admin/*`（账号、套餐、计费管理）。`/api/trends?days=7|30|90` 返回 UTC 日桶：账号/设备按现有记录创建日累计、中继字节为已确认 `relay_bytes`、文件字节按批次开启日结算、登录失败/封禁计数持久化在 `rf_login_metrics`，字段语义在响应的 `semantics` 中逐项说明。部署管理员用 `X-Admin-Key` 调用；组织管理员用登录后的 bearer token 调用 `/admin/v1/orgs/*`。
 - `GET /healthz` 在两个监听器上都有，检查数据库、UDP/TCP 发现循环和过期清理循环，任一失败返回 `503` 及失败项，供负载均衡和容器健康检查使用。
 
 ## Enterprise Compose 快速启动
@@ -104,8 +105,9 @@ REMOTEFLASH_OIDC_SECRET=
 - OIDC 启动参数为 `--oidc-issuer`、`--oidc-client`、`--oidc-redirect` 和 `--oidc-admin-origin`，分别对应上面的四个非密钥环境变量。反向代理不得记录回调查询参数。仅本机测试允许使用 HTTP 回环 URI。
 - 使用 `X-Admin-Key` 向私网 `POST /admin/v1/orgs` 提交 `name`、OIDC `subject`，及已有导入账号的 `member` ID 或新账号的 `email` 来初始化组织。组织管理员通过私网 API 添加成员、管理组与设备策略并查看审计。每个账号属于一个组织。本地或混合模式下，部署管理员可在控制台「账号」页添加本地账号，或用 `X-Admin-Key` 向 `POST /v1/admin/users` 提交 `email`、`password` 和可选 `role`、`username`、`phone`。首个账号会创建组织并成为组织管理员，之后的账号默认以 member 身份加入唯一的已有组织。
 - Enterprise 发现和受管主机仅接受 v6 会话授权。已登录的客户端使用本次连接的 Ed25519 公钥调用 `POST /v2/devices/{deviceId}/session-grants`，在加密握手中提交授权及私钥持有证明。主机配置 `--server-mode enterprise --deployment-id <id> --issuer-key <key>`，并使用该组织的设备证书；不接受密码连接和旧的会话票据。旧票据即使已签发，也不能用于 Enterprise 发现。
-- 受管会话最长租约为 30 秒。客户端用相同公钥和 `session_id` 续租；主机只在原加密路径上接受续租。管理员可调用 `POST /admin/v1/orgs/{orgId}/sessions/{sessionId}/revoke`，拒绝后续续租及发现。在线主机最迟于最后收到的租约到期时关闭会话；不依赖客户端主动断开。
-- 单元测试和中继端到端测试默认使用临时 SQLite 数据库。设置 `REMOTEFLASH_TEST_POSTGRES` 后，单元测试还会在 PostgreSQL 临时 schema 中运行，非 OIDC 的中继端到端测试则改用指定的 PostgreSQL 数据库。未配置时跳过 PostgreSQL 断线恢复用例。端到端测试使用不同部署 ID，运行时请为每个部署提供独立的空测试库或 schema。
+- 受管会话最长租约为 30 秒。客户端用相同公钥和 `session_id` 续租；主机只在原加密路径上接受续租。管理员可调用 `POST /admin/v1/orgs/{orgId}/sessions/{sessionId}/revoke`，拒绝后续续租及发现。在线主机最迟于最后收到的租约到期时关闭会话；不依赖客户端主动断开。组织共享权限被撤销或降级时，受影响且不再匹配有效权限的租约在同一事务内持久标记撤销，立即恢复权限不会复活旧租约；仍由其他来源提供同一权限的租约不受影响，并按既有撤销通知和到期语义处理。
+- 单元测试和中继端到端测试默认使用临时 SQLite 数据库。设置 `REMOTEFLASH_TEST_POSTGRES` 后，单元测试还会在 PostgreSQL 临时 schema 中运行，非 OIDC 的中继端到端测试则改用指定的 PostgreSQL 数据库；端到端测试使用不同部署 ID，运行时请为每个部署提供独立的空测试库或 schema。未配置时跳过 PostgreSQL 断线恢复用例。
+- 文件严格准入由 `file_admission_e2e`（双模拟主机共享账号额度、签名拒绝和取消释放）和可选桌面用例 `file_admission_host_e2e`（真实受管主机 + FFI 控制端，覆盖接受、丢包重试、拒绝不写/不传、超时和取消）覆盖；`postgres_standby_e2e` 在配置 `REMOTEFLASH_TEST_POSTGRES` 与 `psql`（可用 `REMOTEFLASH_TEST_PSQL` 指定）时启动两个真实 master 进程验证 `--standby` 接管、状态保留和旧 leader 写入/健康检查 503。受管文件传输的准入还绑定规范化元数据契约（总大小、分片数、文件名、规范化目标目录或下载路径与起始分片），不同声明直接拒绝且不改动原文件、进度和额度；旧 master 失主后的发现/控制请求会被 Store 租约围栏拒绝，无法产生有效决定或写入。
 - `enterprise_admission_e2e` 在有 OpenSSL 的 Linux 上额外启动本地 HTTPS 短信网关，覆盖浏览器发码、确认和客户端领取会话。临时证书仅供测试子进程使用，不修改系统信任库。
 - `enterprise_oidc_e2e` 需要 OpenSSL 和本地端口 47826，Linux 的 `enterprise_session_grant_e2e` 另需 Xvfb 和 xauth。两者默认也使用临时 SQLite 数据库，可通过 `REMOTEFLASH_TEST_POSTGRES_OIDC` 指定专用 PostgreSQL 数据库。
 
@@ -154,7 +156,17 @@ TCP 使用单对连接连续发送约 64 KiB 的数据块，UDP 每次发送 128
 
 示例中显式清除了单会话总带宽上限 `sessionKbps`，否则默认套餐中的 2000 kbit/s 仍会限制中继视频。`relayVideoKbps` 只约束视频，`sessionKbps` 则包含文件和协议流量。账号及组织共享池还可能进一步降低实际速度。
 
-**计量口径**：会话时长按授权租约预留，重叠的续期时段不会重复预留；提前结束释放并发名额。中继流量按设备所有者统计，未结算的预留量会影响可用额度。节点失联或 Master 崩溃后按未结预留量保守结算，可能高于实际转发量。文件传输额度目前由每台主机独立持久化，批次按会话累计。以上计数用于资源控制，不应作为精确计费凭证。
+**计量口径**：会话时长按授权租约预留，重叠的续期时段不会重复预留；提前结束释放并发名额。中继流量按设备所有者统计，未结算的预留量会影响可用额度。节点失联或 Master 崩溃后按未结预留量保守结算，可能高于实际转发量。文件传输按账号跨设备汇总：每次文件上传/下载是一个有 16 字节批次 ID 的批次，生命周期为 `open(0) → active(1) → completed(2) / cancelled(3) / failed(4)`；`open` 上报声明字节数并在所有该账号设备共享的日/月额度中预占，超过 `maxFileBytes`、`maxBatchBytes`、`dailyFileBytes`、`monthlyFileBytes`（含组织硬上限）的批次被拒绝；`active` 只接受单调递增的累计字节，重复上报与断线重试幂等；完成、取消或失败释放未传部分，已传字节记入批次开启的 UTC 日和对应账号用量。主机通过签名的 `FileBatchReport`（TFR3 类型 63，120 字节：设备 9、批次 16、方向、状态、声明字节、累计字节、时间戳、主机 Ed25519 签名）上报，主机本地仍按签名 `ResourcePolicy` 限速和限制单机额度。Master 对每份合法报告返回由部署签发密钥签名的 `FileBatchReply`（TFR3 类型 64，121 字节：设备 9、批次 16、方向、决定、原因、声明字节、报告时间戳、签发时间戳、Ed25519 签名），绑定设备、批次、方向和声明字节并带新鲜时间窗。受管主机在发送上传元数据回执、创建/截断上传文件或返回下载元数据/数据前，必须收到匹配批次的可信接受回执；报告和回执经 300 ms 重试、5 s 超时，丢包时重试同一批次，明确拒绝或超时后向控制端返回可靠的 `FileResult`/`FileGetMeta` 失败而不落盘或发数据，取消待决准入会终止批次并释放可能的预占。所有计量行与 `rf_billing_meter` 在同一数据库事务内更新。
+
+### 计费与本地结算边界
+
+仓库没有内置支付供应商或业务默认价格，Master 不会编造货币或金额，也不会发起真实扣款。部署管理员先通过私网 `POST /v1/admin/billing/rates` 明确配置价格表：`currency` 为三位大写 ISO 货币代码（存储时规范为大写），`plans` 为各套餐的整数微单位单价 `dailySubscriptionMicros`（每订阅日）、`sessionSecondMicros`（每秒）、`relayByteMicros`（每中继字节）、`fileByteMicros`（每文件字节）。1 个货币单位 = 1,000,000 微单位，所有金额用 `long` 整数微单位精确计算并检查溢出，响应同时返回 `amountMicros` 和六位小数格式化的 `amount`。
+
+- 计量归属：`rf_billing_meter` 按 `(actor, org, day, plan_id)` 记录计费发生时的有效套餐；`rf_billing_subscription_days` 由 Master 每日记录每个启用账号当日生效套餐（`dailySubscriptionMicros` 按天计），历史日不补造价格。
+- 账单：`POST /v1/admin/billing/statements` 提交 `{userId, periodStart, periodEnd}`。周期必须是整 UTC 日的半开区间 `[periodStart, periodEnd)`，最长 366 天，且只包含已结束的 UTC 日；同一账号同一周期重复生成返回同一张不可变账单，并发请求由账号资源锁和数据库唯一索引串行化，价格表之后修改不重算旧账单。缺少价格表或套餐单价返回 `409 billing_not_configured` / `billing_rate_missing`，不会按 0 或猜测币种落账。
+- 查询：`GET /v1/admin/billing/rates`、`GET /v1/admin/billing/statements?userId=…`；成员可用登录凭据读取自己的 `GET /v1/account/billing`。
+- 本地结算：`POST /v1/admin/billing/statements/{id}/settle` 记录外部已核验的收款引用 `{externalRef, currency, amountMicros}`。币种或金额不符、已用过的外部引用、已结算但引用不同均返回 409；相同引用/金额/币种重复提交幂等返回同一结算时间。`POST /v1/admin/billing/statements/{id}/void` 只允许作废未结算账单。
+- 生产接入条件（未包含在仓库内）：真实支付供应商的商户号/密钥/Webhook 验签与重放保护、对账任务、退款/拒付/税费与发票合规、结算外呼的幂等键和重试队列、权限审批与审计归档；接入时应把供应商确认的扣款结果转换为上述本地结算调用，不要在本仓库保存真实商户密钥或直接发起扣款。
 
 ## Enterprise 注册链接与设备控制策略
 
@@ -175,7 +187,7 @@ TCP 使用单对连接连续发送约 64 KiB 的数据块，UDP 每次发送 128
 
 - 所有状态都在一个关系数据库里：设备 ID 绑定、组织、账号、设备证书、会话授权和审计事件。持久层是 EF Core，两个后端共用 `Database.cs` 里的同一个模型；启动时在空库上自动建表，同一数据库只允许一个 master 写入。
 - **升级前先备份数据库和签名密钥。** 带有效部署标记的 EF Core v1/v2 库可在启动时自动迁移到 v3，保留成员和设备归属。设备证书仍为 v2。更早的手写 SQL 库或缺少部署标记的非空库不支持直接升级，请保留原库，在独立空库中验证数据转换方案。
-- `enterprise_session_leases` 新增 `billed_until`（已计费的最远签发期限）、`host_active`（曾激活）和 `host_ended`（确认终止）。旧租约按已激活、未终止处理，计费期限从 `expires` 回填。PostgreSQL 若分离建表与运行账号，由有权建表和修改租约表的角色先执行[升级 SQL](../../docs/build-and-deploy.md#账号与组织)，运行账号须有新表读写权限和更新部署版本的权限；完整 v3 重开无需 DDL 权限。
+- `enterprise_session_leases` 新增 `billed_until`（已计费的最远签发期限）、`host_active`（曾激活）和 `host_ended`（确认终止）。旧租约按已激活、未终止处理，计费期限从 `expires` 回填。数据库结构 v4 另增 `rf_leader_lease`、`rf_login_metrics`、`rf_file_batches`、`rf_billing_meter`、`rf_billing_subscription_days`、`rf_billing_statements`、`rf_billing_config` 及 `rf_resource_usage.file_bytes/file_reserved`。PostgreSQL 若分离建表与运行账号，由有权建表和修改租约表的角色先执行[升级 SQL](../../docs/build-and-deploy.md#账号与组织)，运行账号须有新表读写权限和更新部署版本的权限；完整 v4 重开无需 DDL 权限。
 - PostgreSQL 与 SQLite 的差别只有部署锁：前者用会话级 advisory lock，后者用库文件旁独占打开的 `.lock` 文件。其余查询都是可移植的 LINQ；`byte[]` 的等值比较不放在查询里（两个 provider 都不保证翻译），调用方取回候选行后用 `SequenceEqual` 比较。
 - `--account-dir` 保存 `account.ed25519`（32 字节 ed25519 seed，保持机密，权限 0600）和 `account.pub`（base64 公钥，启动时打印）。这个密钥签发设备证书和会话授权，数据面只用公钥离线验证。
 

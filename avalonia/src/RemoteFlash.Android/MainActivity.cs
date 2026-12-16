@@ -9,6 +9,7 @@ using Android.Views.InputMethods;
 using Avalonia.Android;
 using RemoteFlash.App.Services;
 using RemoteFlash.App.ViewModels;
+using RfApp = RemoteFlash.App.App;
 
 namespace RemoteFlash.Android;
 
@@ -21,6 +22,9 @@ namespace RemoteFlash.Android;
     ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.UiMode |
                            ConfigChanges.Keyboard | ConfigChanges.KeyboardHidden |
                            ConfigChanges.SmallestScreenSize | ConfigChanges.ScreenLayout | ConfigChanges.Density)]
+[IntentFilter(new[] { Intent.ActionView },
+    Categories = new[] { Intent.CategoryDefault, Intent.CategoryBrowsable },
+    DataScheme = "remoteflash")]
 public class MainActivity : AvaloniaMainActivity
 {
     // The activity that is on screen, for the parts of the app that need one
@@ -28,7 +32,9 @@ public class MainActivity : AvaloniaMainActivity
     internal static MainActivity? Current { get; private set; }
 
     private const int SaveLocationRequest = 0x5246;
-    private static readonly TimeSpan SaveLocationTimeout = TimeSpan.FromMinutes(5);
+    private const int QrImageRequest = 0x5247;
+    private static readonly TimeSpan PickerTimeout = TimeSpan.FromMinutes(5);
+    private TaskCompletionSource<byte[]?>? _pendingQrImage;
 
     private ConnectivityManager? _connectivity;
     private NetworkCallback? _networkCallback;
@@ -44,6 +50,7 @@ public class MainActivity : AvaloniaMainActivity
         PlatformFeatures.Fullscreen = SetFullscreen;
         PlatformFeatures.ShowSoftKeyboard = ShowSoftKeyboard;
         PlatformFeatures.HideSoftKeyboard = HideSoftKeyboard;
+        PlatformFeatures.PickQrImage = PickQrImageAsync;
         base.OnCreate(savedInstanceState);
         Current = this;
         // The phone has no storage permission: the file transfer page stages
@@ -59,7 +66,21 @@ public class MainActivity : AvaloniaMainActivity
         Window?.SetSoftInputMode(SoftInput.AdjustResize);
         if (MainViewModel.Current is { } vm)
             vm.CodecCaps = QueryCodecCaps();
+        HandleIncomingIntent(Intent);
         RegisterNetworkMonitor();
+    }
+
+    protected override void OnNewIntent(Intent? intent)
+    {
+        base.OnNewIntent(intent);
+        HandleIncomingIntent(intent);
+    }
+
+    private static void HandleIncomingIntent(Intent? intent)
+    {
+        string? link = intent?.DataString;
+        if (IncomingLink.LooksLikeLink(link))
+            RfApp.RequestIncomingLink(link);
     }
 
     private void SetSleepInhibition(bool enabled, Action failed)
@@ -126,20 +147,79 @@ public class MainActivity : AvaloniaMainActivity
         }
         // The activity can be recreated while the picker is open; the wait
         // ends then instead of hanging the transfer.
-        var finished = await Task.WhenAny(pending.Task, Task.Delay(SaveLocationTimeout));
+        var finished = await Task.WhenAny(pending.Task, Task.Delay(PickerTimeout));
         if (!ReferenceEquals(finished, pending.Task))
             return null;
         return await pending.Task;
     }
 
-    protected override void OnActivityResult(int requestCode, Result resultCode, Intent? data)
+    protected override async void OnActivityResult(int requestCode, Result resultCode, Intent? data)
     {
         base.OnActivityResult(requestCode, resultCode, data);
+        if (requestCode == QrImageRequest)
+        {
+            var pending = _pendingQrImage;
+            _pendingQrImage = null;
+            if (pending is null)
+                return;
+            var uri = resultCode == Result.Ok ? data?.Data : null;
+            if (uri is null)
+            {
+                pending.TrySetResult(null);
+                return;
+            }
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    using var input = ContentResolver?.OpenInputStream(uri);
+                    if (input is null)
+                    {
+                        pending.TrySetResult(null);
+                        return;
+                    }
+                    using var memory = new MemoryStream();
+                    input.CopyTo(memory);
+                    pending.TrySetResult(memory.ToArray());
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException
+                                                  or System.Security.SecurityException or InvalidOperationException)
+                {
+                    pending.TrySetResult(null);
+                }
+            });
+            return;
+        }
         if (requestCode != SaveLocationRequest)
             return;
-        var pending = _pendingSaveLocation;
+        var save = _pendingSaveLocation;
         _pendingSaveLocation = null;
-        pending?.TrySetResult(resultCode == Result.Ok ? data?.Data : null);
+        save?.TrySetResult(resultCode == Result.Ok ? data?.Data : null);
+    }
+
+    internal async Task<byte[]?> PickQrImageAsync()
+    {
+        var pending = new TaskCompletionSource<byte[]?>();
+        _pendingQrImage = pending;
+        var intent = new Intent(Intent.ActionOpenDocument);
+        intent.AddCategory(Intent.CategoryOpenable);
+        intent.SetType("image/*");
+        try
+        {
+            StartActivityForResult(intent, QrImageRequest);
+        }
+        catch (Exception error) when (error is ActivityNotFoundException or InvalidOperationException)
+        {
+            _pendingQrImage = null;
+            return null;
+        }
+        var finished = await Task.WhenAny(pending.Task, Task.Delay(PickerTimeout));
+        if (!ReferenceEquals(finished, pending.Task))
+        {
+            _pendingQrImage = null;
+            return null;
+        }
+        return await pending.Task;
     }
 
     // Avalonia composites its whole UI into a SurfaceView of its own, and the

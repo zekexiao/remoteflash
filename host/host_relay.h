@@ -26,6 +26,7 @@ class Passwords;
 class RelayHost {
 public:
     virtual void revokeGrant(std::span<const uint8_t> record) = 0;
+    virtual void fileBatchReply(std::span<const uint8_t> record) = 0;
     virtual std::optional<bool> applyPolicy(std::span<const uint8_t> bytes) = 0;
     virtual std::optional<bool> resourcePolicyResult(uint64_t serial, bool timeout) = 0;
     virtual ~RelayHost() = default;
@@ -58,6 +59,9 @@ public:
     // Housekeeping pass: probe rounds, master TCP, registration, punch, bind.
     void pump(uint64_t now);
     void grantStatus(const SessionGrant& grant, bool active);
+    // Authenticated host -> master account-wide file batch lifecycle report.
+    void fileBatchReport(const uint8_t batchId[16], uint8_t direction, uint8_t state, uint64_t declared,
+                         uint64_t bytes);
 
     // Inbound classification for the session socket. consumeProbe/consumeControl
     // return true when the datagram belonged to the relay layer.

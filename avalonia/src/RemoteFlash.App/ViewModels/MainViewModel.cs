@@ -412,6 +412,42 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         await ConnectNewSessionAsync(attempt.DisplayName);
     }
 
+    /// <summary>
+    /// Handles text from the OS URI protocol, a scanned QR code, or a pasted
+    /// link. Never connects or joins by itself: a share link fills the connect
+    /// sheet, an enterprise registration link fills the join field, and the
+    /// user still performs the explicit action.
+    /// </summary>
+    public bool ApplyIncomingLink(string text)
+    {
+        text = (text ?? "").Trim();
+        switch (IncomingLink.Classify(text))
+        {
+            case IncomingLinkKind.EnterpriseJoin:
+                ActiveSession = null;
+                Preferences.ConnectionMode = ServerMode.Enterprise;
+                Preferences.OpenNetwork();
+                Preferences.JoinLinkInput = text;
+                Preferences.JoinStatus = Strings.RegistrationLinkReady;
+                SheetVisible = false;
+                _sheetPrimary = null;
+                SelectedTabIndex = 2;
+                DeviceList.Notice = Preferences.JoinStatus;
+                return true;
+            case IncomingLinkKind.Share:
+                return ApplyShareLink(text);
+            case IncomingLinkKind.ForwardRelay:
+                if (!Preferences.ApplyRelayLink(text))
+                    return false;
+                ActiveSession = null;
+                Preferences.OpenNetwork();
+                SelectedTabIndex = 2;
+                return true;
+            default:
+                return false;
+        }
+    }
+
     public bool ApplyShareLink(string link)
     {
         if (BlockRemoteOthers())

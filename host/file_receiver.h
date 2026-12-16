@@ -78,7 +78,34 @@ using IncomingFileMap = std::unordered_map<FileKey, IncomingFile, FileKeyHash>;
 // created it, so another client cannot collide with or resume somebody else's
 // partial file.
 FileOpResult handleFileMeta(IncomingFileMap& files, UploadOwner owner, std::span<const uint8_t> p);
+// Same as handleFileMeta, but an existing upload of this owner/fileId is only
+// resumed when size, chunk count, sanitized name and canonical target directory
+// all match. A conflicting declaration is rejected without touching the
+// existing record or its partial file.
+FileOpResult handleFileMetaStrict(IncomingFileMap& files, UploadOwner owner, std::span<const uint8_t> p);
 FileOpResult handleFileChunk(IncomingFileMap& files, UploadOwner owner, std::span<const uint8_t> p);
+
+// Read-only preflight for a FileMeta before any admission request, handle
+// creation or truncation. It validates the same fields and target directory
+// as handleFileMeta and reports how many bytes this batch would still have to
+// transfer (the declared quota amount). `ok=false` mirrors a rejection.
+struct FileUploadPlan {
+    bool ok = false;
+    uint32_t fileId = 0;
+    uint32_t chunkCount = 0;
+    uint64_t fileSize = 0;
+    uint64_t declared = 0;
+    std::string name;       // sanitized wire name actually used on disk
+    std::string targetDir;  // canonical target directory; empty = default receive dir
+};
+FileUploadPlan inspectFileMeta(const IncomingFileMap& files, UploadOwner owner, std::span<const uint8_t> p);
+
+// Whether an existing upload record has exactly the validated metadata of a
+// new FileMeta declaration (the contract admissions and chunks are bound to).
+bool matchesFileUploadContract(const IncomingFile& file, const FileUploadPlan& plan);
+
+// Remaining bytes described by `file`'s chunk bitmap (including empty files).
+uint64_t incomingRemainingBytes(const IncomingFile& file);
 
 // Cancels an upload of `owner`: the handle is closed and an incomplete
 // partial file is removed. A finished file stays where it is.

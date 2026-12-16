@@ -46,6 +46,7 @@
       <div class="title-block"><h1>remoteflash 控制台</h1><span>master administration</span></div>
     </div>
     <span id="connState" class="conn">已连接</span>
+    <span id="liveState" class="muted"></span>
     <button id="refreshBtn" class="btn ghost" type="button"><span id="refreshLabel">刷新</span></button>
     <button id="logoutBtn" class="btn ghost" type="button">退出</button>
   </header>
@@ -58,6 +59,7 @@
       <button class="tab" data-tab="plans" role="tab" aria-selected="false" data-account hidden>套餐与权益</button>
       <button class="tab" data-tab="auth" role="tab" aria-selected="false" data-account hidden>身份认证</button>
       <button class="tab" data-tab="join" role="tab" aria-selected="false" data-enterprise hidden>注册链接</button>
+      <button class="tab" data-tab="trends" role="tab" aria-selected="false">趋势</button>
       <button class="tab" data-tab="audit" role="tab" aria-selected="false">审计</button>
     </nav>
 
@@ -230,6 +232,35 @@
       </div>
       <div class="panel"><h2>已签发的链接 <span class="count" data-stat="joinLinks">0</span></h2>
         <table><thead><tr><th>备注</th><th>组织</th><th>使用</th><th>到期</th><th>状态</th><th class="right">操作</th></tr></thead><tbody id="joinRows"></tbody></table>
+      </div>
+    </section>
+
+    <section id="view-trends" class="view" role="tabpanel" hidden>
+      <div class="toolbar">
+        <select id="trendDays" aria-label="趋势范围">
+          <option value="7">最近 7 天</option>
+          <option value="30" selected>最近 30 天</option>
+          <option value="90">最近 90 天</option>
+        </select>
+        <button class="btn" type="button" data-action="trends-refresh">刷新趋势</button>
+        <span class="muted" data-stat="trendSummary">—</span>
+      </div>
+      <div class="cards">
+        <div class="card">账号总数<b data-stat="trendUsers">—</b></div>
+        <div class="card">设备总数<b data-stat="trendDevices">—</b></div>
+        <div class="card">区间中继流量<b data-stat="trendRelay">—</b></div>
+        <div class="card">区间文件流量<b data-stat="trendFile">—</b></div>
+        <div class="card">区间登录失败<b data-stat="trendFailures">—</b></div>
+      </div>
+      <div class="trend-grid">
+        <div class="panel"><h2>账号与设备增长</h2><div id="trendAccounts" class="trend-chart" role="img" aria-label="账号与设备增长趋势"></div></div>
+        <div class="panel"><h2>带宽（已结算字节）</h2><div id="trendBandwidth" class="trend-chart" role="img" aria-label="带宽历史趋势"></div></div>
+        <div class="panel"><h2>登录失败与封禁</h2><div id="trendLogins" class="trend-chart" role="img" aria-label="登录失败历史趋势"></div></div>
+      </div>
+      <div class="panel">
+        <h2>每日明细</h2>
+        <div id="trendTable"></div>
+        <p id="trendSemantics" class="muted"></p>
       </div>
     </section>
 

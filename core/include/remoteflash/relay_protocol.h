@@ -87,6 +87,8 @@ enum class Type : uint8_t {
     ResourcePolicyAck = 60,
     GrantStatus = 61, // host signed, see grant_revocation.h
     RevokeGrant = 62, // issuer signed
+    FileBatchReport = 63, // host signed account-wide file transfer batch lifecycle
+    FileBatchReply = 64, // issuer signed decision for a batch open (and acknowledgements)
 };
 
 enum class Status : uint8_t {
@@ -138,6 +140,31 @@ inline constexpr size_t kRegisterProofSize = kRegisterProofNonceSize + kAccountS
 inline constexpr size_t kRegisterAckSize = kHeaderSize + 1;
 // ResourcePolicyAck: header, device[9], revision LE64, status (0 applied / 1 failed), host signature.
 inline constexpr size_t kResourcePolicyAckSize = 87;
+// FileBatchReport: TFR3 | type | device[9] | batch[16] | direction | state |
+// declared LE64 | bytes LE64 | unix LE64 | host signature[64].
+// direction: 0 upload, 1 download. state: 0 open, 1 active, 2 completed,
+// 3 cancelled, 4 failed. bytes is the cumulative settled byte count.
+inline constexpr size_t kFileBatchReportSignedSize = 56;
+inline constexpr size_t kFileBatchReportSize = kFileBatchReportSignedSize + 64;
+// FileBatchReply: TFR3 | type | device[9] | batch[16] | direction | decision | reason |
+// declared LE64 | reportTimestamp LE64 | issued LE64 | issuer signature[64].
+// decision: 0 accepted, 1 rejected. The reply is written by the trusted master
+// only after it has verified and recorded the host's signed report. Binding all
+// request fields plus fresh issued/report timestamps prevents a captured reply
+// from admitting another device, batch direction or declared size.
+inline constexpr size_t kFileBatchReplySignedSize = 57;
+inline constexpr size_t kFileBatchReplySize = kFileBatchReplySignedSize + 64;
+enum class FileBatchDecision : uint8_t {
+    Accepted = 0,
+    Rejected = 1,
+};
+enum class FileBatchReason : uint8_t {
+    None = 0,
+    Quota = 1,
+    Policy = 2,
+    Invalid = 3,
+    Unavailable = 4,
+};
 inline constexpr size_t kLookupIdSize = kHeaderSize + kIdSize;
 inline constexpr size_t kLookupReplySize = kHeaderSize + 1;  // failure form
 // Successful lookup: status + token + forwarder endpoint (IPv4 address + port,
@@ -197,6 +224,37 @@ inline bool validId(const char* id) {
     for (size_t i = 0; i < kIdSize; ++i)
         if (id[i] < '0' || id[i] > '9')
             return false;
+    return true;
+}
+
+struct FileBatchReplyView {
+    const uint8_t* device = nullptr;   // kIdSize ASCII digits
+    const uint8_t* batchId = nullptr;  // 16 bytes
+    uint8_t direction = 0;             // 0 upload, 1 download
+    uint8_t decision = 0;              // FileBatchDecision
+    uint8_t reason = 0;                // FileBatchReason
+    uint64_t declared = 0;
+    uint64_t reportTimestamp = 0;
+    uint64_t issued = 0;
+};
+
+inline bool readFileBatchReply(const uint8_t* data, size_t n, FileBatchReplyView& out) {
+    out = {};
+    if (n != kFileBatchReplySize || !isControl(data, n) || static_cast<Type>(data[4]) != Type::FileBatchReply)
+        return false;
+    out.device = data + 5;
+    if (!validId(reinterpret_cast<const char*>(out.device)))
+        return false;
+    out.batchId = data + 14;
+    out.direction = data[30];
+    out.decision = data[31];
+    out.reason = data[32];
+    if (out.direction > 1 || out.decision > static_cast<uint8_t>(FileBatchDecision::Rejected) ||
+        out.reason > static_cast<uint8_t>(FileBatchReason::Unavailable))
+        return false;
+    out.declared = readLe64(data + 33);
+    out.reportTimestamp = readLe64(data + 41);
+    out.issued = readLe64(data + 49);
     return true;
 }
 

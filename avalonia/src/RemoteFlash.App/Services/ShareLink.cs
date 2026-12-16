@@ -33,7 +33,7 @@ internal sealed record ShareLink(ServerMode Mode, string Host, int Port, string 
     internal static ShareLink? Parse(string text, ServerProfile current)
     {
         text = text.Trim();
-        if (!text.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase))
+        if (!text.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase) || text.Contains('#'))
             return null;
         var query = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var part in text[Prefix.Length..].Split('&', StringSplitOptions.RemoveEmptyEntries))
@@ -42,6 +42,11 @@ internal sealed record ShareLink(ServerMode Mode, string Host, int Port, string 
             if (pair.Length != 2 || !query.TryAdd(pair[0], Uri.UnescapeDataString(pair[1]).Trim()))
                 return null;
         }
+        // Share links never carry the access password. Reject legacy or
+        // hand-edited links instead of silently ignoring a leaked secret.
+        foreach (string forbidden in new[] { "password", "pass", "pwd", "key", "access_key", "relay_key", "token" })
+            if (query.ContainsKey(forbidden))
+                return null;
         var host = query.GetValueOrDefault("host", "");
         var device = query.GetValueOrDefault("device_id", "");
         var relay = ControlSettings.NormalizeRelayAddress(query.GetValueOrDefault("relay", ""));

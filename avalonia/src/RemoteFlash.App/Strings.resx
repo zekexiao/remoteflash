@@ -1857,4 +1857,8 @@ RTT {3} ms · {4} · quality {5}/1000 · loss {6:F1}%
   <data name="IncomingModifyPermission" xml:space="preserve"><value>Modify files</value></data>
   <data name="IncomingDisplayPermission" xml:space="preserve"><value>Virtual display</value></data>
   <data name="DisconnectedByHost" xml:space="preserve"><value>The host ended the session.</value></data>
+  <data name="ScanQrCode" xml:space="preserve"><value>Scan QR code</value></data>
+  <data name="QrCodeNoResult" xml:space="preserve"><value>No QR code was found in the selected image.</value></data>
+  <data name="QrCodeInvalidLink" xml:space="preserve"><value>The QR code is not a remoteflash share link or registration link.</value></data>
+  <data name="RegistrationLinkReady" xml:space="preserve"><value>Registration link filled in. Review it and press Join server.</value></data>
 </root>

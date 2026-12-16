@@ -33,6 +33,7 @@ public sealed partial class PlanService
     private static JsonObject Default(Dictionary<string, JsonObject> entries) =>
         Rows(entries, "plan:").Single(p => Flag(p, "isDefault"));
     internal string DefaultId { get { lock (_gate) return Text(_default, "id"); } }
+    internal bool HasPlan(string id) { lock (_gate) return _entries.ContainsKey("plan:" + id); }
 
     internal PlanService(Store store, AccountData accounts, object gate)
     {

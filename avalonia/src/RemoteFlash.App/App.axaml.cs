@@ -12,6 +12,22 @@ namespace RemoteFlash.App;
 public partial class App : Application
 {
     public MainViewModel? Main { get; private set; }
+    private static string? _pendingLink;
+
+    /// <summary>
+    /// Delivers a remoteflash:// link from argv, a second instance, macOS
+    /// LaunchServices or Android. Before the window exists the link waits
+    /// until Main is constructed; the user still confirms the action.
+    /// </summary>
+    public static void RequestIncomingLink(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return;
+        if (Current is App { Main: { } main })
+            Dispatcher.UIThread.Post(() => main.ApplyIncomingLink(text));
+        else
+            _pendingLink = text;
+    }
 
     public override void Initialize()
     {
@@ -23,6 +39,8 @@ public partial class App : Application
         var settings = ControlSettings.Load();
         AppLocalization.Configure(settings.Language);
         Main = new MainViewModel(settings);
+        if (Interlocked.Exchange(ref _pendingLink, null) is { } pending)
+            Dispatcher.UIThread.Post(() => Main.ApplyIncomingLink(pending));
 
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {

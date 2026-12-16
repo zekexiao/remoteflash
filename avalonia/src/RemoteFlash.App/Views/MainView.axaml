@@ -178,8 +178,12 @@
               </StackPanel>
               <CheckBox IsChecked="{Binding RemoteSession.ForceRelay}" IsVisible="{Binding RemoteSession.ConnectByDeviceId}"
                         Content="{x:Static loc:Strings.ForceRelayHelp}" />
-              <Button Content="{x:Static loc:Strings.PasteShareLink}" Classes="ghost" HorizontalAlignment="Left"
-                      Click="PasteShareLink_Click" />
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button Content="{x:Static loc:Strings.PasteShareLink}" Classes="ghost" HorizontalAlignment="Left"
+                        Click="PasteShareLink_Click" />
+                <Button Content="{x:Static loc:Strings.ScanQrCode}" Classes="ghost" HorizontalAlignment="Left"
+                        Click="ScanQrCode_Click" />
+              </StackPanel>
             </StackPanel>
 
             <TextBlock Text="{Binding SheetError}" Classes="error"

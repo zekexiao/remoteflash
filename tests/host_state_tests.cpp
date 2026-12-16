@@ -1,7 +1,9 @@
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
+#include <iterator>
 #include <span>
 #include <string>
 #include <tuple>
@@ -835,6 +837,193 @@ void testFileBrowserResume() {
     CHECK(next.chunkIndex == 5);
 }
 
+void testFileAdmissionPreflight() {
+    const auto dir = makeTempDir();
+    IncomingFileMap files;
+    FileMetaMsg meta;
+    meta.auth = {1, 1};
+    meta.fileId = 7;
+    meta.fileSize = kFileChunkSize + 10;
+    meta.chunkCount = 2;
+    meta.name = "admit.bin";
+    meta.dir = utf8Path(dir);
+    std::vector<uint8_t> msg(1 + kFileMetaHeaderSize + meta.name.size() + meta.dir.size() + 8);
+    const size_t n = buildFileMeta(msg, meta);
+    CHECK(n > 0);
+
+    // Preflight validates and computes the declared byte count without
+    // creating, truncating or opening the destination.
+    const FileUploadPlan fresh = inspectFileMeta(files, UploadOwner{9, false}, {msg.data(), n});
+    CHECK(fresh.ok && fresh.fileId == 7 && fresh.chunkCount == 2 && fresh.declared == meta.fileSize);
+    CHECK(std::filesystem::is_empty(dir));
+    CHECK(files.empty());
+
+    // A partial upload resumes with only the missing bytes in the batch.
+    CHECK(handleFileMeta(files, UploadOwner{9, false}, {msg.data(), n}).status == FileStatus::Accepted);
+    CHECK(std::filesystem::exists(dir / "admit.bin"));
+    FileChunkMsg chunk;
+    chunk.fileId = 7;
+    chunk.chunkIndex = 0;
+    std::vector<uint8_t> chunkMsg(1 + kFileChunkHeaderSize + kFileChunkSize);
+    chunk.data = {chunkMsg.data() + 1 + kFileChunkHeaderSize, kFileChunkSize};
+    const size_t cn = buildFileChunk(chunkMsg, chunk);
+    CHECK(cn > 0);
+    CHECK(handleFileChunk(files, UploadOwner{9, false}, {chunkMsg.data(), cn}).status == FileStatus::Accepted);
+    const FileUploadPlan resumed = inspectFileMeta(files, UploadOwner{9, false}, {msg.data(), n});
+    CHECK(resumed.ok && resumed.chunkCount == 2 && resumed.declared == 10);
+    // Invalid metadata and missing targets fail preflight without touching disk state.
+    FileMetaMsg bad = meta;
+    bad.chunkCount = 1;
+    std::vector<uint8_t> badMsg(1 + kFileMetaHeaderSize + bad.name.size() + bad.dir.size() + 8);
+    const size_t bn = buildFileMeta(badMsg, bad);
+    CHECK(bn > 0);
+    CHECK(!inspectFileMeta(files, UploadOwner{9, false}, {badMsg.data(), bn}).ok);
+    FileMetaMsg missing = meta;
+    missing.dir = utf8Path(dir / "absent");
+    std::vector<uint8_t> missingMsg(1 + kFileMetaHeaderSize + missing.name.size() + missing.dir.size() + 8);
+    const size_t mn = buildFileMeta(missingMsg, missing);
+    CHECK(mn > 0);
+    CHECK(!inspectFileMeta(files, UploadOwner{9, false}, {missingMsg.data(), mn}).ok);
+    // Finishing the second chunk reports zero remaining bytes.
+    chunk.chunkIndex = 1;
+    std::vector<uint8_t> lastMsg(1 + kFileChunkHeaderSize + 10);
+    chunk.data = {lastMsg.data() + 1 + kFileChunkHeaderSize, 10};
+    const size_t ln = buildFileChunk(lastMsg, chunk);
+    CHECK(ln > 0);
+    CHECK(handleFileChunk(files, UploadOwner{9, false}, {lastMsg.data(), ln}).status == FileStatus::Accepted);
+    const FileUploadPlan complete = inspectFileMeta(files, UploadOwner{9, false}, {msg.data(), n});
+    CHECK(complete.ok && complete.declared == 0);
+    CHECK(incomingRemainingBytes(files.begin()->second) == 0);
+}
+
+void testFileUploadContractStrict() {
+    const auto dir = makeTempDir();
+    const auto other = makeTempDir();
+    IncomingFileMap files;
+    const UploadOwner owner{77, false};
+
+    FileMetaMsg meta;
+    meta.auth = {1, 1};
+    meta.fileId = 3;
+    meta.fileSize = kFileChunkSize + 10;
+    meta.chunkCount = 2;
+    meta.name = "contract.bin";
+    meta.dir = utf8Path(dir);
+    auto buildMeta = [](const FileMetaMsg& m, std::vector<uint8_t>& out) {
+        out.resize(1 + kFileMetaHeaderSize + m.name.size() + m.dir.size() + 8);
+        return buildFileMeta(out, m);
+    };
+    std::vector<uint8_t> msg;
+    const size_t n = buildMeta(meta, msg);
+    CHECK(n > 0);
+
+    const FileUploadPlan plan = inspectFileMeta(files, owner, {msg.data(), n});
+    CHECK(plan.ok && plan.fileSize == meta.fileSize && plan.chunkCount == meta.chunkCount &&
+          plan.name == "contract.bin" && plan.targetDir == utf8Path(std::filesystem::weakly_canonical(dir)));
+    CHECK(files.empty());
+
+    CHECK(handleFileMetaStrict(files, owner, {msg.data(), n}).status == FileStatus::Accepted);
+    CHECK(files.size() == 1);
+    const auto firstPath = files.begin()->second.path;
+    FileChunkMsg chunk;
+    chunk.fileId = meta.fileId;
+    chunk.chunkIndex = 0;
+    std::vector<uint8_t> chunkMsg(1 + kFileChunkHeaderSize + kFileChunkSize);
+    chunk.data = {chunkMsg.data() + 1 + kFileChunkHeaderSize, kFileChunkSize};
+    std::fill(chunkMsg.begin() + 1 + kFileChunkHeaderSize, chunkMsg.end(), 0x41);
+    const size_t cn = buildFileChunk(chunkMsg, chunk);
+    CHECK(cn > 0);
+    CHECK(handleFileChunk(files, owner, {chunkMsg.data(), cn}).status == FileStatus::Accepted);
+    CHECK(files.begin()->second.received == 1 && incomingRemainingBytes(files.begin()->second) == 10);
+
+    // The same contract is an idempotent retry and keeps the received chunk.
+    CHECK(handleFileMetaStrict(files, owner, {msg.data(), n}).status == FileStatus::Accepted);
+    CHECK(files.size() == 1);
+    CHECK(files.begin()->second.path == firstPath);
+    CHECK(files.begin()->second.received == 1 && incomingRemainingBytes(files.begin()->second) == 10);
+
+    // Different declarations for the same owner/fileId are rejected without
+    // replacing the original path, progress or bytes.
+    auto rejected = [&](const FileMetaMsg& changed, const std::filesystem::path& unexpected) {
+        std::vector<uint8_t> bad;
+        const size_t bn = buildMeta(changed, bad);
+        CHECK(bn > 0);
+        CHECK(handleFileMetaStrict(files, owner, {bad.data(), bn}).status == FileStatus::Rejected);
+        CHECK(files.size() == 1);
+        CHECK(files.begin()->second.path == firstPath);
+        CHECK(files.begin()->second.received == 1 && incomingRemainingBytes(files.begin()->second) == 10);
+        CHECK(std::filesystem::file_size(firstPath) == meta.fileSize);
+        CHECK(!std::filesystem::exists(unexpected));
+    };
+    FileMetaMsg conflict = meta;
+    conflict.name = "renamed.bin";
+    rejected(conflict, dir / "renamed.bin");
+    conflict = meta;
+    conflict.dir = utf8Path(other);
+    rejected(conflict, other / "contract.bin");
+    conflict = meta;
+    conflict.fileSize = 4;
+    conflict.chunkCount = 1;
+    rejected(conflict, dir / "contract (1).bin");
+
+    // A retired partial record cannot be written bare; the same contract
+    // resumes it at its saved bitmap and keeps the already received chunk.
+    retireIncomingFiles(files, owner, nowUs());
+    CHECK(handleFileChunk(files, owner, {chunkMsg.data(), cn}).status == FileStatus::Rejected);
+    CHECK(incomingRemainingBytes(files.begin()->second) == 10);
+    CHECK(handleFileMetaStrict(files, owner, {msg.data(), n}).status == FileStatus::Accepted);
+    CHECK(files.begin()->second.retiredAtUs == 0 && files.begin()->second.received == 1);
+    CHECK(files.begin()->second.path == firstPath && incomingRemainingBytes(files.begin()->second) == 10);
+
+    chunk.chunkIndex = 1;
+    std::vector<uint8_t> lastMsg(1 + kFileChunkHeaderSize + 10);
+    std::fill(lastMsg.begin() + 1 + kFileChunkHeaderSize, lastMsg.end(), 0x42);
+    chunk.data = {lastMsg.data() + 1 + kFileChunkHeaderSize, 10};
+    const size_t ln = buildFileChunk(lastMsg, chunk);
+    CHECK(ln > 0);
+    CHECK(handleFileChunk(files, owner, {lastMsg.data(), ln}).status == FileStatus::Accepted);
+    CHECK(files.begin()->second.received == 2 && incomingRemainingBytes(files.begin()->second) == 0);
+    CHECK(handleFileMetaStrict(files, owner, {msg.data(), n}).status == FileStatus::Accepted);
+    CHECK(files.begin()->second.received == 2 && files.begin()->second.path == firstPath);
+    {
+        std::ifstream in(firstPath, std::ios::binary);
+        std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(bytes.size() == meta.fileSize);
+        CHECK(bytes.size() == meta.fileSize && bytes[0] == 0x41 && bytes[kFileChunkSize - 1] == 0x41);
+        CHECK(bytes.size() == meta.fileSize && bytes[kFileChunkSize] == 0x42 && bytes.back() == 0x42);
+    }
+}
+
+void testFileBrowserInspect() {
+    const auto dir = makeTempDir();
+    const auto path = dir / "view.bin";
+    const std::string content(static_cast<size_t>(kFileChunkSize) + 123, 'v');
+    {
+        std::ofstream out(path, std::ios::binary);
+        out << content;
+    }
+    FakeFileTransport tx;
+    FileBrowser browser;
+    FileGetMsg get;
+    get.transferId = 12;
+    get.startChunk = 1;
+    get.path = utf8Path(path);
+    const FileGetInfo info = browser.inspectFileGet(get, tx);
+    CHECK(info.status == FileGetStatus::Ok && info.fileSize == content.size());
+    CHECK(info.chunkCount == 2 && info.startChunk == 1);
+    CHECK(info.remainingChunks() == 1 && info.remainingBytes() == 123);
+    CHECK(info.name == "view.bin");
+    // Inspecting neither queues metadata/data nor opens a transfer.
+    CHECK(tx.messages.empty() && browser.downloadCount(1) == 0 && browser.pendingCount(1) == 0);
+    tx.maxSize = content.size() - 1;
+    CHECK(browser.inspectFileGet(get, tx).status == FileGetStatus::Denied);
+    CHECK(tx.messages.empty());
+    FileGetMsg missing = get;
+    missing.path = utf8Path(dir / "missing.bin");
+    CHECK(browser.inspectFileGet(missing, tx).status == FileGetStatus::NotFound);
+    CHECK(tx.messages.empty());
+}
+
 void testVideoRetransmitHistory() {
     SendStore::NackEntry cooldown{1, {0, 0}};
     CHECK(cooldown.allow(0, 100));
@@ -1362,5 +1551,8 @@ int main() {
     testFileBrowserHeldBack();
     testFileReceiverTargetDir();
     testFileReceiverOwners();
+    testFileAdmissionPreflight();
+    testFileUploadContractStrict();
+    testFileBrowserInspect();
     return failures ? 1 : 0;
 }

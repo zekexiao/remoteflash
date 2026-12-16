@@ -91,18 +91,38 @@ public sealed partial class ResourceService
         public long seconds_used { get; set; }
         public long relay_bytes { get; set; }
         public long reserved { get; set; }
+        public long file_bytes { get; set; }
+        public long file_reserved { get; set; }
     }
 
     private static List<Usage> Read(MasterDbContext db, string actor, string org, long now) =>
         db.Database.SqlQuery<Usage>($"SELECT * FROM rf_resource_usage WHERE (actor={actor} OR org={org}) AND day >= {Day(now)-32}").ToList();
 
-    private static void Add(MasterDbContext db, string actor, string org, long day, long seconds, long bytes, long reserve) =>
+    private static void Add(MasterDbContext db, string actor, string org, long day, long seconds, long bytes, long reserve,
+        string? planId = null, long fileBytes = 0, long fileReserve = 0)
+    {
         db.Database.ExecuteSql($"""
-            INSERT INTO rf_resource_usage(actor,org,day,seconds_used,relay_bytes,reserved)
-            VALUES({actor},{org},{day},{seconds},{bytes},{reserve})
+            INSERT INTO rf_resource_usage(actor,org,day,seconds_used,relay_bytes,reserved,file_bytes,file_reserved)
+            VALUES({actor},{org},{day},{seconds},{bytes},{reserve},{fileBytes},{fileReserve})
             ON CONFLICT(actor,org,day) DO UPDATE SET seconds_used=rf_resource_usage.seconds_used+excluded.seconds_used,
-            relay_bytes=rf_resource_usage.relay_bytes+excluded.relay_bytes, reserved=rf_resource_usage.reserved+excluded.reserved
+            relay_bytes=rf_resource_usage.relay_bytes+excluded.relay_bytes, reserved=rf_resource_usage.reserved+excluded.reserved,
+            file_bytes=rf_resource_usage.file_bytes+excluded.file_bytes, file_reserved=rf_resource_usage.file_reserved+excluded.file_reserved
             """);
+        if (!string.IsNullOrEmpty(planId) && (seconds != 0 || bytes != 0 || fileBytes != 0))
+            Meter(db, actor, org, day, planId, Math.Max(0, seconds), Math.Max(0, bytes), Math.Max(0, fileBytes));
+    }
+
+    internal static void Meter(MasterDbContext db, string actor, string org, long day, string planId,
+        long seconds, long relayBytes, long fileBytes)
+    {
+        if (planId.Length == 0 || (seconds == 0 && relayBytes == 0 && fileBytes == 0)) return;
+        db.Database.ExecuteSql($"""
+            INSERT INTO rf_billing_meter(actor,org,day,plan_id,seconds,relay_bytes,file_bytes)
+            VALUES({actor},{org},{day},{planId},{seconds},{relayBytes},{fileBytes})
+            ON CONFLICT(actor,org,day,plan_id) DO UPDATE SET seconds=rf_billing_meter.seconds+excluded.seconds,
+            relay_bytes=rf_billing_meter.relay_bytes+excluded.relay_bytes, file_bytes=rf_billing_meter.file_bytes+excluded.file_bytes
+            """);
+    }
 
     private long Remaining(JsonObject policy, string actor, string org, long now,
         IEnumerable<(string Actor, string Org, long Day, long Used)> rows, bool relay)
@@ -196,13 +216,14 @@ public sealed partial class ResourceService
         foreach (var policy in new[] { outgoing, incoming }) end = Math.Min(end, Limit(policy, "nextChangeAt"));
         if (end <= now) throw Denied("duration");
         // Charge only the newly authorized part of overlapping signed leases.
+        string sessionPlan = outgoing["planId"]?.GetValue<string>() ?? "";
         for (long t = previous; t < end; )
         {
             long until = Math.Min(end, (Day(t) + 1) * 86400);
             long left = Remaining(outgoing, actor, org, t, rows.Select(r => (r.actor, r.org, r.day, r.seconds_used)), false);
             if (until - t > left) until = end = t + left;
             if (until == t) break;
-            Add(db, actor, org, Day(t), until - t, 0, 0);
+            Add(db, actor, org, Day(t), until - t, 0, 0, sessionPlan);
             rows.Add(new Usage { actor = actor, org = org, day = Day(t), seconds_used = until - t });
             t = until;
         }
@@ -353,7 +374,8 @@ public sealed partial class ResourceService
             var query = db.Database.SqlQuery<Usage>($"SELECT * FROM rf_resource_usage WHERE day >= {Day(now)-32}");
             var usage = (userId == null ? query : query.Where(r => r.actor == userId)).ToList().Select(r => new {
                 userId = r.actor, organization = r.org, date = DateTimeOffset.FromUnixTimeSeconds(r.day*86400).ToString("yyyy-MM-dd"),
-                seconds = r.seconds_used, relayBytes = r.relay_bytes, reservedBytes = r.reserved });
+                seconds = r.seconds_used, relayBytes = r.relay_bytes, reservedBytes = r.reserved,
+                fileBytes = r.file_bytes, fileReservedBytes = r.file_reserved });
             return new JsonObject { ["sessions"] = JsonSerializer.SerializeToNode(sessions), ["usage"] = JsonSerializer.SerializeToNode(usage) };
         });
         var deliveries = _account.Store.EnterpriseTransaction(db => db.Database.SqlQuery<DeliveryRow>($"SELECT * FROM rf_resource_deliveries" ).ToList());
@@ -361,6 +383,17 @@ public sealed partial class ResourceService
             .Where(p => userId == null || p.owner == userId)
             .Select(p => new { device = p.device, userId = p.owner, revision = p.revision, serial = p.revision.ToString(), sent = p.sent,
                 acknowledged = p.ack, status = p.status }));
+        var batches = _account.Store.EnterpriseTransaction(db => db.FileBatches.AsNoTracking().ToList());
+        data["batches"] = JsonSerializer.SerializeToNode(batches
+            .Where(b => userId == null || b.Owner == userId)
+            .OrderByDescending(b => b.Opened)
+            .Take(200)
+            .Select(b => new { id = b.Id, device = b.Device, userId = b.Owner, organization = b.Org,
+                direction = b.Direction == 0 ? "upload" : "download", state = b.State switch
+                {
+                    FileBatchOpen => "open", FileBatchActive => "active", FileBatchCompleted => "completed",
+                    FileBatchCancelled => "cancelled", _ => "failed",
+                }, declared = b.Declared, bytes = b.Bytes, opened = b.Opened, updated = b.Updated, closed = b.Closed }));
         return data;
     }
 }

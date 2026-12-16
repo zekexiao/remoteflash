@@ -80,6 +80,12 @@ def main(argv: list[str]) -> int:
             "CFBundleVersion": args.version,
             "LSMinimumSystemVersion": "14.0",
             "NSHighResolutionCapable": True,
+            "CFBundleURLTypes": [
+                {
+                    "CFBundleURLName": "com.remoteflash.avalonia",
+                    "CFBundleURLSchemes": ["remoteflash"],
+                }
+            ],
         }
         with (contents / "Info.plist").open("wb") as stream:
             plistlib.dump(plist, stream)

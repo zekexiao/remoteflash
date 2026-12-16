@@ -7,9 +7,13 @@ the devices they enrolled through a registration link and the sessions the
 control plane issued.
 """
 
+import base64
+import hashlib
 import json
+import os
 import secrets
 import socket
+import struct
 import time
 import urllib.error
 import urllib.request
@@ -75,6 +79,9 @@ def check_http_contract(admin, auth, user_id):
     bad_body = {"error": "bad_request", "message": "请求体过大或为空"}
     check("/api/audit", "POST", 401, b"unauthorized\n")
     check("/api/audit", "POST", 405, b"method not allowed\n", headers=auth)
+    check("/api/ws", "GET", 401, b"unauthorized\n")
+    check("/api/ws", "POST", 401, b"unauthorized\n")
+    check("/api/trends", "GET", 401, b"unauthorized\n")
     check("/api/forget-id", "POST", 400, bad_json, b"[]", auth)
     check("/api/forget-id", "POST", 400, bad_body, b" " * 4097, auth)
     check("/api/forget-id", "POST", 400, b"bad request\n", b'{"ID":"123456789","id":123456789}', auth)
@@ -106,6 +113,165 @@ def check_plan_assignment(events, user_id):
     assert any(plan["id"] == "pro" and plan["revision"] > 0 and plan["limits"]["relayVideoKbps"] == 20000
                for plan in assignment["plans"]), assignment
     return assignment
+
+
+class AdminWebSocket:
+    """Minimal RFC 6455 text client for the private console WebSocket."""
+
+    def __init__(self, port, protocols=(), origin=None, key_header=None):
+        self.sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+        nonce = base64.b64encode(os.urandom(16)).decode()
+        lines = [
+            "GET /api/ws HTTP/1.1",
+            f"Host: 127.0.0.1:{port}",
+            "Upgrade: websocket",
+            "Connection: Upgrade",
+            f"Sec-WebSocket-Key: {nonce}",
+            "Sec-WebSocket-Version: 13",
+        ]
+        if protocols:
+            lines.append("Sec-WebSocket-Protocol: " + ", ".join(protocols))
+        if origin:
+            lines.append("Origin: " + origin)
+        if key_header:
+            lines.append("X-Admin-Key: " + key_header)
+        self.sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
+        raw = b""
+        while b"\r\n\r\n" not in raw:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                break
+            raw += chunk
+        head, _, self.extra = raw.partition(b"\r\n\r\n")
+        self.head = head.decode("latin-1")
+        self.status = int(self.head.split(" ", 2)[1])
+        if self.status == 101:
+            expected = base64.b64encode(hashlib.sha1(
+                (nonce + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+            assert expected in self.head, self.head
+
+    def _read_exact(self, size):
+        if len(self.extra) >= size:
+            out, self.extra = self.extra[:size], self.extra[size:]
+            return out
+        data, self.extra = self.extra, b""
+        while len(data) < size:
+            chunk = self.sock.recv(size - len(data))
+            if not chunk:
+                raise EOFError("websocket closed")
+            data += chunk
+        return data
+
+    def recv_json(self, timeout=4):
+        self.sock.settimeout(timeout)
+        while True:
+            first, second = self._read_exact(2)
+            opcode = first & 0x0f
+            length = second & 0x7f
+            if length == 126:
+                length = struct.unpack(">H", self._read_exact(2))[0]
+            elif length == 127:
+                length = struct.unpack(">Q", self._read_exact(8))[0]
+            mask = self._read_exact(4) if second & 0x80 else None
+            payload = self._read_exact(length)
+            if mask:
+                payload = bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
+            if opcode == 1:
+                return json.loads(payload.decode())
+            if opcode == 8:
+                raise EOFError("websocket closed")
+            if opcode == 9:
+                continue
+
+    def close(self):
+        try:
+            mask = os.urandom(4)
+            self.sock.sendall(bytes([0x88, 0x80]) + mask)
+        except OSError:
+            pass
+        self.sock.close()
+
+
+def read_until(ws, predicate, timeout=5):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        message = ws.recv_json(max(0.1, deadline - time.monotonic()))
+        if predicate(message):
+            return message
+    raise AssertionError("websocket message did not arrive")
+
+
+def check_websocket(admin_port, customer, auth, user_id):
+    token = "rf-key." + base64.urlsafe_b64encode(b"admin-test").decode().rstrip("=")
+    # Cross-origin browser handshakes are rejected even with the admin key.
+    wrong_origin = AdminWebSocket(admin_port, protocols=("rf-admin", token), origin="https://evil.example")
+    try:
+        assert wrong_origin.status == 403, wrong_origin.head
+    finally:
+        wrong_origin.sock.close()
+    ws = AdminWebSocket(admin_port, protocols=("rf-admin", token), origin=f"http://127.0.0.1:{admin_port}")
+    assert ws.status == 101, ws.head
+    try:
+        hello = ws.recv_json()
+        assert hello["type"] == "hello" and "status" in hello and hello["status"]["bindings"] == 0, hello
+        assert "audit" in hello and "stats" in hello, hello
+        # An audited administrative action is pushed without waiting for a poll.
+        action = request("http://127.0.0.1:%d/v1/admin/users/%s/status" % (admin_port, user_id), "POST",
+                         {"status": "active"}, auth)
+        assert action[0] == 200, action
+        message = read_until(ws, lambda m: m.get("type") == "audit" and any(
+            e.get("detail") == f"status {user_id}=active" for e in m.get("events", [])))
+        assert any(e.get("id", 0) > 0 for e in message["events"]), message
+        status, _ = request("http://127.0.0.1:%d/api/forwarders/drain" % admin_port, "POST",
+                            {"endpoint": "127.0.0.1:47811", "draining": True}, auth)
+        assert status == 200
+        read_until(ws, lambda m: m.get("type") == "status" and
+                   "127.0.0.1:47811" in m.get("status", {}).get("drainingForwarders", []))
+        status, _ = request("http://127.0.0.1:%d/api/forwarders/drain" % admin_port, "POST",
+                            {"endpoint": "127.0.0.1:47811", "draining": False}, auth)
+        assert status == 200
+    finally:
+        ws.close()
+    status, _ = request(customer + "/api/ws")
+    assert status == 404, status
+
+
+def check_trends_and_billing(admin, customer, auth, user_id):
+    status, body = request(admin + "/api/trends?days=7", header=auth)
+    assert status == 200 and len(body["buckets"]) == 7, body
+    assert body["timezone"] == "UTC" and body["semantics"]["relayBytes"], body
+    today = body["buckets"][-1]
+    assert today["users"] >= 0 and today["failedLogins"] >= 1 and today["blockedLogins"] >= 1, today
+    status, body = request(customer + "/api/trends", header=auth)
+    assert status == 404, status
+
+    rates = {"currency": "usd", "plans": {"free": {
+        "dailySubscriptionMicros": 0, "sessionSecondMicros": 0, "relayByteMicros": 0, "fileByteMicros": 0}}}
+    status, _ = request(admin + "/v1/admin/billing/rates", "POST", rates)
+    assert status == 403, status
+    status, saved = request(admin + "/v1/admin/billing/rates", "POST", rates, auth)
+    assert status == 200 and saved["currency"] == "USD" and saved["configured"], saved
+    status, loaded = request(admin + "/v1/admin/billing/rates", header=auth)
+    assert status == 200 and loaded["plans"]["free"]["sessionSecondMicros"] == 0, loaded
+    now = int(time.time())
+    day = now // 86400
+    period = {"userId": user_id, "periodStart": (day - 1) * 86400, "periodEnd": day * 86400}
+    status, first = request(admin + "/v1/admin/billing/statements", "POST", period, auth)
+    assert status == 200 and first["currency"] == "USD" and first["status"] == "open", first
+    status, again = request(admin + "/v1/admin/billing/statements", "POST", period, auth)
+    assert status == 200 and again["id"] == first["id"] and again["amountMicros"] == first["amountMicros"], again
+    settle = {"externalRef": "admin-e2e-pay-1", "currency": "USD", "amountMicros": first["amountMicros"]}
+    status, wrong = request(admin + f"/v1/admin/billing/statements/{first['id']}/settle", "POST",
+                            {**settle, "amountMicros": settle["amountMicros"] + 1}, auth)
+    assert status == 409, (status, wrong)
+    status, settled = request(admin + f"/v1/admin/billing/statements/{first['id']}/settle", "POST", settle, auth)
+    assert status == 200 and settled["status"] == "settled" and settled["externalRef"] == settle["externalRef"], settled
+    status, replay = request(admin + f"/v1/admin/billing/statements/{first['id']}/settle", "POST", settle, auth)
+    assert status == 200 and replay["settledAt"] == settled["settledAt"], replay
+    status, listed = request(admin + "/v1/admin/billing/statements?userId=" + user_id, header=auth)
+    assert status == 200 and any(row["id"] == first["id"] for row in listed["statements"]), listed
+    status, _ = request(admin + "/v1/admin/billing/statements", "POST", period)
+    assert status == 403, status
 
 
 def main() -> int:
@@ -152,6 +318,7 @@ def main() -> int:
         device_id, cert, _ = account.enroll(identity.public)
         assert len(cert) == 138 and cert[0] == 2, 'expected a v2 identity-only certificate'
         check_http_contract(admin, auth, user_id)
+        check_websocket(admin_port, customer, auth, user_id)
 
         base = MAGIC + bytes([REGISTER]) + device_id.encode() + identity.public
         ack_header = MAGIC + bytes([REGISTER_ACK])
@@ -222,6 +389,7 @@ def main() -> int:
         assert status == 429, status
         status = sign_in_attempt(customer, email, "password123")
         assert status == 429, status
+        check_trends_and_billing(admin, customer, auth, user_id)
 
         status, _ = request(admin + f"/v1/admin/users/{user_id}/status", "POST",
                             {"status": "disabled"}, auth)

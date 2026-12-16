@@ -227,6 +227,89 @@ public sealed class StoreTests : IDisposable
     }
 
     [PostgresFact]
+    public void PostgresStandbyTakesOverGracefullyAndFencesStaleLease()
+    {
+        Postgres.WithSchema(options =>
+        {
+            using var leader = Store.OpenPostgres(options.ConnectionString, "pg-standby");
+            leader.SaveBinding("123456789", Binding("1"));
+            string oldOwner = leader.LeaderOwner;
+            long oldEpoch = leader.LeaderEpoch;
+            using var firstCancel = new CancellationTokenSource();
+            Task<Store> waiting = Task.Run(() => Store.OpenPostgres(options.ConnectionString, "pg-standby",
+                waitForLeadership: true, firstCancel.Token));
+            Thread.Sleep(400);
+            Assert.False(waiting.IsCompleted);
+            leader.Dispose();
+            Assert.True(waiting.Wait(TimeSpan.FromSeconds(10)));
+            using Store standby = waiting.Result;
+            Assert.NotEqual(oldOwner, standby.LeaderOwner);
+            Assert.True(standby.LeaderEpoch > oldEpoch);
+            Assert.Equal(Binding("1"), standby.LoadBindings()["123456789"]);
+            Assert.Throws<LeaderLostException>(() => leader.SaveBinding("123456789", Binding("2")));
+
+            using var secondCancel = new CancellationTokenSource();
+            Task<Store> second = Task.Run(() => Store.OpenPostgres(options.ConnectionString, "pg-standby",
+                waitForLeadership: true, secondCancel.Token));
+            Thread.Sleep(400);
+            Assert.False(second.IsCompleted);
+            using (var admin = new NpgsqlConnection(options.ConnectionString))
+            {
+                admin.Open();
+                using var command = admin.CreateCommand();
+                command.CommandText = "UPDATE rf_leader_lease SET owner='other-owner' WHERE singleton=TRUE";
+                Assert.Equal(1, command.ExecuteNonQuery());
+            }
+            Assert.Throws<LeaderLostException>(() => standby.SaveBinding("123456789", Binding("2")));
+            secondCancel.Cancel();
+            var cancelled = Record.Exception(() => second.GetAwaiter().GetResult());
+            Assert.IsAssignableFrom<OperationCanceledException>(cancelled);
+            standby.Dispose();
+            using var reopened = Store.OpenPostgres(options.ConnectionString, "pg-standby");
+            Assert.Equal(Binding("1"), reopened.LoadBindings()["123456789"]);
+        });
+    }
+
+    [PostgresFact]
+    public void PostgresConnectionTerminationLetsStandbyTakeOverAndFencesOldLeader()
+    {
+        Postgres.WithSchema(options =>
+        {
+            options.ApplicationName = "rf-fence-" + Guid.NewGuid().ToString("N")[..12];
+            using var leader = Store.OpenPostgres(options.ConnectionString, "pg-fence");
+            leader.SaveBinding("123456789", Binding("1"));
+            string oldOwner = leader.LeaderOwner;
+            long oldEpoch = leader.LeaderEpoch;
+            using var cancel = new CancellationTokenSource();
+            Task<Store> waiting = Task.Run(() => Store.OpenPostgres(options.ConnectionString, "pg-fence",
+                waitForLeadership: true, cancel.Token));
+            Thread.Sleep(400);
+            Assert.False(waiting.IsCompleted);
+            // Kill the old leader's deployment-lock backend without closing the
+            // process. The standby can now acquire the advisory lock.
+            using (var admin = new NpgsqlConnection(Environment.GetEnvironmentVariable("REMOTEFLASH_TEST_POSTGRES")!))
+            {
+                admin.Open();
+                using var kill = admin.CreateCommand();
+                kill.CommandText = "SELECT pg_terminate_backend(pid) FROM pg_stat_activity " +
+                                   "WHERE datname=current_database() AND application_name=@name";
+                kill.Parameters.AddWithValue("name", options.ApplicationName);
+                kill.ExecuteNonQuery();
+            }
+            Assert.True(waiting.Wait(TimeSpan.FromSeconds(10)));
+            using Store standby = waiting.Result;
+            Assert.NotEqual(oldOwner, standby.LeaderOwner);
+            Assert.True(standby.LeaderEpoch > oldEpoch);
+            Assert.Equal(Binding("1"), standby.LoadBindings()["123456789"]);
+            // The old process still has its Store, but every write transaction
+            // checks the new owner in rf_leader_lease and is fenced out.
+            Assert.Throws<LeaderLostException>(() => leader.SaveBinding("123456789", Binding("2")));
+            standby.SaveBinding("123456789", Binding("3"));
+            Assert.Equal(Binding("3"), standby.LoadBindings()["123456789"]);
+        });
+    }
+
+    [PostgresFact]
     public void PostgresHealthReportsAndRecoversFromDroppedConnection()
     {
         Postgres.WithSchema(options =>

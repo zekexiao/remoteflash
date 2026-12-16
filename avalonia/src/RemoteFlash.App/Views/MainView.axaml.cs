@@ -8,6 +8,7 @@ using Avalonia.Interactivity;
 using Avalonia.Platform;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using RemoteFlash.App.Services;
 using RemoteFlash.App.ViewModels;
 
 namespace RemoteFlash.App.Views;
@@ -249,5 +250,31 @@ public partial class MainView : UserControl
         }
         if (!vm.ApplyShareLink(text))
             vm.SheetError = Strings.ClipboardLinkInvalid;
+    }
+
+    private async void ScanQrCode_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not { } vm)
+            return;
+        byte[]? image;
+        try
+        {
+            image = await QrCodeScanner.PickImageAsync(TopLevel.GetTopLevel(this));
+        }
+        catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            vm.SheetError = Strings.QrCodeNoResult;
+            return;
+        }
+        if (image is null)
+            return;
+        string? text = QrCodeScanner.Decode(image);
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            vm.SheetError = Strings.QrCodeNoResult;
+            return;
+        }
+        if (!vm.ApplyIncomingLink(text))
+            vm.SheetError = Strings.QrCodeInvalidLink;
     }
 }

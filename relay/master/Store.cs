@@ -29,9 +29,10 @@ namespace Remoteflash.Master;
 public sealed class Store : IDisposable
 {
     /// <summary>
-    /// Version 3 persists lease billing and host confirmation across restarts.
+    /// Version 4 persists administrator metrics, account-wide file batches,
+    /// the billing meter/statements and the leader lease fence.
     /// </summary>
-    public const int SchemaVersion = 3;
+    public const int SchemaVersion = 4;
 
     private readonly object _gate = new();
     private Action<MasterDbContext>? _planAudit;
@@ -50,6 +51,10 @@ public sealed class Store : IDisposable
     private readonly DbContextOptions<MasterDbContext> _options;
     private readonly IDeploymentLock _deploymentLock;
     private readonly string _label;
+    private readonly string _leaderOwner = Guid.NewGuid().ToString("N");
+    private bool _readOnly;
+    private bool _disposed;
+    private long _leaderEpoch;
 
     private Store(DbContextOptions<MasterDbContext> options, IDeploymentLock deploymentLock, string label)
     {
@@ -58,10 +63,15 @@ public sealed class Store : IDisposable
         _label = label;
     }
 
+    public string LeaderOwner => _leaderOwner;
+    public long LeaderEpoch => _leaderEpoch;
+    public bool IsReadOnly => _readOnly;
+
     /// <summary>What the master logs as the database it runs on.</summary>
     public string Path => _label;
 
-    public static Store OpenPostgres(string connectionString, string deploymentId)
+    public static Store OpenPostgres(string connectionString, string deploymentId,
+        bool waitForLeadership = false, CancellationToken cancellationToken = default)
     {
         // One connection per operation, no pool: the master is a low rate
         // single writer, and a pooled connection that a server restart killed
@@ -74,33 +84,66 @@ public sealed class Store : IDisposable
         // Resolve the same unqualified marker that EF reads. Pin every subsequent
         // connection (including the advisory lock) to that schema alone, so an
         // earlier search_path entry cannot shadow individual deployment tables.
-        string schema;
-        int[] lockKeys;
-        using (var connection = new NpgsqlConnection(builder.ConnectionString))
+        string? schema = null;
+        int[] lockKeys = [];
+        while (true)
         {
-            connection.Open();
-            using var resolve = connection.CreateCommand();
-            resolve.CommandText = """
-                SELECT deployment_schema, pg_catalog.hashtext(deployment_schema), pg_catalog.hashtext(current_schema())
-                FROM (SELECT COALESCE((SELECT n.nspname FROM pg_catalog.pg_class AS c
-                    JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
-                    WHERE c.oid = pg_catalog.to_regclass('remoteflash_deployment')), current_schema()) AS deployment_schema) AS resolved
-                """;
-            using var reader = resolve.ExecuteReader();
-            if (!reader.Read() || reader.IsDBNull(0) || reader.IsDBNull(2))
-                throw new InvalidOperationException("No usable PostgreSQL schema");
-            schema = reader.GetString(0);
-            // Older masters locked the first schema on the original search path.
-            // Order and deduplicate actual advisory keys, including hash collisions.
-            lockKeys = new[] { reader.GetInt32(1), reader.GetInt32(2) }.Distinct().Order().ToArray();
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                using var connection = new NpgsqlConnection(builder.ConnectionString);
+                connection.Open();
+                using var resolve = connection.CreateCommand();
+                resolve.CommandText = """
+                    SELECT deployment_schema, pg_catalog.hashtext(deployment_schema), pg_catalog.hashtext(current_schema())
+                    FROM (SELECT COALESCE((SELECT n.nspname FROM pg_catalog.pg_class AS c
+                        JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+                        WHERE c.oid = pg_catalog.to_regclass('remoteflash_deployment')), current_schema()) AS deployment_schema) AS resolved
+                    """;
+                using var reader = resolve.ExecuteReader();
+                if (!reader.Read() || reader.IsDBNull(0) || reader.IsDBNull(2))
+                    throw new InvalidOperationException("No usable PostgreSQL schema");
+                schema = reader.GetString(0);
+                // Older masters locked the first schema on the original search path.
+                // Order and deduplicate actual advisory keys, including hash collisions.
+                lockKeys = new[] { reader.GetInt32(1), reader.GetInt32(2) }.Distinct().Order().ToArray();
+                break;
+            }
+            catch (Exception error) when (waitForLeadership && error is NpgsqlException or TimeoutException or IOException or SocketException)
+            {
+                Log.Warn("standby database unavailable, retrying", ("error", error.Message));
+                Thread.Sleep(500);
+            }
         }
         using var identifiers = new NpgsqlCommandBuilder();
-        builder.SearchPath = identifiers.QuoteIdentifier(schema);
+        builder.SearchPath = identifiers.QuoteIdentifier(schema!);
         var options = new DbContextOptionsBuilder<MasterDbContext>().UseNpgsql(builder.ConnectionString).Options;
-        return Open(options, new PostgresDeploymentLock(builder.ConnectionString, schema, lockKeys), "PostgreSQL", deploymentId);
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            PostgresDeploymentLock? deploymentLock = null;
+            try
+            {
+                deploymentLock = new PostgresDeploymentLock(builder.ConnectionString, schema!, lockKeys);
+                return Open(options, deploymentLock, "PostgreSQL", deploymentId);
+            }
+            catch (InvalidOperationException error) when (waitForLeadership &&
+                error.Message.StartsWith("another master holds the PostgreSQL deployment lock", StringComparison.Ordinal))
+            {
+                deploymentLock?.Dispose();
+                Log.Info("standby waiting for the PostgreSQL deployment lock", ("deployment", deploymentId));
+                cancellationToken.WaitHandle.WaitOne(250);
+            }
+            catch
+            {
+                deploymentLock?.Dispose();
+                throw;
+            }
+        }
     }
 
-    public static Store OpenSqlite(string path, string deploymentId)
+    public static Store OpenSqlite(string path, string deploymentId,
+        bool waitForLeadership = false, CancellationToken cancellationToken = default)
     {
         string full = System.IO.Path.GetFullPath(path);
         string? directory = System.IO.Path.GetDirectoryName(full);
@@ -118,7 +161,33 @@ public sealed class Store : IDisposable
             ForeignKeys = true,
         };
         var options = new DbContextOptionsBuilder<MasterDbContext>().UseSqlite(builder.ConnectionString).Options;
-        return Open(options, new SqliteDeploymentLock(full), "SQLite", deploymentId);
+        bool logged = false;
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            SqliteDeploymentLock? deploymentLock = null;
+            try
+            {
+                deploymentLock = new SqliteDeploymentLock(full);
+                return Open(options, deploymentLock, "SQLite", deploymentId);
+            }
+            catch (InvalidOperationException error) when (waitForLeadership &&
+                error.Message.StartsWith("another master holds the SQLite deployment lock", StringComparison.Ordinal))
+            {
+                deploymentLock?.Dispose();
+                if (!logged)
+                {
+                    logged = true;
+                    Log.Info("standby waiting for the SQLite deployment lock", ("deployment", deploymentId));
+                }
+                cancellationToken.WaitHandle.WaitOne(250);
+            }
+            catch
+            {
+                deploymentLock?.Dispose();
+                throw;
+            }
+        }
     }
 
     /// <summary>
@@ -162,7 +231,11 @@ public sealed class Store : IDisposable
                     ? "SELECT name AS \"Value\" FROM main.sqlite_schema WHERE type='table'"
                     : "SELECT tablename::text AS \"Value\" FROM pg_catalog.pg_tables WHERE schemaname=current_schema()")
                     .ToHashSet(StringComparer.Ordinal);
-                if (marker.SchemaVersion < SchemaVersion || !tables.Contains("rf_resource_usage") || !tables.Contains("rf_resource_deliveries"))
+                if (marker.SchemaVersion < SchemaVersion || !tables.Contains("rf_resource_usage") ||
+                    !tables.Contains("rf_resource_deliveries") || !tables.Contains("rf_leader_lease") ||
+                    !tables.Contains("rf_login_metrics") || !tables.Contains("rf_file_batches") ||
+                    !tables.Contains("rf_billing_meter") || !tables.Contains("rf_billing_subscription_days") ||
+                    !tables.Contains("rf_billing_statements") || !tables.Contains("rf_billing_config"))
                 {
                     using var upgrade = context.Database.BeginTransaction();
                     if (!tables.Contains("rf_resource_usage"))
@@ -170,8 +243,17 @@ public sealed class Store : IDisposable
                             CREATE TABLE rf_resource_usage (
                                 actor TEXT NOT NULL, org TEXT NOT NULL, day BIGINT NOT NULL,
                                 seconds_used BIGINT NOT NULL, relay_bytes BIGINT NOT NULL, reserved BIGINT NOT NULL,
+                                file_bytes BIGINT NOT NULL DEFAULT 0, file_reserved BIGINT NOT NULL DEFAULT 0,
                                 PRIMARY KEY(actor, org, day))
                             """);
+                    else
+                    {
+                        var usageColumns = Columns(context, "rf_resource_usage");
+                        if (!usageColumns.Contains("file_bytes"))
+                            context.Database.ExecuteSqlRaw("ALTER TABLE rf_resource_usage ADD COLUMN file_bytes BIGINT NOT NULL DEFAULT 0");
+                        if (!usageColumns.Contains("file_reserved"))
+                            context.Database.ExecuteSqlRaw("ALTER TABLE rf_resource_usage ADD COLUMN file_reserved BIGINT NOT NULL DEFAULT 0");
+                    }
                     if (!tables.Contains("rf_resource_deliveries"))
                         context.Database.ExecuteSqlRaw("""
                             CREATE TABLE rf_resource_deliveries (
@@ -200,8 +282,10 @@ public sealed class Store : IDisposable
                         }
                         if (!columns.Contains("host_ended"))
                             context.Database.ExecuteSqlRaw("ALTER TABLE enterprise_session_leases ADD COLUMN host_ended BOOLEAN NOT NULL DEFAULT FALSE");
-                        context.Deployments.ExecuteUpdate(set => set.SetProperty(row => row.SchemaVersion, SchemaVersion));
                     }
+                    CreateV4Tables(context, tables);
+                    if (marker.SchemaVersion < SchemaVersion)
+                        context.Deployments.ExecuteUpdate(set => set.SetProperty(row => row.SchemaVersion, SchemaVersion));
                     upgrade.Commit();
                 }
             }
@@ -227,13 +311,97 @@ public sealed class Store : IDisposable
                     CREATE TABLE auth_entries (
                         entry_key text PRIMARY KEY, entry_value text NOT NULL, expires bigint NOT NULL)
                     """);
-            return new Store(options, deploymentLock, label);
+            var store = new Store(options, deploymentLock, label);
+            store._readOnly = context.Database.IsNpgsql() && context.Database
+                .SqlQueryRaw<string>("SELECT current_setting('transaction_read_only') AS \"Value\"").Single() == "on";
+            if (!store._readOnly)
+            {
+                using var leaseTransaction = context.Database.BeginTransaction();
+                LeaderLeaseRow? lease = context.LeaderLeases.SingleOrDefault();
+                if (lease is null)
+                {
+                    lease = new LeaderLeaseRow { Singleton = true, Owner = store._leaderOwner, Epoch = 1 };
+                    context.LeaderLeases.Add(lease);
+                }
+                else
+                {
+                    lease.Owner = store._leaderOwner;
+                    lease.Epoch++;
+                }
+                context.SaveChanges();
+                leaseTransaction.Commit();
+                store._leaderEpoch = lease.Epoch;
+            }
+            return store;
         }
         catch
         {
             deploymentLock.Dispose();
             throw;
         }
+    }
+
+    private static HashSet<string> Columns(MasterDbContext context, string table) =>
+        context.Database.SqlQueryRaw<string>(context.Database.IsSqlite()
+            ? $"SELECT name AS \"Value\" FROM pragma_table_info('{table}')"
+            : $"SELECT column_name::text AS \"Value\" FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='{table}'")
+            .ToHashSet(StringComparer.Ordinal);
+
+    private static void CreateV4Tables(MasterDbContext context, HashSet<string> tables)
+    {
+        if (!tables.Contains("rf_leader_lease"))
+            context.Database.ExecuteSqlRaw("""
+                CREATE TABLE rf_leader_lease (
+                    singleton BOOLEAN NOT NULL PRIMARY KEY CHECK(singleton),
+                    owner TEXT NOT NULL, epoch BIGINT NOT NULL)
+                """);
+        if (!tables.Contains("rf_login_metrics"))
+            context.Database.ExecuteSqlRaw("""
+                CREATE TABLE rf_login_metrics (
+                    day BIGINT NOT NULL PRIMARY KEY,
+                    failures BIGINT NOT NULL, blocks BIGINT NOT NULL)
+                """);
+        if (!tables.Contains("rf_file_batches"))
+        {
+            context.Database.ExecuteSqlRaw("""
+                CREATE TABLE rf_file_batches (
+                    id TEXT NOT NULL PRIMARY KEY, device TEXT NOT NULL, owner TEXT NOT NULL, org TEXT NOT NULL,
+                    direction INTEGER NOT NULL, state INTEGER NOT NULL, declared BIGINT NOT NULL,
+                    bytes BIGINT NOT NULL, opened BIGINT NOT NULL, updated BIGINT NOT NULL, closed BIGINT NULL)
+                """);
+            context.Database.ExecuteSqlRaw("CREATE INDEX IF NOT EXISTS rf_file_batches_device ON rf_file_batches(device, state)");
+        }
+        if (!tables.Contains("rf_billing_meter"))
+            context.Database.ExecuteSqlRaw("""
+                CREATE TABLE rf_billing_meter (
+                    actor TEXT NOT NULL, org TEXT NOT NULL, day BIGINT NOT NULL, plan_id TEXT NOT NULL,
+                    seconds BIGINT NOT NULL, relay_bytes BIGINT NOT NULL, file_bytes BIGINT NOT NULL,
+                    PRIMARY KEY(actor, org, day, plan_id))
+                """);
+        if (!tables.Contains("rf_billing_subscription_days"))
+            context.Database.ExecuteSqlRaw("""
+                CREATE TABLE rf_billing_subscription_days (
+                    user_id TEXT NOT NULL, day BIGINT NOT NULL, plan_id TEXT NOT NULL,
+                    PRIMARY KEY(user_id, day))
+                """);
+        if (!tables.Contains("rf_billing_statements"))
+        {
+            context.Database.ExecuteSqlRaw("""
+                CREATE TABLE rf_billing_statements (
+                    id TEXT NOT NULL PRIMARY KEY, user_id TEXT NOT NULL, org TEXT NOT NULL,
+                    period_start BIGINT NOT NULL, period_end BIGINT NOT NULL, currency TEXT NOT NULL,
+                    amount_micros BIGINT NOT NULL, status TEXT NOT NULL, external_ref TEXT NULL,
+                    settled_at BIGINT NULL, created_at BIGINT NOT NULL, lines_json TEXT NOT NULL)
+                """);
+            context.Database.ExecuteSqlRaw("CREATE UNIQUE INDEX IF NOT EXISTS rf_billing_statements_period ON rf_billing_statements(user_id, period_start, period_end)");
+            context.Database.ExecuteSqlRaw("CREATE UNIQUE INDEX IF NOT EXISTS rf_billing_statements_external ON rf_billing_statements(currency, external_ref)");
+        }
+        if (!tables.Contains("rf_billing_config"))
+            context.Database.ExecuteSqlRaw("""
+                CREATE TABLE rf_billing_config (
+                    singleton BOOLEAN NOT NULL PRIMARY KEY CHECK(singleton),
+                    json TEXT NOT NULL)
+                """);
     }
 
     private static bool EnsureDeploymentCreated(MasterDbContext context)
@@ -271,8 +439,10 @@ public sealed class Store : IDisposable
     {
         lock (_gate)
         {
+            if (_disposed) throw new LeaderLostException("The master no longer holds leadership");
             using var context = new MasterDbContext(_options);
             using var transaction = context.Database.BeginTransaction();
+            RequireLeader(context);
             T result = operation(context);
             context.SaveChanges();
             if (planCommit && _planAudit != null)
@@ -287,10 +457,27 @@ public sealed class Store : IDisposable
         }
     }
 
+    /// <summary>
+    /// Fences every write transaction against a previous leader. The lease row
+    /// is locked in the transaction; a new leader replaces its owner only
+    /// after acquiring the deployment lock, so an old process whose lock
+    /// connection died can no longer commit writes.
+    /// </summary>
+    private void RequireLeader(MasterDbContext context)
+    {
+        if (_readOnly) return;
+        string? owner = context.Database.IsNpgsql()
+            ? context.Database.SqlQueryRaw<string>("SELECT owner AS \"Value\" FROM rf_leader_lease WHERE singleton=TRUE FOR UPDATE").SingleOrDefault()
+            : context.Database.SqlQueryRaw<string>("SELECT owner AS \"Value\" FROM rf_leader_lease WHERE singleton=1").SingleOrDefault();
+        if (owner != _leaderOwner)
+            throw new LeaderLostException("The master no longer holds leadership");
+    }
+
     public void Dispose()
     {
         lock (_gate)
         {
+            _disposed = true;
             _deploymentLock.Dispose();
         }
     }
@@ -317,36 +504,34 @@ public sealed class Store : IDisposable
 
     public void SaveBinding(string id, ReadOnlySpan<byte> key)
     {
-        lock (_gate)
+        byte[] value = key.ToArray();
+        Transaction(db =>
         {
-            using var context = new MasterDbContext(_options);
-            byte[] value = key.ToArray();
-            HostBindingRow? row = context.HostBindings.SingleOrDefault(binding => binding.Id == id);
+            HostBindingRow? row = db.HostBindings.SingleOrDefault(binding => binding.Id == id);
             if (row is null)
             {
-                context.HostBindings.Add(new HostBindingRow { Id = id, HostKey = value });
+                db.HostBindings.Add(new HostBindingRow { Id = id, HostKey = value });
             }
             else
             {
                 row.HostKey = value;
             }
-            context.SaveChanges();
-        }
+            return true;
+        }, planCommit: false);
     }
 
     public void DeleteBinding(string id)
     {
-        lock (_gate)
+        Transaction(db =>
         {
-            using var context = new MasterDbContext(_options);
-            HostBindingRow? row = context.HostBindings.SingleOrDefault(binding => binding.Id == id);
+            HostBindingRow? row = db.HostBindings.SingleOrDefault(binding => binding.Id == id);
             if (row is null)
             {
-                return;
+                return false;
             }
-            context.HostBindings.Remove(row);
-            context.SaveChanges();
-        }
+            db.HostBindings.Remove(row);
+            return true;
+        }, planCommit: false);
     }
 
     // -------------------------------------------------------- forwarder drains
@@ -362,30 +547,26 @@ public sealed class Store : IDisposable
         }
     }
 
-    public void SetForwarderDrain(string endpoint, bool draining)
+    public void SetForwarderDrain(string endpoint, bool draining) => Transaction(db =>
     {
-        lock (_gate)
+        ForwarderDrainRow? row = db.ForwarderDrains.SingleOrDefault(entry => entry.Endpoint == endpoint);
+        if (draining)
         {
-            using var context = new MasterDbContext(_options);
-            ForwarderDrainRow? row = context.ForwarderDrains.SingleOrDefault(entry => entry.Endpoint == endpoint);
-            if (draining)
+            if (row is null)
             {
-                if (row is null)
-                {
-                    context.ForwarderDrains.Add(new ForwarderDrainRow { Endpoint = endpoint });
-                }
+                db.ForwarderDrains.Add(new ForwarderDrainRow { Endpoint = endpoint });
             }
-            else if (row is not null)
-            {
-                context.ForwarderDrains.Remove(row);
-            }
-            else
-            {
-                return;
-            }
-            context.SaveChanges();
         }
-    }
+        else if (row is not null)
+        {
+            db.ForwarderDrains.Remove(row);
+        }
+        else
+        {
+            return false;
+        }
+        return true;
+    }, planCommit: false);
 
     // ------------------------------------------------------------------ health
 
@@ -403,6 +584,10 @@ public sealed class Store : IDisposable
         }
         try
         {
+            if (_disposed)
+            {
+                return "master is disposed";
+            }
             string? error = _deploymentLock.Check();
             if (error is not null)
             {
@@ -489,55 +674,57 @@ public sealed class Store : IDisposable
     /// Rewrites the four account tables from the in-memory snapshot, so every
     /// account mutation is all-or-nothing.
     /// </summary>
-    public void SaveAccount(AccountData data)
+    public void SaveAccount(AccountData data) => Transaction(context =>
     {
-        lock (_gate)
-        {
-            using var context = new MasterDbContext(_options);
-            using var transaction = context.Database.BeginTransaction();
-            context.Sessions.ExecuteDelete();
-            context.Devices.ExecuteDelete();
-            context.Revocations.ExecuteDelete();
-            context.Users.ExecuteDelete();
+        context.Sessions.ExecuteDelete();
+        context.Devices.ExecuteDelete();
+        context.Revocations.ExecuteDelete();
+        context.Users.ExecuteDelete();
 
-            context.Users.AddRange(data.Users.Values.Select(user => new UserRow
-            {
-                Id = user.Id,
-                Email = user.Email,
-                PasswordSalt = user.PasswordSalt,
-                PasswordHash = user.PasswordHash,
-                PasswordIterations = user.PasswordIterations,
-                TenantId = user.TenantId,
-                Plan = user.Plan,
-                CreatedAt = user.CreatedAt,
-                Status = user.Status,
-            }));
-            context.Sessions.AddRange(data.Sessions.Select(entry => new SessionRow
-            {
-                TokenHash = entry.Key,
-                UserId = entry.Value.UserId,
-                CreatedAt = entry.Value.CreatedAt,
-                ExpiresAt = entry.Value.ExpiresAt,
-            }));
-            context.Devices.AddRange(data.Devices.Values.Select(device => new DeviceRow
-            {
-                DeviceId = device.DeviceId,
-                HostKey = device.HostKey,
-                UserId = device.UserId,
-                Name = device.Name,
-                RefreshHash = device.RefreshHash,
-                CreatedAt = device.CreatedAt,
-                LastSeen = device.LastSeen,
-            }));
-            context.Revocations.AddRange(RevocationRows("device", data.RevokedDevices)
-                .Concat(RevocationRows("tenant", data.RevokedTenants)));
-            context.SaveChanges();
-            transaction.Commit();
-        }
-    }
+        context.Users.AddRange(data.Users.Values.Select(user => new UserRow
+        {
+            Id = user.Id,
+            Email = user.Email,
+            PasswordSalt = user.PasswordSalt,
+            PasswordHash = user.PasswordHash,
+            PasswordIterations = user.PasswordIterations,
+            TenantId = user.TenantId,
+            Plan = user.Plan,
+            CreatedAt = user.CreatedAt,
+            Status = user.Status,
+        }));
+        context.Sessions.AddRange(data.Sessions.Select(entry => new SessionRow
+        {
+            TokenHash = entry.Key,
+            UserId = entry.Value.UserId,
+            CreatedAt = entry.Value.CreatedAt,
+            ExpiresAt = entry.Value.ExpiresAt,
+        }));
+        context.Devices.AddRange(data.Devices.Values.Select(device => new DeviceRow
+        {
+            DeviceId = device.DeviceId,
+            HostKey = device.HostKey,
+            UserId = device.UserId,
+            Name = device.Name,
+            RefreshHash = device.RefreshHash,
+            CreatedAt = device.CreatedAt,
+            LastSeen = device.LastSeen,
+        }));
+        context.Revocations.AddRange(RevocationRows("device", data.RevokedDevices)
+            .Concat(RevocationRows("tenant", data.RevokedTenants)));
+        return true;
+    }, planCommit: false);
 
     internal void DeleteAccountDevice(string id, long cutoff) => EnterpriseTransaction(db =>
     {
+        var openBatches = db.FileBatches.Where(b => b.Device == id && b.State < ResourceService.FileBatchCompleted).ToList();
+        foreach (var batch in openBatches)
+        {
+            long release = batch.Declared - batch.Bytes;
+            if (release > 0)
+                db.Database.ExecuteSql($"UPDATE rf_resource_usage SET file_reserved = CASE WHEN file_reserved >= {release} THEN file_reserved - {release} ELSE 0 END WHERE actor={batch.Owner} AND org={batch.Org} AND day={batch.Opened / 86400}");
+        }
+        db.FileBatches.Where(b => b.Device == id).ExecuteDelete();
         db.Devices.Where(d => d.DeviceId == id).ExecuteDelete();
         db.DeviceAccess.Where(d => d.Device == id).ExecuteDelete();
         db.DeviceControls.Where(d => d.Device == id).ExecuteDelete();
@@ -576,22 +763,30 @@ public sealed class Store : IDisposable
 
     // ------------------------------------------------------------------- audit
 
-    public void AddAudit(AuditEvent entry)
+    public void AddAudit(AuditEvent entry) => Transaction(context =>
     {
-        lock (_gate)
+        var row = new AuditEventRow
         {
-            using var context = new MasterDbContext(_options);
-            context.AuditEvents.Add(new AuditEventRow
-            {
-                Time = entry.Time,
-                Kind = entry.Kind,
-                Actor = entry.Actor,
-                Detail = entry.Detail,
-                Remote = entry.Remote,
-            });
-            context.SaveChanges();
-        }
-    }
+            Time = entry.Time,
+            Kind = entry.Kind,
+            Actor = entry.Actor,
+            Detail = entry.Detail,
+            Remote = entry.Remote,
+        };
+        context.AuditEvents.Add(row);
+        long day = entry.Time <= 0 ? DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 86400 : entry.Time / 86400;
+        if (entry.Kind == "login_fail")
+            context.Database.ExecuteSqlRaw(
+                "INSERT INTO rf_login_metrics(day,failures,blocks) VALUES ({0},1,0) ON CONFLICT(day) DO UPDATE SET failures=rf_login_metrics.failures+1",
+                day);
+        else if (entry.Kind == "login_blocked")
+            context.Database.ExecuteSqlRaw(
+                "INSERT INTO rf_login_metrics(day,failures,blocks) VALUES ({0},0,1) ON CONFLICT(day) DO UPDATE SET blocks=rf_login_metrics.blocks+1",
+                day);
+        context.SaveChanges();
+        entry.Id = row.Id;
+        return true;
+    }, planCommit: false);
 
     public int AuditCount()
     {
@@ -603,21 +798,42 @@ public sealed class Store : IDisposable
     }
 
     /// <summary>Keeps the newest <paramref name="keep"/> events.</summary>
-    public void PruneAudit(int keep)
+    public void PruneAudit(int keep) => Transaction(context =>
     {
+        long? cutoff = context.AuditEvents.AsNoTracking()
+            .OrderByDescending(row => row.Id)
+            .Skip(keep)
+            .Select(row => (long?)row.Id)
+            .FirstOrDefault();
+        if (cutoff is null)
+        {
+            return false;
+        }
+        context.AuditEvents.Where(row => row.Id <= cutoff).ExecuteDelete();
+        return true;
+    }, planCommit: false);
+
+    public List<AuditEvent> RecentAuditAfter(long afterId, int limit)
+    {
+        limit = Math.Clamp(limit, 1, 1000);
         lock (_gate)
         {
             using var context = new MasterDbContext(_options);
-            long? cutoff = context.AuditEvents.AsNoTracking()
-                .OrderByDescending(row => row.Id)
-                .Skip(keep)
-                .Select(row => (long?)row.Id)
-                .FirstOrDefault();
-            if (cutoff is null)
-            {
-                return;
-            }
-            context.AuditEvents.Where(row => row.Id <= cutoff).ExecuteDelete();
+            return context.AuditEvents.AsNoTracking()
+                .Where(row => row.Id > afterId)
+                .OrderBy(row => row.Id)
+                .Take(limit)
+                .ToList()
+                .Select(row => new AuditEvent
+                {
+                    Id = row.Id,
+                    Time = row.Time,
+                    Kind = row.Kind,
+                    Actor = row.Actor,
+                    Detail = row.Detail,
+                    Remote = row.Remote,
+                })
+                .ToList();
         }
     }
 
@@ -636,6 +852,7 @@ public sealed class Store : IDisposable
                 .ToList()
                 .Select(row => new AuditEvent
                 {
+                    Id = row.Id,
                     Time = row.Time,
                     Kind = row.Kind,
                     Actor = row.Actor,
@@ -646,6 +863,12 @@ public sealed class Store : IDisposable
         }
     }
 }
+
+/// <summary>
+/// Raised when a former leader tries to write after another instance took
+/// over the deployment lock. The database leader lease fences it out.
+/// </summary>
+public sealed class LeaderLostException(string message) : InvalidOperationException(message);
 
 /// <summary>
 /// Keeps a second master out of one database. PostgreSQL holds a session

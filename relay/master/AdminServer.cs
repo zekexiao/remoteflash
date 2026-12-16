@@ -4,6 +4,7 @@
 // through a join link and obtain session grants.
 
 using System.Net;
+using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -107,6 +108,8 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
         // every reply, account failures become their JSON bodies, and public
         // writes are throttled before any handler runs.
         app.UseMasterHttpContract();
+        if (!publicListener)
+            app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(20) });
         MapEndpoints(app);
         try
         {
@@ -172,6 +175,9 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
             Map("/admin.js", null, c => Asset(c, AdminJs, "text/javascript; charset=utf-8"));
             Map("/alpine-csp.js", null, c => Asset(c, AlpineJs, "text/javascript; charset=utf-8"));
             Map("/api/status", null, c => Json(c, master.Status()), console: true);
+            Map("/api/trends", get, c => Json(c, AdminTrends.Build(master.Store!,
+                int.TryParse(c.Request.Query["days"], out int days) ? days : 30)), console: true);
+            Map("/api/ws", null, HandleAdminSocketAsync);
             Map("/api/audit", get, c => Json(c, new AuditResponse(master.Audit.Recent(
                 int.TryParse(c.Request.Query["limit"], out int limit) ? Math.Clamp(limit, 1, 500) : 100))),
                 console: true);
@@ -498,6 +504,11 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
                     usage = PublicResourceUsage(service, id)
                 });
             });
+            Map("/v1/account/billing", get, c =>
+            {
+                string id = RequireUser(c, service).Id;
+                return Json(c, service.Billing.ListStatements(id, 100));
+            });
         }
 
         void MapOrganizations(AccountService account, EnterpriseDirectory orgs)
@@ -545,6 +556,7 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
                 {
                     string actor = Actor(c);
                     account.Auth.ChangeMember(id, password, db => EnterpriseDirectory.SetRole(db, Org(c), actor, id, Field(body, "role")));
+                    master.NotifyResourcePolicyChanged();
                 }
                 await Ok(c).ConfigureAwait(false);
             });
@@ -601,6 +613,7 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
                     throw new AccountException(400, "bad_state", "Expected add or remove");
                 lock (account.Auth.Gate)
                     orgs.SetGroupMember(Org(c), Actor(c), Route(c, "groupId"), Route(c, "userId"), state == "add");
+                master.NotifyResourcePolicyChanged();
                 await Ok(c).ConfigureAwait(false);
             });
             Map(root + "/devices/{deviceId}/policy", put, async c =>
@@ -608,6 +621,7 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
                 using var body = await ReadBodyAsync(c).ConfigureAwait(false);
                 lock (account.Auth.Gate)
                     orgs.SetDeviceAccess(Org(c), Actor(c), Field(body, "group"), Route(c, "deviceId"), Field(body, "permission"));
+                master.NotifyResourcePolicyChanged();
                 await Ok(c).ConfigureAwait(false);
             });
             Map(root + "/join-links", null, c => c.Request.Method switch
@@ -771,6 +785,64 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
                     : CreateEnterpriseUserAsync(inner, account))(c);
             });
             Map("/v1/admin/stats", get, Admin(c => Json(c, account.Stats())));
+            Map("/v1/admin/billing/rates", null, Admin(async c =>
+            {
+                if (HttpMethods.IsGet(c.Request.Method))
+                {
+                    await Json(c, account.Billing.GetConfig()).ConfigureAwait(false);
+                    return;
+                }
+                if (!HttpMethods.IsPost(c.Request.Method))
+                {
+                    await Json(c, new ErrorResponse("method_not_allowed", "GET or POST required"), 405).ConfigureAwait(false);
+                    return;
+                }
+                RequireAuthJson(c.Request.ContentType);
+                using var body = await ReadBodyAsync(c).ConfigureAwait(false);
+                var result = account.Billing.SetConfig(Parse<JsonObject>(body.RootElement));
+                Record(c, "admin", "admin", "billing-rates " + result["currency"]);
+                await Json(c, result).ConfigureAwait(false);
+            }));
+            Map("/v1/admin/billing/statements", null, Admin(async c =>
+            {
+                if (HttpMethods.IsGet(c.Request.Method))
+                {
+                    string? queryUser = c.Request.Query["userId"].ToString();
+                    await Json(c, account.Billing.ListStatements(string.IsNullOrEmpty(queryUser) ? null : queryUser,
+                        int.TryParse(c.Request.Query["limit"], out int limit) ? limit : 100)).ConfigureAwait(false);
+                    return;
+                }
+                if (!HttpMethods.IsPost(c.Request.Method))
+                {
+                    await Json(c, new ErrorResponse("method_not_allowed", "GET or POST required"), 405).ConfigureAwait(false);
+                    return;
+                }
+                RequireAuthJson(c.Request.ContentType);
+                using var body = await ReadBodyAsync(c).ConfigureAwait(false);
+                string userId = Field(body, "userId");
+                long start = LongField(body, "periodStart"), end = LongField(body, "periodEnd");
+                var result = account.Billing.GenerateStatement(userId, start, end);
+                Record(c, "admin", "admin", "billing-statement " + result["id"]);
+                await Json(c, result).ConfigureAwait(false);
+            }));
+            Map("/v1/admin/billing/statements/{statementId}/settle", post, Admin(async c =>
+            {
+                RequireAuthJson(c.Request.ContentType);
+                using var body = await ReadBodyAsync(c).ConfigureAwait(false);
+                string id = Route(c, "statementId");
+                var result = account.Billing.SettleStatement(id, Parse<JsonObject>(body.RootElement));
+                Record(c, "admin", "admin", "billing-settle " + id + " " + result["externalRef"]);
+                await Json(c, result).ConfigureAwait(false);
+            }));
+            Map("/v1/admin/billing/statements/{statementId}/void", post, Admin(async c =>
+            {
+                RequireAuthJson(c.Request.ContentType);
+                using var body = await ReadBodyAsync(c).ConfigureAwait(false);
+                string id = Route(c, "statementId");
+                var result = account.Billing.VoidStatement(id, Field(body, "reason"));
+                Record(c, "admin", "admin", "billing-void " + id);
+                await Json(c, result).ConfigureAwait(false);
+            }));
             Map("/v1/admin/users/{userId}/{action?}", post, Admin(c => SetUserAsync(c, account)), hideOtherMethods: true);
             Map("/v1/admin/devices/{deviceId}", delete, Admin(c =>
             {
@@ -818,7 +890,7 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
             {
                 "{deviceId}" => Protocol.ValidId(actual[i]),
                 "{userId}" or "{sessionId}" => AccountService.ValidUserId(actual[i]),
-                "{orgId}" or "{groupId}" or "{linkId}" or "{operationId}" => Guid.TryParseExact(actual[i], "N", out _),
+                "{orgId}" or "{groupId}" or "{linkId}" or "{operationId}" or "{statementId}" => Guid.TryParseExact(actual[i], "N", out _),
                 "{action?}" => true,
                 _ => actual[i] == template[i],
             };
@@ -1167,6 +1239,8 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
                 detail = "reset-password " + id;
                 break;
         }
+        if (action is "role" or "status" or "password")
+            master.NotifyResourcePolicyChanged();
         Record(context, "admin", "admin", detail);
         await Ok(context).ConfigureAwait(false);
     }
@@ -1204,6 +1278,191 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
                 deliveries.Add(delivery);
             }
         return new JsonObject { ["sessions"] = sessions, ["usage"] = usage, ["deliveries"] = deliveries };
+    }
+
+    private static readonly JsonSerializerOptions SocketJson = new(JsonSerializerDefaults.Web);
+    private const string SocketProtocol = "rf-admin";
+    private const string SocketKeyPrefix = "rf-key.";
+
+    private async Task HandleAdminSocketAsync(HttpContext context)
+    {
+        if (!AdminSocketAllowed(context, out string? selectedProtocol))
+        {
+            await Text(context, 401, "unauthorized\n").ConfigureAwait(false);
+            return;
+        }
+        if (!HttpMethods.IsGet(context.Request.Method))
+        {
+            await Json(context, new ErrorResponse("method_not_allowed", "请求方法不支持"), 405).ConfigureAwait(false);
+            return;
+        }
+        if (!context.WebSockets.IsWebSocketRequest)
+        {
+            await Text(context, 400, "websocket required\n").ConfigureAwait(false);
+            return;
+        }
+        if (!SameOriginForBrowser(context))
+        {
+            await Text(context, 403, "forbidden\n").ConfigureAwait(false);
+            return;
+        }
+        using WebSocket socket = selectedProtocol is null
+            ? await context.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false)
+            : await context.WebSockets.AcceptWebSocketAsync(selectedProtocol).ConfigureAwait(false);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+        try
+        {
+            StatusResponse status = master.Status();
+            string statusJson = JsonSerializer.Serialize(status, SocketJson);
+            var recent = master.Audit.Recent(200);
+            long lastAuditId = recent.Select(e => e.Id).DefaultIfEmpty(0).Max();
+            var stats = master.Account?.Stats();
+            string? statsJson = stats is null ? null : JsonSerializer.Serialize(stats, SocketJson);
+            await SendSocketAsync(socket, JsonSerializer.Serialize(new
+            {
+                type = "hello", status, stats, audit = recent,
+                serverTime = (long)Protocol.NowSeconds(),
+            }, SocketJson), stop.Token).ConfigureAwait(false);
+
+            Task receive = Task.Run(async () =>
+            {
+                byte[] buffer = new byte[256];
+                try
+                {
+                    while (!stop.IsCancellationRequested && socket.State == WebSocketState.Open)
+                    {
+                        WebSocketReceiveResult result = await socket.ReceiveAsync(buffer, stop.Token).ConfigureAwait(false);
+                        if (result.MessageType == WebSocketMessageType.Close)
+                        {
+                            try
+                            {
+                                await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "bye", stop.Token)
+                                    .ConfigureAwait(false);
+                            }
+                            catch (Exception error) when (error is WebSocketException or OperationCanceledException or ObjectDisposedException)
+                            {
+                            }
+                            break;
+                        }
+                    }
+                }
+                catch (Exception error) when (error is WebSocketException or OperationCanceledException or ObjectDisposedException)
+                {
+                }
+            }, stop.Token);
+
+            int tick = 0;
+            while (!stop.IsCancellationRequested && socket.State == WebSocketState.Open && !receive.IsCompleted)
+            {
+                await Task.Delay(500, stop.Token).ConfigureAwait(false);
+                tick++;
+                if (master.Store is { } store)
+                {
+                    var newer = store.RecentAuditAfter(lastAuditId, 500);
+                    if (newer.Count > 0)
+                    {
+                        lastAuditId = newer[^1].Id;
+                        await SendSocketAsync(socket, JsonSerializer.Serialize(new { type = "audit", events = newer },
+                            SocketJson), stop.Token).ConfigureAwait(false);
+                    }
+                }
+                var current = master.Status();
+                string currentJson = JsonSerializer.Serialize(current, SocketJson);
+                if (currentJson != statusJson)
+                {
+                    statusJson = currentJson;
+                    await SendSocketAsync(socket, JsonSerializer.Serialize(new { type = "status", status = current },
+                        SocketJson), stop.Token).ConfigureAwait(false);
+                }
+                if (tick % 10 == 0 && master.Account is { } account)
+                {
+                    var currentStats = account.Stats();
+                    string currentStatsJson = JsonSerializer.Serialize(currentStats, SocketJson);
+                    if (currentStatsJson != statsJson)
+                    {
+                        statsJson = currentStatsJson;
+                        await SendSocketAsync(socket, JsonSerializer.Serialize(new { type = "stats", stats = currentStats },
+                            SocketJson), stop.Token).ConfigureAwait(false);
+                    }
+                }
+            }
+        }
+        catch (Exception error) when (error is OperationCanceledException or WebSocketException
+                                          or ObjectDisposedException or IOException)
+        {
+        }
+        finally
+        {
+            await stop.CancelAsync().ConfigureAwait(false);
+            if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+            {
+                try
+                {
+                    await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "bye", CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception error) when (error is WebSocketException or OperationCanceledException
+                                                  or ObjectDisposedException or IOException)
+                {
+                }
+            }
+        }
+    }
+
+    private static Task SendSocketAsync(WebSocket socket, string text, CancellationToken cancellationToken) =>
+        socket.SendAsync(Encoding.UTF8.GetBytes(text), WebSocketMessageType.Text, endOfMessage: true, cancellationToken);
+
+    private bool AdminSocketAllowed(HttpContext context, out string? selectedProtocol)
+    {
+        selectedProtocol = null;
+        string key = BearerToken(context);
+        if (key.Length == 0)
+            key = context.Request.Headers["X-Admin-Key"].ToString();
+        bool protocolOffered = false;
+        if (key.Length == 0)
+        {
+            foreach (string token in context.Request.Headers.SecWebSocketProtocol.ToString()
+                         .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (token.Equals(SocketProtocol, StringComparison.Ordinal))
+                    protocolOffered = true;
+                else if (token.StartsWith(SocketKeyPrefix, StringComparison.Ordinal) && key.Length == 0)
+                    key = DecodeSocketKey(token[SocketKeyPrefix.Length..]);
+            }
+        }
+        if (_config.AdminKey.Length == 0)
+        {
+            if (!HttpAudit.RemoteIsLoopback(HttpAudit.RequestHost(context, _config.TrustedProxies))) return false;
+            if (protocolOffered) selectedProtocol = SocketProtocol;
+            return true;
+        }
+        if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(key),
+                Encoding.UTF8.GetBytes(_config.AdminKey)))
+            return false;
+        if (protocolOffered) selectedProtocol = SocketProtocol;
+        return true;
+    }
+
+    private static string DecodeSocketKey(string encoded)
+    {
+        try
+        {
+            string text = encoded.Replace('-', '+').Replace('_', '/');
+            text += (text.Length % 4) switch { 2 => "==", 3 => "=", _ => "" };
+            return Encoding.UTF8.GetString(Convert.FromBase64String(text));
+        }
+        catch (Exception error) when (error is FormatException or ArgumentException)
+        {
+            return "";
+        }
+    }
+
+    private static bool SameOriginForBrowser(HttpContext context)
+    {
+        string origin = context.Request.Headers.Origin.ToString();
+        if (origin.Length == 0) return true;
+        return Uri.TryCreate(origin, UriKind.Absolute, out Uri? uri) &&
+               string.Equals(uri.Authority, context.Request.Host.Value, StringComparison.OrdinalIgnoreCase);
     }
 
     private bool AdminAllowed(HttpContext context)
@@ -1348,6 +1607,10 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
     private static int IntField(JsonDocument body, string key, int fallback) =>
         body.RootElement.TryGetProperty(key, out JsonElement value) && value.ValueKind == JsonValueKind.Number &&
         value.TryGetInt32(out int number) ? number : fallback;
+
+    private static long LongField(JsonDocument body, string key) =>
+        body.RootElement.TryGetProperty(key, out JsonElement value) && value.ValueKind == JsonValueKind.Number &&
+        value.TryGetInt64(out long number) ? number : 0;
 
     private static bool BoolField(JsonDocument body, string key) =>
         body.RootElement.TryGetProperty(key, out JsonElement value) && value.ValueKind == JsonValueKind.True;

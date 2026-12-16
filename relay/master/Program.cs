@@ -38,8 +38,8 @@ internal static class Program
         try
         {
             store = config.Postgres.Length > 0
-                ? Store.OpenPostgres(config.Postgres, config.DeploymentId)
-                : Store.OpenSqlite(config.Sqlite, config.DeploymentId);
+                ? Store.OpenPostgres(config.Postgres, config.DeploymentId, waitForLeadership: config.Standby)
+                : Store.OpenSqlite(config.Sqlite, config.DeploymentId, waitForLeadership: config.Standby);
             var organizations = new EnterpriseDirectory(store);
 
             // The account signing key lives in --account-dir; the relay data

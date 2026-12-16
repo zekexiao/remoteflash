@@ -194,6 +194,32 @@ public partial class SettingsView : UserControl
         };
     }
 
+    private async void ScanJoinQrCode_Click(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not { } vm)
+            return;
+        byte[]? image;
+        try
+        {
+            image = await QrCodeScanner.PickImageAsync(TopLevel.GetTopLevel(this));
+        }
+        catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            vm.JoinStatus = Strings.QrCodeNoResult;
+            return;
+        }
+        if (image is null)
+            return;
+        string? text = QrCodeScanner.Decode(image);
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            vm.JoinStatus = Strings.QrCodeNoResult;
+            return;
+        }
+        if (!vm.Main.ApplyIncomingLink(text))
+            vm.JoinStatus = Strings.QrCodeInvalidLink;
+    }
+
     private async void CopyRelayLink_Click(object? sender, RoutedEventArgs e)
     {
         if (Vm is not { } vm)

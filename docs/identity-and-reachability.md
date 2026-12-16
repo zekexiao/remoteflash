@@ -30,6 +30,7 @@
 | **设备 ID** DeviceId | master 分配的 9 位数字，中继模式的会合句柄 | 账号库（登记时）或本机生成（非企业模式） | `NewDeviceIdLocked`、`loadOrCreateDeviceId` |
 | **中继绑定** RelayBinding | `deviceId -> hostKey`，运行时 `Register` 维护，供 `LookupId` 发现 | master 的绑定表 | `UpdateBinding`、`ForgetId` |
 | **注册链接** JoinLink | 企业部署里组织管理员签发的 `https://<origin>/join#<token>`。它只承载一次性 token；中继端点、账号 origin、部署 ID 和 issuer key 都由服务器下发 | master `enterprise_join_links`（只存 token 的 SHA-256） | `EnterpriseDirectory.CreateJoinLink`、控制端 `JoinLink` |
+| **分享链接** ShareLink | `remoteflash://connect?mode=...&port=...` 只描述目标地址、设备 ID 和可选中继端点；**绝不含访问密码**，解析器还会拒绝 `password`/`key`/`access_key` 等参数 | 不存储，复制或二维码一次性展示 | `ShareLink`、`IncomingLink`、`SharingViewModel.BuildShareLink` |
 | **设备控制策略** DevicePolicy | 服务器按设备决定这台电脑能不能远程别的电脑；登录是必要条件但不是充分条件 | master `enterprise_device_control` | `EnterpriseDirectory.PolicyFor`、`SettingsViewModel.RefreshDevicePolicyAsync` |
 | **直连** Direct | 控制端直接向 `host:port` 建 UDP，不需要任何服务器 | `known_hosts` 指纹 pin | `stream_client.cpp`、`net_session.cpp` |
 
@@ -146,6 +147,12 @@
 - 企业模式的服务器配置只能来自注册链接或已保存的设置：不接受 `remoteflash://enterprise?` 连接串，也不允许把非企业档案切换成企业。
 - 「能不能远程别的电脑」以服务器策略为准；登录是必要条件，但不是充分条件。
 - 链接 token 不进日志：它放在 URL fragment，客户端用 POST body 提交，数据库只存哈希。
+
+### 4.7 URI 协议、扫码与显式确认
+
+- 注册自定义协议 `remoteflash://`：Windows 在 HKCU 写入 `Software\Classes\remoteflash`；Linux 写入 `~/.local/share/applications/remoteflash.desktop` 和 `mimeapps.list`；macOS 由应用包 `Info.plist` 的 `CFBundleURLTypes` 声明，并在原生库安装 `kAEGetURL` 处理；Android 在 `MainActivity` 上声明 `VIEW`/`DEFAULT`/`BROWSABLE` 的 `remoteflash` intent-filter，`OnCreate` 和 `OnNewIntent` 读取链接。
+- 入口统一经 `IncomingLink.Classify` 区分：`https://.../join#<token>` 是企业注册链接，只填入「设置 → 网络」的注册链接输入框，用户仍需点击「加入服务器」；`remoteflash://connect?...` 是普通分享链接，只填入连接浮层并提示补充访问密码；`remoteflash://forward?...` 只填入中继连接串。任何入口都不自动连接或登记。
+- 分享二维码和注册链接二维码可在首页连接浮层或设置的扫码入口选择图片解码（`QrCodeScanner` 使用 SkiaSharp + ZXing.Net，支持 PNG/JPEG 等二维码截图或照片）。Android 通过系统文档选择器选择二维码图片；当前不包含实时相机预览或系统相机直接拍照入口，需要真机核对系统选择器与图片来源。桌面端复用 Avalonia 存储选择器；Windows 桌面已验证注册表协议注册、Shell 唤起和单实例转发，macOS 非打包运行的裸可执行文件不会获得 LaunchServices 协议注册，需要构建 app bundle，Android 构建/安装需 Android workload 与签名配置。二维码解码、链接解析和拒绝密码字段有单元测试，真机扫码仍见 TODO。
 
 ## 5. 目标契约
 

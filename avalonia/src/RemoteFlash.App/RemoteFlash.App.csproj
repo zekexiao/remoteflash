@@ -16,6 +16,8 @@
     <PackageReference Include="CommunityToolkit.Mvvm" />
     <PackageReference Include="FluentIcons.Avalonia" />
     <PackageReference Include="QRCoder" />
+    <PackageReference Include="SkiaSharp" />
+    <PackageReference Include="ZXing.Net" />
     <ProjectReference Include="..\RemoteFlash.Native\RemoteFlash.Native.csproj" />
   </ItemGroup>
 

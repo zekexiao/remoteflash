@@ -13,6 +13,442 @@
 #include "remoteflash/session_state.h"
 #include "shared_state.h"
 
+SessionFileTransport::SessionFileTransport(HostSession& s, const ResourcePolicy& policy, FileBudget& usage,
+                                           HostNetwork& network)
+    : session(s), policy(policy), usage(usage), network(network) {}
+
+bool SessionFileTransport::allowDownload(uint64_t size) {
+    return size <= policy.limits[ResourcePolicy::FileBytes] && usage.permits(policy, session.batchBytes, size);
+}
+
+bool SessionFileTransport::readyForData(size_t bytes) {
+    return !session.grant ||
+           (usage.ready(session.route, false, nowUs()) && usage.permits(policy, session.batchBytes, bytes));
+}
+
+bool SessionFileTransport::queueMessage(std::span<const uint8_t> msg) {
+    if (session.activePath->ch.rtx.inFlight() >= 8)
+        return false;
+    if (session.grant && msg.front() == static_cast<uint8_t>(ReliableApp::FileData)) {
+        const auto bytes = msg.size() - 1 - kFileDataHeaderSize;
+        session.activityUs = nowUs();
+        if (!usage.charge(policy, session.route, false, bytes, session.activityUs, policy.serial))
+            return false;
+        session.batchBytes += bytes;
+    }
+    if (!session.activePath->ch.rtx.queue(msg).has_value())
+        return false;
+    const auto tag = static_cast<ReliableApp>(msg.front());
+    if (tag == ReliableApp::FileGetMeta || tag == ReliableApp::FileData)
+        network.onFileBufferQueued(session.id, msg);
+    return true;
+}
+
+size_t SessionFileTransport::inFlight() const {
+    return session.activePath->ch.rtx.inFlight();
+}
+
+namespace {
+constexpr uint64_t kFileAdmissionRetryUs = 300'000;
+constexpr uint64_t kFileAdmissionTimeoutUs = 5'000'000;
+
+FileMetaContract uploadContract(const FileUploadPlan& plan) {
+    FileMetaContract contract;
+    contract.direction = 0;
+    contract.fileSize = plan.fileSize;
+    contract.chunkCount = plan.chunkCount;
+    contract.name = plan.name;
+    contract.target = plan.targetDir;
+    return contract;
+}
+
+FileMetaContract downloadContract(const FileGetInfo& info) {
+    FileMetaContract contract;
+    contract.direction = 1;
+    contract.fileSize = info.fileSize;
+    contract.chunkCount = info.chunkCount;
+    contract.startChunk = info.startChunk;
+    contract.name = info.name;
+    contract.target = info.path;
+    return contract;
+}
+
+bool matchesUploadContract(const IncomingFile& file, const FileMetaContract& contract) {
+    return contract.direction == 0 && file.fileSize == contract.fileSize && file.chunkCount == contract.chunkCount &&
+           file.displayName == contract.name && file.targetDir == contract.target;
+}
+}  // namespace
+
+std::string HostNetwork::downloadBatchKey(uint64_t sessionId, uint32_t transferId) {
+    return std::to_string(sessionId) + ":" + std::to_string(transferId);
+}
+
+void HostNetwork::adoptFileBatch(FileBatchState& batch, const FileAdmission& admission) {
+    batch = {};
+    batch.id = admission.id;
+    batch.direction = admission.direction;
+    batch.declared = admission.declared;
+    batch.chunkCount = admission.chunkCount;
+    batch.contract = admission.contract;
+    batch.state = 0;
+}
+
+void HostNetwork::reportFileBatch(FileBatchState& batch, int phase, uint64_t bytes) {
+    batch.state = phase;
+    batch.bytes = std::min(bytes, batch.declared);
+    relay.fileBatchReport(batch.id.data(), batch.direction, static_cast<uint8_t>(phase), batch.declared, batch.bytes);
+}
+
+void HostNetwork::progressUploadBatch(const FileKey& key, size_t bytes, bool complete) {
+    if (!managed)
+        return;
+    auto it = uploadBatches.find(key);
+    if (it == uploadBatches.end() || it->second.state >= 2)
+        return;
+    auto& batch = it->second;
+    batch.bytes = std::min(batch.declared, batch.bytes + static_cast<uint64_t>(bytes));
+    reportFileBatch(batch, complete ? 2 : 1, complete ? batch.declared : batch.bytes);
+}
+
+void HostNetwork::closeUploadBatch(const FileKey& key, int phase) {
+    if (!managed)
+        return;
+    auto it = uploadBatches.find(key);
+    if (it == uploadBatches.end())
+        return;
+    if (it->second.state < 2)
+        reportFileBatch(it->second, phase, it->second.bytes);
+    uploadBatches.erase(it);
+}
+
+void HostNetwork::closeUploadBatches(UploadOwner owner, int phase) {
+    if (!managed)
+        return;
+    for (auto it = uploadBatches.begin(); it != uploadBatches.end();) {
+        if (it->first.owner == owner) {
+            if (it->second.state < 2)
+                reportFileBatch(it->second, phase, it->second.bytes);
+            it = uploadBatches.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+void HostNetwork::onFileBufferQueued(uint64_t sessionId, std::span<const uint8_t> msg) {
+    if (!managed || msg.empty())
+        return;
+    if (msg[0] == static_cast<uint8_t>(ReliableApp::FileGetMeta)) {
+        FileGetMetaMsg meta;
+        if (!parseFileGetMeta(msg, meta) || meta.status != static_cast<uint8_t>(FileGetStatus::Ok) ||
+            meta.transferId == 0)
+            return;
+        const auto it = downloadBatches.find(downloadBatchKey(sessionId, meta.transferId));
+        if (it == downloadBatches.end() || !it->second.preAdmitted)
+            return;
+        if (meta.chunkCount != it->second.contract.chunkCount || meta.fileSize != it->second.contract.fileSize ||
+            meta.name != it->second.contract.name) {
+            reportFileBatch(it->second, 4, it->second.bytes);
+            downloadBatches.erase(it);
+            return;
+        }
+        // The admission decision already reserved this transfer's batch. Do
+        // not open a second batch when the accepted metadata reaches the wire.
+        it->second.preAdmitted = false;
+        if (it->second.chunkCount == 0) {
+            reportFileBatch(it->second, 2, it->second.declared);
+            downloadBatches.erase(it);
+        }
+    } else if (msg[0] == static_cast<uint8_t>(ReliableApp::FileData)) {
+        FileDataMsg data;
+        if (!parseFileData(msg, data))
+            return;
+        const auto it = downloadBatches.find(downloadBatchKey(sessionId, data.transferId));
+        if (it == downloadBatches.end() || it->second.state >= 2)
+            return;
+        auto& batch = it->second;
+        if (!batch.seen.insert(data.chunkIndex).second)
+            return;
+        batch.bytes = std::min(batch.declared, batch.bytes + data.data.size());
+        reportFileBatch(batch, 1, batch.bytes);
+    }
+}
+
+void HostNetwork::onDownloadAck(uint64_t sessionId, uint32_t transferId, uint32_t chunkIndex, uint8_t status) {
+    if (!managed)
+        return;
+    const std::string key = downloadBatchKey(sessionId, transferId);
+    auto it = downloadBatches.find(key);
+    if (it == downloadBatches.end() || it->second.state >= 2)
+        return;
+    auto& batch = it->second;
+    if (status != 0) {
+        reportFileBatch(batch, 4, batch.bytes);
+        downloadBatches.erase(it);
+        return;
+    }
+    batch.acked.insert(chunkIndex);
+    if (batch.chunkCount > 0 && batch.acked.size() >= batch.chunkCount) {
+        reportFileBatch(batch, 2, batch.declared);
+        downloadBatches.erase(it);
+    }
+}
+
+void HostNetwork::closeDownloadBatch(uint64_t sessionId, uint32_t transferId, int phase) {
+    if (!managed)
+        return;
+    auto it = downloadBatches.find(downloadBatchKey(sessionId, transferId));
+    if (it == downloadBatches.end())
+        return;
+    if (it->second.state < 2)
+        reportFileBatch(it->second, phase, it->second.bytes);
+    downloadBatches.erase(it);
+}
+
+void HostNetwork::closeDownloadBatches(uint64_t sessionId, int phase) {
+    if (!managed)
+        return;
+    const std::string prefix = std::to_string(sessionId) + ":";
+    for (auto it = downloadBatches.begin(); it != downloadBatches.end();) {
+        if (it->first.rfind(prefix, 0) == 0) {
+            if (it->second.state < 2)
+                reportFileBatch(it->second, phase, it->second.bytes);
+            it = downloadBatches.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+void HostNetwork::requestFileAdmission(HostSession& s, uint8_t direction, uint32_t transferId, UploadOwner owner,
+                                       uint64_t declared, uint32_t chunkCount, std::vector<uint8_t> request,
+                                       FileMetaContract contract) {
+    if (!managed)
+        return;
+    FileAdmission admission;
+    randombytes_buf(admission.id.data(), admission.id.size());
+    admission.direction = direction;
+    admission.declared = declared;
+    admission.chunkCount = chunkCount;
+    admission.sessionId = s.id;
+    admission.owner = owner;
+    admission.transferId = transferId;
+    admission.contract = std::move(contract);
+    admission.request = std::move(request);
+    const uint64_t now = nowUs();
+    admission.deadlineUs = now + kFileAdmissionTimeoutUs;
+    admission.nextRetryUs = now + kFileAdmissionRetryUs;
+    relay.fileBatchReport(admission.id.data(), admission.direction, 0, admission.declared, 0);
+    fileAdmissions.emplace(admission.id, std::move(admission));
+}
+
+HostNetwork::FileAdmission* HostNetwork::findFileAdmission(uint8_t direction, uint64_t sessionId, UploadOwner owner,
+                                                           uint32_t transferId) {
+    for (auto& [id, admission] : fileAdmissions) {
+        if (admission.direction != direction || admission.sessionId != sessionId || admission.transferId != transferId)
+            continue;
+        if (direction == 0 && !(admission.owner == owner))
+            continue;
+        return &admission;
+    }
+    return nullptr;
+}
+
+bool HostNetwork::cancelFileAdmission(uint8_t direction, uint64_t sessionId, UploadOwner owner, uint32_t transferId) {
+    FileAdmission* found = findFileAdmission(direction, sessionId, owner, transferId);
+    if (!found)
+        return false;
+    const FileAdmission admission = *found;
+    fileAdmissions.erase(admission.id);
+    relay.fileBatchReport(admission.id.data(), admission.direction, 3, admission.declared, 0);
+    remoteflash::log::info("file batch admission cancelled before decision (direction %u, transfer %u)\n",
+                           admission.direction, admission.transferId);
+    return true;
+}
+
+void HostNetwork::cancelFileAdmissions(uint64_t sessionId, uint8_t direction, std::optional<UploadOwner> owner) {
+    for (auto it = fileAdmissions.begin(); it != fileAdmissions.end();) {
+        const FileAdmission& admission = it->second;
+        if (admission.sessionId == sessionId && admission.direction == direction &&
+            (!owner || admission.owner == *owner)) {
+            const FileAdmission closed = admission;
+            it = fileAdmissions.erase(it);
+            relay.fileBatchReport(closed.id.data(), closed.direction, 3, closed.declared, 0);
+        } else {
+            ++it;
+        }
+    }
+}
+
+void HostNetwork::reportAdmissionClosed(const FileAdmission& admission, int state) {
+    relay.fileBatchReport(admission.id.data(), admission.direction, static_cast<uint8_t>(state), admission.declared, 0);
+}
+
+void HostNetwork::sendUploadFeedback(HostSession& s, uint32_t fileId, FileStatus status) {
+    if (!s.activePath)
+        return;
+    uint8_t out[32];
+    const size_t n = buildFileResult(out, fileId, kFileResultMetaPart, status);
+    if (n && !s.activePath->ch.rtx.queue({out, n}))
+        remoteflash::log::warn("file transfer: cannot queue upload refusal for %u\n", fileId);
+}
+
+void HostNetwork::sendDownloadFeedback(HostSession& s, uint32_t transferId) {
+    if (!s.activePath)
+        return;
+    SessionFileTransport tx(s, policy, fileBudget, *this);
+    browser.denyFileGet(s.id, transferId, tx);
+}
+
+void HostNetwork::rejectFileAdmission(const FileAdmission& admission, uint8_t reason, bool timeout) {
+    remoteflash::log::warn("file batch admission rejected (direction %u, transfer %u, reason %u%s)\n",
+                           admission.direction, admission.transferId, reason, timeout ? ", timeout" : "");
+    if (HostSession* s = sessionById(admission.sessionId); s && s->activePath) {
+        if (admission.direction == 0)
+            sendUploadFeedback(*s, admission.transferId, timeout ? FileStatus::Failed : FileStatus::Rejected);
+        else
+            sendDownloadFeedback(*s, admission.transferId);
+    }
+}
+
+void HostNetwork::pumpFileAdmissions(uint64_t now) {
+    for (auto it = fileAdmissions.begin(); it != fileAdmissions.end();) {
+        if (now >= it->second.deadlineUs) {
+            const FileAdmission admission = it->second;
+            it = fileAdmissions.erase(it);
+            // The open report may have reached the master even though every
+            // reply was lost; release a possible reservation.
+            relay.fileBatchReport(admission.id.data(), admission.direction, 3, admission.declared, 0);
+            rejectFileAdmission(admission, static_cast<uint8_t>(relay::FileBatchReason::Unavailable), true);
+        } else {
+            if (now >= it->second.nextRetryUs) {
+                it->second.nextRetryUs = now + kFileAdmissionRetryUs;
+                relay.fileBatchReport(it->second.id.data(), it->second.direction, 0, it->second.declared, 0);
+            }
+            ++it;
+        }
+    }
+}
+
+void HostNetwork::fileBatchReply(std::span<const uint8_t> record) {
+    if (!managed || record.size() != relay::kFileBatchReplySize)
+        return;
+    relay::FileBatchReplyView reply;
+    if (!relay::readFileBatchReply(record.data(), record.size(), reply))
+        return;
+    if (hostDeviceId.size() != relay::kIdSize || std::memcmp(reply.device, hostDeviceId.data(), relay::kIdSize) != 0 ||
+        std::memcmp(reply.device, managed->device.data(), relay::kIdSize) != 0)
+        return;
+    if (!identityVerify(record.data() + relay::kFileBatchReplySignedSize,
+                        record.first(relay::kFileBatchReplySignedSize), managed->issuerKey.data()))
+        return;
+    if (!relay::authTimestampFresh(reply.issued) || !relay::authTimestampFresh(reply.reportTimestamp))
+        return;
+    const uint64_t clockSkew = reply.issued > reply.reportTimestamp ? reply.issued - reply.reportTimestamp
+                                                                    : reply.reportTimestamp - reply.issued;
+    if (clockSkew > 300)
+        return;
+    std::array<uint8_t, 16> batchKey{};
+    std::memcpy(batchKey.data(), reply.batchId, batchKey.size());
+    const auto found = fileAdmissions.find(batchKey);
+    if (found == fileAdmissions.end())
+        return;  // duplicate, replayed after resolution, or cancelled
+    const FileAdmission admission = found->second;
+    if (admission.direction != reply.direction || admission.declared != reply.declared)
+        return;  // a trusted but mismatched answer cannot admit this transfer
+    fileAdmissions.erase(found);
+    if (reply.decision == static_cast<uint8_t>(relay::FileBatchDecision::Accepted))
+        commitFileAdmission(admission);
+    else
+        rejectFileAdmission(admission, reply.reason, false);
+}
+
+void HostNetwork::commitFileAdmission(const FileAdmission& admission) {
+    HostSession* s = sessionById(admission.sessionId);
+    if (!s || !s->activePath || s->activePath->drop) {
+        reportAdmissionClosed(admission, 3);
+        return;
+    }
+    if (admission.direction == 0) {
+        if (!(effective(*s) & kCapFileUpload) || !(uploadOwner(s->nonce, s->id) == admission.owner)) {
+            sendUploadFeedback(*s, admission.transferId, FileStatus::Rejected);
+            reportAdmissionClosed(admission, 4);
+            return;
+        }
+        const FileUploadPlan plan = inspectFileMeta(files, admission.owner, admission.request);
+        if (!plan.ok || plan.declared != admission.declared || plan.chunkCount != admission.chunkCount ||
+            plan.fileSize != admission.contract.fileSize || uploadContract(plan) != admission.contract ||
+            plan.fileSize > policy.limits[ResourcePolicy::FileBytes]) {
+            sendUploadFeedback(*s, admission.transferId, FileStatus::Rejected);
+            reportAdmissionClosed(admission, 4);
+            return;
+        }
+        const FileKey key{admission.owner, admission.transferId};
+        if (const auto existing = files.find(key);
+            existing != files.end() && !matchesUploadContract(existing->second, admission.contract)) {
+            sendUploadFeedback(*s, admission.transferId, FileStatus::Rejected);
+            reportAdmissionClosed(admission, 4);
+            return;
+        }
+        if (uploadBatches.find(key) != uploadBatches.end()) {
+            sendUploadFeedback(*s, admission.transferId, FileStatus::Rejected);
+            reportAdmissionClosed(admission, 4);
+            return;
+        }
+        const FileOpResult result = handleFileMetaStrict(files, admission.owner, admission.request);
+        if (result.status != FileStatus::Accepted) {
+            sendUploadFeedback(*s, admission.transferId,
+                               result.status == FileStatus::Failed ? FileStatus::Failed : FileStatus::Rejected);
+            reportAdmissionClosed(admission, 4);
+            return;
+        }
+        if (admission.declared == 0) {
+            relay.fileBatchReport(admission.id.data(), 0, 2, 0, 0);
+        } else {
+            FileBatchState batch;
+            adoptFileBatch(batch, admission);
+            uploadBatches[key] = batch;
+        }
+        sendUploadFeedback(*s, result.fileId, FileStatus::Accepted);
+        queueFileResume(*s, result.fileId);
+        return;
+    }
+    if (!(effective(*s) & kCapFileBrowse) || !policy.has(ResourcePolicy::Download) ||
+        !policy.limits[ResourcePolicy::DownloadKbps] || !policy.paths[s->route].file) {
+        sendDownloadFeedback(*s, admission.transferId);
+        reportAdmissionClosed(admission, 4);
+        return;
+    }
+    FileGetMsg request;
+    if (!parseFileGet(admission.request, request)) {
+        sendDownloadFeedback(*s, admission.transferId);
+        reportAdmissionClosed(admission, 4);
+        return;
+    }
+    SessionFileTransport tx(*s, policy, fileBudget, *this);
+    const FileGetInfo info = browser.inspectFileGet(request, tx);
+    if (info.status != FileGetStatus::Ok || info.remainingBytes() != admission.declared ||
+        info.remainingChunks() != admission.chunkCount || info.fileSize != admission.contract.fileSize ||
+        downloadContract(info) != admission.contract) {
+        sendDownloadFeedback(*s, admission.transferId);
+        reportAdmissionClosed(admission, 4);
+        return;
+    }
+    closeDownloadBatch(s->id, admission.transferId, 3);
+    FileBatchState batch;
+    adoptFileBatch(batch, admission);
+    batch.preAdmitted = true;
+    const std::string key = downloadBatchKey(s->id, admission.transferId);
+    downloadBatches[key] = batch;
+    const FileGetStatus status = browser.onFileGet(request, s->id, tx);
+    if (status != FileGetStatus::Ok) {
+        auto live = downloadBatches.find(key);
+        if (live != downloadBatches.end() && live->second.id == admission.id)
+            downloadBatches.erase(live);
+        reportAdmissionClosed(admission, 4);
+    }
+}
+
 #ifdef _WIN32
 bool HostNetwork::canSwitchDisplay(const HostSession& s) const {
     constexpr auto required = kCapKeyPhysical | kCapPointer;
@@ -342,12 +778,19 @@ void HostNetwork::handleAllowUpdate(HostPath& p, std::vector<uint8_t>& msg) {
                                                [sid](const IncomingClip& c) { return c.sessionId == sid; }),
                                 clip.incoming.end());
         }
-        if (!(effective(*s) & kCapFileUpload))
-            closeIncomingFiles(files, uploadOwner(s->nonce, s->id));
+        if (!(effective(*s) & kCapFileUpload)) {
+            const UploadOwner uploads = uploadOwner(s->nonce, s->id);
+            cancelFileAdmissions(s->id, 0, uploads);
+            closeUploadBatches(uploads, 3);
+            closeIncomingFiles(files, uploads);
+        }
         // Losing the browse permission closes the download handles and drops
         // the running listing of this session.
-        if (!(effective(*s) & kCapFileBrowse))
+        if (!(effective(*s) & kCapFileBrowse)) {
+            cancelFileAdmissions(s->id, 1);
+            closeDownloadBatches(s->id, 3);
             browser.closeSession(s->id);
+        }
         flushPendingApps(*s);
     }
 }
@@ -501,26 +944,88 @@ void HostNetwork::handleFileMessage(HostSession& s, std::vector<uint8_t>& msg, b
         const bool known = it != files.end();
         const auto maximum = policy.limits[ResourcePolicy::FileBytes];
         if (meta) {
-            if (!managed || (parseFileMeta(msg, header) && header.fileSize <= maximum &&
-                             fileBudget.permits(policy, s.batchBytes, known ? 0 : header.fileSize)))
-                r = handleFileMeta(files, owner, msg);
-        } else if (!managed) {
-            r = handleFileChunk(files, owner, msg);
-        } else if (known && it->second.fileSize <= maximum && parseFileChunk(msg, chunk) &&
-                   chunk.chunkIndex < it->second.chunkCount) {
-            const bool duplicate = it->second.bitmap[chunk.chunkIndex / 64] & (1ull << (chunk.chunkIndex % 64));
-            if (duplicate || (fileBudget.ready(s.route, true, nowUs()) &&
-                              fileBudget.permits(policy, s.batchBytes, chunk.data.size()))) {
-                if (!duplicate) {
-                    s.activityUs = nowUs();
-                    if (!fileBudget.charge(policy, s.route, true, chunk.data.size(), s.activityUs, policy.serial)) {
-                        // Housekeeping closes sessions outside the upload queue iteration.
-                        remoteflash::log::error("cannot persist file quota\n");
+            if (!managed) {
+                if (parseFileMeta(msg, header) && header.fileSize <= maximum &&
+                    fileBudget.permits(policy, s.batchBytes, known ? 0 : header.fileSize))
+                    r = handleFileMeta(files, owner, msg);
+            } else {
+                const FileKey key{owner, r.fileId};
+                const FileUploadPlan plan = inspectFileMeta(files, owner, msg);
+                const FileMetaContract contract = uploadContract(plan);
+                if (!plan.ok || plan.fileSize > maximum) {
+                    r.status = FileStatus::Rejected;
+                } else if (known && !matchesFileUploadContract(it->second, plan)) {
+                    // The owner/fileId already denotes a different upload
+                    // contract. Reject the conflicting declaration and leave
+                    // the original file, progress and reservation untouched.
+                    r.status = FileStatus::Rejected;
+                } else if (const auto batch = uploadBatches.find(key); batch != uploadBatches.end()) {
+                    if (!known || batch->second.contract != contract ||
+                        !matchesUploadContract(it->second, batch->second.contract)) {
+                        r.status = FileStatus::Rejected;
+                    } else {
+                        // A same-contract metadata retry/resume inside an
+                        // already admitted batch continues on that batch
+                        // instead of requesting a second account reservation.
+                        r = handleFileMetaStrict(files, owner, msg);
+                        if (r.status != FileStatus::Accepted)
+                            closeUploadBatch(key, 4);
+                    }
+                } else if (FileAdmission* pending = findFileAdmission(0, s.id, owner, r.fileId)) {
+                    if (pending->contract != contract || pending->declared != plan.declared ||
+                        pending->chunkCount != plan.chunkCount) {
+                        r.status = FileStatus::Rejected;
+                    } else {
+                        relay.fileBatchReport(pending->id.data(), pending->direction, 0, pending->declared, 0);
                         return;
                     }
-                    s.batchBytes += chunk.data.size();
+                } else if (!fileBudget.permits(policy, s.batchBytes, known ? 0 : plan.fileSize)) {
+                    r.status = FileStatus::Rejected;
+                } else {
+                    requestFileAdmission(s, 0, r.fileId, owner, plan.declared, plan.chunkCount, msg, contract);
+                    return;
                 }
-                r = handleFileChunk(files, owner, msg);
+            }
+        } else if (!managed) {
+            r = handleFileChunk(files, owner, msg);
+        } else {
+            const FileKey key{owner, r.fileId};
+            const auto batch = uploadBatches.find(key);
+            if (!known || batch == uploadBatches.end() || it->second.retiredAtUs != 0 ||
+                !matchesUploadContract(it->second, batch->second.contract) || it->second.fileSize > maximum ||
+                !parseFileChunk(msg, chunk) || chunk.chunkIndex >= it->second.chunkCount) {
+                r.status = FileStatus::Rejected;
+            } else {
+                const IncomingFile& f = it->second;
+                const bool duplicate = f.bitmap[chunk.chunkIndex / 64] & (1ull << (chunk.chunkIndex % 64));
+                const size_t expected =
+                    chunk.chunkIndex == f.chunkCount - 1
+                        ? static_cast<size_t>(f.fileSize - static_cast<uint64_t>(chunk.chunkIndex) * kFileChunkSize)
+                        : kFileChunkSize;
+                const bool wrongSize = chunk.data.size() != expected;
+                if (batch->second.state > 2 || (batch->second.state == 2 && !duplicate)) {
+                    r.status = FileStatus::Rejected;
+                } else if (duplicate || wrongSize ||
+                           (fileBudget.ready(s.route, true, nowUs()) &&
+                            fileBudget.permits(policy, s.batchBytes, chunk.data.size()))) {
+                    if (!duplicate && !wrongSize) {
+                        s.activityUs = nowUs();
+                        if (!fileBudget.charge(policy, s.route, true, chunk.data.size(), s.activityUs, policy.serial)) {
+                            // Housekeeping closes sessions outside the upload queue iteration.
+                            remoteflash::log::error("cannot persist file quota\n");
+                            return;
+                        }
+                        s.batchBytes += chunk.data.size();
+                    }
+                    r = handleFileChunk(files, owner, msg);
+                    if (r.status == FileStatus::Accepted && !duplicate) {
+                        const auto fit = files.find(key);
+                        const bool complete = fit != files.end() && fit->second.received == fit->second.chunkCount;
+                        progressUploadBatch(key, chunk.data.size(), complete);
+                    } else if (r.status == FileStatus::Failed) {
+                        closeUploadBatch(key, 4);
+                    }
+                }
             }
         }
     }
@@ -570,7 +1075,7 @@ void HostNetwork::handleDirListMessage(HostSession& s, std::vector<uint8_t>& msg
     }
     if (!s.activePath)
         return;
-    SessionFileTransport tx(s, policy, fileBudget);
+    SessionFileTransport tx(s, policy, fileBudget, *this);
     if (req.auth.senderAllowRev < s.clientAuthz.revision() || req.auth.receiverAllowRev < s.hostAllowRev ||
         !(effective(s) & kCapFileBrowse) || !policy.has(ResourcePolicy::Browse)) {
         browser.denyDirList(s.id, req.requestId, tx);
@@ -589,11 +1094,46 @@ void HostNetwork::handleFileGetMessage(HostSession& s, std::vector<uint8_t>& msg
     }
     if (!s.activePath)
         return;
-    SessionFileTransport tx(s, policy, fileBudget);
+    SessionFileTransport tx(s, policy, fileBudget, *this);
     if (req.auth.senderAllowRev < s.clientAuthz.revision() || req.auth.receiverAllowRev < s.hostAllowRev ||
         !(effective(s) & kCapFileBrowse) || !policy.has(ResourcePolicy::Download) ||
         !policy.limits[ResourcePolicy::DownloadKbps] || !policy.paths[s.route].file) {
         browser.denyFileGet(s.id, req.transferId, tx);
+        return;
+    }
+    if (managed) {
+        const FileGetInfo info = browser.inspectFileGet(req, tx);
+        const FileMetaContract contract = downloadContract(info);
+        if (FileAdmission* pending = findFileAdmission(1, s.id, UploadOwner{}, req.transferId)) {
+            if (info.status == FileGetStatus::Ok && pending->contract == contract &&
+                info.remainingBytes() == pending->declared && info.remainingChunks() == pending->chunkCount) {
+                relay.fileBatchReport(pending->id.data(), pending->direction, 0, pending->declared, 0);
+                return;
+            }
+            if (info.status != FileGetStatus::Ok)
+                browser.onFileGet(req, s.id, tx);
+            else
+                sendDownloadFeedback(s, req.transferId);
+            return;
+        }
+        if (info.status != FileGetStatus::Ok) {
+            // Preserve the precise local refusal (not found, directory,
+            // denied by policy, ...) instead of opening an admission.
+            browser.onFileGet(req, s.id, tx);
+            return;
+        }
+        const std::string key = downloadBatchKey(s.id, req.transferId);
+        if (const auto active = downloadBatches.find(key); active != downloadBatches.end()) {
+            if (active->second.contract != contract) {
+                sendDownloadFeedback(s, req.transferId);
+                return;
+            }
+            // Same-contract retry continues under the existing admission.
+            browser.onFileGet(req, s.id, tx);
+            return;
+        }
+        requestFileAdmission(s, 1, req.transferId, UploadOwner{}, info.remainingBytes(), info.remainingChunks(), msg,
+                             contract);
         return;
     }
     browser.onFileGet(req, s.id, tx);
@@ -606,6 +1146,7 @@ void HostNetwork::handleFileAckMessage(HostSession& s, std::vector<uint8_t>& msg
     if (!parseFileAck(msg, ack))
         return;
     browser.onFileAck(ack, s.id);
+    onDownloadAck(s.id, ack.transferId, ack.chunkIndex, ack.status);
 }
 
 // A control message addresses either a download of this session or one of
@@ -620,9 +1161,14 @@ void HostNetwork::handleFileCtlMessage(HostSession& s, std::vector<uint8_t>& msg
     }
     if (ctl.auth.senderAllowRev < s.clientAuthz.revision() || ctl.auth.receiverAllowRev < s.hostAllowRev)
         return;  // stale: the client works against an older authorization
+    if (ctl.action == static_cast<uint8_t>(FileCtlAction::Cancel) &&
+        cancelFileAdmission(1, s.id, UploadOwner{}, ctl.transferId))
+        return;
     if (browser.hasDownload(s.id, ctl.transferId)) {
         if (!(effective(s) & kCapFileBrowse))
             return;
+        if (ctl.action == static_cast<uint8_t>(FileCtlAction::Cancel))
+            closeDownloadBatch(s.id, ctl.transferId, 3);
         browser.onFileCtl(ctl, s.id);
         return;
     }
@@ -630,7 +1176,10 @@ void HostNetwork::handleFileCtlMessage(HostSession& s, std::vector<uint8_t>& msg
         return;  // uploads only support a cancel
     if (!(effective(s) & kCapFileUpload))
         return;
-    cancelIncomingFile(files, uploadOwner(s.nonce, s.id), ctl.transferId);
+    const UploadOwner owner = uploadOwner(s.nonce, s.id);
+    cancelFileAdmission(0, s.id, owner, ctl.transferId);
+    closeUploadBatch({owner, ctl.transferId}, 3);
+    cancelIncomingFile(files, owner, ctl.transferId);
 }
 
 void HostNetwork::handleFileOpMessage(HostSession& s, std::vector<uint8_t>& msg) {
@@ -643,7 +1192,7 @@ void HostNetwork::handleFileOpMessage(HostSession& s, std::vector<uint8_t>& msg)
     }
     if (!s.activePath)
         return;
-    SessionFileTransport tx(s, policy, fileBudget);
+    SessionFileTransport tx(s, policy, fileBudget, *this);
     if (req.auth.senderAllowRev < s.clientAuthz.revision() || req.auth.receiverAllowRev < s.hostAllowRev ||
         !(effective(s) & kCapFileModify) || !policy.has(ResourcePolicy::RemoveFile + req.op - 1)) {
         browser.denyFileOp(s.id, req.requestId, tx);

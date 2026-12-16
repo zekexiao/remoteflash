@@ -142,6 +142,7 @@ public sealed partial class AccountService
     internal Store Store => _store;
     public PlanService Plans { get; }
     public ResourceService Resources { get; }
+    public BillingService Billing { get; }
 
     [GeneratedRegex(@"^[^@\s]+@[^@\s]+\.[^@\s]+$")]
     private static partial Regex EmailPattern();
@@ -177,6 +178,7 @@ public sealed partial class AccountService
         _data = store.LoadAccount();
         Plans = new PlanService(store, _data, _gate);
         Resources = new ResourceService(this);
+        Billing = new BillingService(this);
         if (PruneLocked())
         {
             try

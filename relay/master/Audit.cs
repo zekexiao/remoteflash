@@ -16,6 +16,7 @@ namespace Remoteflash.Master;
 
 public sealed class AuditEvent
 {
+    public long Id { get; set; }
     public long Time { get; set; }
     public string Kind { get; set; } = "";
     public string Actor { get; set; } = "";

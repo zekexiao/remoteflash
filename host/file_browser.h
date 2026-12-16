@@ -82,6 +82,25 @@ inline size_t dirPageEntryBudget(size_t pathBytes) {
     return remoteflash::kDirListResultMax - overhead;
 }
 
+// Read-only preflight of a download request. The host asks the master for a
+// quota decision using this size before any handle is opened or metadata/data
+// is sent; onFileGet repeats the checks and supplies the actual answer.
+struct FileGetInfo {
+    remoteflash::FileGetStatus status = remoteflash::FileGetStatus::Failed;
+    uint64_t fileSize = 0;
+    uint32_t chunkCount = 0;
+    uint32_t startChunk = 0;
+    std::string name;
+    std::string path;  // canonical host path actually inspected
+    uint64_t remainingBytes() const {
+        if (startChunk >= chunkCount)
+            return 0;
+        const uint64_t offset = static_cast<uint64_t>(startChunk) * remoteflash::kFileChunkSize;
+        return fileSize > offset ? fileSize - offset : 0;
+    }
+    uint32_t remainingChunks() const { return startChunk >= chunkCount ? 0 : chunkCount - startChunk; }
+};
+
 class FileBrowser {
 public:
     // --- client requests -------------------------------------------------
@@ -89,7 +108,9 @@ public:
     // the socket itself. An answer the channel refuses is kept per session
     // and sent again from pump(), ahead of anything newer.
     void onDirList(const remoteflash::DirListMsg& msg, uint64_t sessionId, FileBrowserTransport& tx);
-    void onFileGet(const remoteflash::FileGetMsg& msg, uint64_t sessionId, FileBrowserTransport& tx);
+    remoteflash::FileGetStatus onFileGet(const remoteflash::FileGetMsg& msg, uint64_t sessionId,
+                                         FileBrowserTransport& tx);
+    FileGetInfo inspectFileGet(const remoteflash::FileGetMsg& msg, FileBrowserTransport& tx);
     void onFileAck(const remoteflash::FileAckMsg& msg, uint64_t sessionId);
     void onFileCtl(const remoteflash::FileCtlMsg& msg, uint64_t sessionId);
     void onFileOp(const remoteflash::FileOpMsg& msg, uint64_t sessionId, FileBrowserTransport& tx);

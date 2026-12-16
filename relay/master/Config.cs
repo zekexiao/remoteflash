@@ -54,6 +54,8 @@ public sealed class Config
     public string AdminAddr { get; set; } = DefaultAdminAddr;
     public string AdminKey { get; set; } = "";
     public string AdminKeyFile { get; private set; } = "";
+    /// <summary>Wait for the deployment lock and take over when the current master exits.</summary>
+    public bool Standby { get; private set; }
     public string AccountDir { get; set; } = "";
     public string ForgetId { get; set; } = "";
     public string LogLevel { get; set; } = "info";
@@ -69,6 +71,11 @@ public sealed class Config
             if (arg is "-h" or "--help" or "-help" or "/?")
             {
                 throw new HelpRequested();
+            }
+            if (arg == "--standby")
+            {
+                config.Standby = true;
+                continue;
             }
             if (!arg.StartsWith('-') || arg.Length < 2)
             {
@@ -479,6 +486,8 @@ public static class Usage
                                      (default 127.0.0.1:8081)
           --admin-key <s>            admin bearer key (required for non-loopback)
           --admin-key-file <f>       read the admin bearer key from a file
+          --standby                  wait for the deployment lock and take over
+                                     when the active master exits (PostgreSQL or SQLite)
           --forget-id <id>           remove a device id binding and exit
           --log-level <level>        debug, info, warn or error (default info)
           --log-format <format>      text or json (default text)

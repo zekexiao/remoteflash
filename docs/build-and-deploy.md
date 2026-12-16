@@ -76,17 +76,17 @@ http://127.0.0.1:8081/
 
 `--public-addr` 和 `--admin-addr` 必须用不同端口：前者是给客户 API 的，要经 HTTPS 反向代理发布；后者是私有控制台，留在回环或私网，绝不能从客户代理转发。`--admin-addr` 不是回环地址时必须提供 `--admin-key`（或 `--admin-key-file`）。缺少 `--deployment-id`、`--account-dir`、转发密钥、管理密钥或数据库环境变量时 master 直接退出；同时设置 `REMOTEFLASH_POSTGRES` 和 `REMOTEFLASH_SQLITE` 也直接退出；未知参数同样直接退出。
 
-控制台提供概览（运行时间、在线主机、可用转发服务、累计配对、ID 绑定数量、健康检查）、中继（主机和转发服务列表、心跳、身份指纹、解除绑定、排空、活跃会话租约）、账号（用户和设备、停用账号、删除设备）、套餐（自定义权益、分配和覆盖规则）、注册链接和审计（登录成功/失败、登录封禁、管理员操作，关键事件同时写入 master 进程日志）。
+控制台提供概览（运行时间、在线主机、可用转发服务、累计配对、ID 绑定数量、健康检查）、趋势（账号/设备增长、日/月中继与文件流量、登录失败与封禁，UTC 日桶和口径说明）、中继（主机和转发服务列表、心跳、身份指纹、解除绑定、排空、活跃会话租约）、账号（用户和设备、停用账号、删除设备）、套餐与计费（自定义权益、分配和覆盖规则、价格表、不可变账单与本地结算记录）、注册链接和审计（登录成功/失败、登录封禁、管理员操作，关键事件同时写入 master 进程日志）。状态、审计和统计经私有监听器的管理员 WebSocket `/api/ws` 推送（浏览器用 `rf-admin` 与 `rf-key.<base64url 管理密钥>` 子协议鉴权，同源检查；断线退回 5 秒轮询并自动退避重连）。计费价格、结算和支付供应商接入边界见 [master README](../relay/master/README.md#计费与本地结算边界)。
 
 登录失败按邮箱（15 分钟内 5 次）和来源地址（10 分钟内 40 次）在 master 内限速，封禁期间返回 `429` 和 `Retry-After`。管理密钥只保存在浏览器 localStorage，接口使用 `Authorization: Bearer`，脚本可以用 `X-Admin-Key`。生产环境建议把控制台继续绑在 `127.0.0.1`，通过 SSH 隧道或带认证的反向代理访问。
 
 ### 账号与组织
 
-账号控制面是企业 master 的一部分，没有单独的账号服务，也没有开放中继或访问密钥模式。`--account-dir` 指向的目录保存账号签名密钥：`account.ed25519`（32 字节私钥 seed，权限 0600）和 `account.pub`（对应的 base64 公钥）。用户、设备、组织、控制策略、会话授权、撤销时间点和审计都在 PostgreSQL 或 SQLite 里；启动时在空库上自动建表并写入部署标记，同一数据库只允许一个 master 写入，并行的 master 会被拒绝。
+账号控制面是企业 master 的一部分，没有单独的账号服务，也没有开放中继或访问密钥模式。`--account-dir` 指向的目录保存账号签名密钥：`account.ed25519`（32 字节私钥 seed，权限 0600）和 `account.pub`（对应的 base64 公钥）。用户、设备、组织、控制策略、会话授权、撤销时间点、文件传输批次、计费计量/账单和审计都在 PostgreSQL 或 SQLite 里；启动时在空库上自动建表并写入部署标记。同一数据库同一时刻只允许一个 master 写入：默认第二个实例拒绝启动；加 `--standby` 时第二个实例阻塞等待部署锁（PostgreSQL 会话级 advisory lock，推荐多主机共享数据库；SQLite 使用数据库旁独占锁文件，只适用于同一共享文件系统），取得锁后重新从数据库加载账号、套餐、资源用量和计费状态再启动监听器。`rf_leader_lease` 记录当前 leader 所有者和代次，写事务会锁住并核对这一行，旧 leader 即使原锁连接断开也不能再提交写入（抛出 `LeaderLostException`，健康检查 503），只能重启后作为备实例重新竞争。切换前确认各实例共享同一个 PostgreSQL 数据库/模式，且备实例的 `--account-dir` 与主实例一致；`--forget-id` 等一次性命令不能在持有部署锁的实例旁并行执行。
 
 升级前先备份数据库并确认部署版本。自动迁移适用于带有效部署标记的 EF Core v1、v2 库。更早的非 EF Core 库或缺少部署标记的非空库无法直接升级，请保留原库并在独立空库中验证数据转换方案。
 
-EF Core v1/v2 部署启动时迁移至数据库结构 v3，补建缺失的 `auth_entries`、`plan_entries`、`rf_resource_usage` 和 `rf_resource_deliveries` 表，保留成员及设备归属。设备证书仍为 v2。`enterprise_session_leases` 新增 `billed_until`（已计费的最远签发期限）、`host_active`（主机曾确认激活）、`host_ended`（主机确认终止）。旧租约以 `expires` 初始化计费期限，按已激活、未确认终止处理，避免提前复用名额。
+EF Core v1/v2 部署启动时迁移至数据库结构 v4，补建缺失的 `auth_entries`、`plan_entries`、`rf_resource_usage`（新增 `file_bytes`、`file_reserved`）、`rf_resource_deliveries`、`rf_leader_lease`、`rf_login_metrics`、`rf_file_batches`、`rf_billing_meter`、`rf_billing_subscription_days`、`rf_billing_statements` 和 `rf_billing_config` 表，保留成员及设备归属。设备证书仍为 v2。`enterprise_session_leases` 新增 `billed_until`（已计费的最远签发期限）、`host_active`（主机曾确认激活）、`host_ended`（主机确认终止）。旧租约以 `expires` 初始化计费期限，按已激活、未确认终止处理，避免提前复用名额。
 
 **旧版 Master 不读取新版认证策略**，直接回退镜像可能重新开放已禁用的登录方式。需要回滚时，先停止对外提供服务，恢复与目标版本匹配的数据库、签名密钥和环境配置，核对登录方式及账号权限后再恢复访问。回滚到备份会丢失备份后发生的账号和策略变更。
 
@@ -100,9 +100,9 @@ EF Core v1/v2 部署启动时迁移至数据库结构 v3，补建缺失的 `auth
 
 此后修改套餐无需重新签发设备证书。回滚时先停止全部新版节点，恢复与目标版本匹配的数据库、签名密钥和程序。Windows 手动回滚同样须成套恢复 `remoteflash_host.exe` 和 `remoteflash_service.exe`，使用安装包时沿用原安装范围和服务选项。受管设备须恢复相匹配的备份证书，或用原刷新凭据向回滚后的 Master 重新申请该版本证书，核验后再复流。
 
-若 PostgreSQL 的建表和运行账号分开管理，请先核对已有表结构，再用具备目标 schema 的 `CREATE` 权限和租约表所有者权限的迁移角色执行下列 SQL。给 Master 运行角色授予该 schema 的 `USAGE` 和新表的 `SELECT`、`INSERT`、`UPDATE`、`DELETE` 权限，保留租约表的读写权限及 `remoteflash_deployment` 的 `UPDATE` 权限。首次启动由 Master 校验并更新部署版本，勿提前手改版本号。结构完整后，重开 v3 不要求运行角色有 DDL 权限。
+若 PostgreSQL 的建表和运行账号分开管理，请先核对已有表结构，再用具备目标 schema 的 `CREATE` 权限和租约表所有者权限的迁移角色执行下列 SQL。给 Master 运行角色授予该 schema 的 `USAGE` 和新表的 `SELECT`、`INSERT`、`UPDATE`、`DELETE` 权限，保留租约表的读写权限及 `remoteflash_deployment` 的 `UPDATE` 权限。首次启动由 Master 校验并更新部署版本，勿提前手改版本号。结构完整后，重开 v4 不要求运行角色有 DDL 权限。
 
-**PostgreSQL 多 schema 部署升级前，必须先停止所有旧版 Master，再启动新版。** 旧版按连接默认的 `current_schema()` 加锁。不同连接的 `search_path` 可能不同，旧进程仍有可能覆盖已撤销的会话。请勿对同一数据库做新旧 Master 重叠运行的滚动升级。
+**PostgreSQL 多 schema 部署升级前，必须先停止所有旧版 Master，再启动新版。** 旧版按连接默认的 `current_schema()` 加锁。不同连接的 `search_path` 可能不同，旧进程仍有可能覆盖已撤销的会话。请勿对同一数据库做新旧 Master 重叠运行的滚动升级。升级完成后再使用 `--standby` 启动备实例，并确认备实例与主实例使用完全相同的连接串、部署 ID、签名密钥和管理密钥。
 
 如果 `search_path` 包含多个 schema，Master 会定位 `remoteflash_deployment` 所在的 schema，并使用该 schema 访问部署数据。新版在启动和重连时同时申请默认 schema 和实际部署 schema 的锁。若同一数据库中有多个独立部署，请把各自的部署 schema 放在对应连接的搜索路径首位，避免争用同一把默认锁。可用运行账号执行以下查询，确认部署表所在位置。
 
@@ -126,11 +126,46 @@ CREATE TABLE IF NOT EXISTS plan_entries (
 CREATE TABLE IF NOT EXISTS rf_resource_usage (
     actor text NOT NULL, org text NOT NULL, day bigint NOT NULL,
     seconds_used bigint NOT NULL, relay_bytes bigint NOT NULL, reserved bigint NOT NULL,
+    file_bytes bigint NOT NULL DEFAULT 0, file_reserved bigint NOT NULL DEFAULT 0,
     PRIMARY KEY (actor, org, day)
 );
 CREATE TABLE IF NOT EXISTS rf_resource_deliveries (
     device text PRIMARY KEY, owner text NOT NULL, revision bigint NOT NULL,
     sent bigint NOT NULL, ack bigint, status integer
+);
+CREATE TABLE IF NOT EXISTS rf_leader_lease (
+    singleton boolean NOT NULL PRIMARY KEY CHECK (singleton),
+    owner text NOT NULL, epoch bigint NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rf_login_metrics (
+    day bigint NOT NULL PRIMARY KEY, failures bigint NOT NULL, blocks bigint NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rf_file_batches (
+    id text NOT NULL PRIMARY KEY, device text NOT NULL, owner text NOT NULL, org text NOT NULL,
+    direction integer NOT NULL, state integer NOT NULL, declared bigint NOT NULL,
+    bytes bigint NOT NULL, opened bigint NOT NULL, updated bigint NOT NULL, closed bigint
+);
+CREATE INDEX IF NOT EXISTS rf_file_batches_device ON rf_file_batches(device, state);
+CREATE TABLE IF NOT EXISTS rf_billing_meter (
+    actor text NOT NULL, org text NOT NULL, day bigint NOT NULL, plan_id text NOT NULL,
+    seconds bigint NOT NULL, relay_bytes bigint NOT NULL, file_bytes bigint NOT NULL,
+    PRIMARY KEY (actor, org, day, plan_id)
+);
+CREATE TABLE IF NOT EXISTS rf_billing_subscription_days (
+    user_id text NOT NULL, day bigint NOT NULL, plan_id text NOT NULL, PRIMARY KEY (user_id, day)
+);
+CREATE TABLE IF NOT EXISTS rf_billing_statements (
+    id text NOT NULL PRIMARY KEY, user_id text NOT NULL, org text NOT NULL,
+    period_start bigint NOT NULL, period_end bigint NOT NULL, currency text NOT NULL,
+    amount_micros bigint NOT NULL, status text NOT NULL, external_ref text,
+    settled_at bigint, created_at bigint NOT NULL, lines_json text NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS rf_billing_statements_period
+    ON rf_billing_statements(user_id, period_start, period_end);
+CREATE UNIQUE INDEX IF NOT EXISTS rf_billing_statements_external
+    ON rf_billing_statements(currency, external_ref);
+CREATE TABLE IF NOT EXISTS rf_billing_config (
+    singleton boolean NOT NULL PRIMARY KEY CHECK (singleton), json text NOT NULL
 );
 -- 仅对缺失的列执行回填，保留已记录的最远期限和主机状态。
 BEGIN;
@@ -138,6 +173,9 @@ ALTER TABLE enterprise_session_leases
     ADD COLUMN IF NOT EXISTS billed_until bigint,
     ADD COLUMN IF NOT EXISTS host_active boolean,
     ADD COLUMN IF NOT EXISTS host_ended boolean;
+ALTER TABLE rf_resource_usage
+    ADD COLUMN IF NOT EXISTS file_bytes bigint NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS file_reserved bigint NOT NULL DEFAULT 0;
 UPDATE enterprise_session_leases SET billed_until=expires WHERE billed_until IS NULL;
 UPDATE enterprise_session_leases SET host_active=true WHERE host_active IS NULL;
 UPDATE enterprise_session_leases SET host_ended=false WHERE host_ended IS NULL;
@@ -148,7 +186,7 @@ ALTER TABLE enterprise_session_leases
 COMMIT;
 ```
 
-客户 API（`--public-addr`）提供 `GET /v1/meta`（无鉴权能力发现）、`POST /v1/signin/start`、`POST /v1/signin/poll`、`GET|POST /v1/signin`（本地或混合登录页）、`/v1/oidc/callback`（仅 IdP 重定向地址）、`GET /join`、`POST /v1/join`、`POST /v1/join/claim`、`POST /v1/devices/refresh`、`POST /v1/device/policy`、`GET /v1/account/entitlements`、`GET /v1/devices`、`DELETE /v1/devices/{deviceId}`、`POST /v2/devices/{deviceId}/session-grants`、`POST /v2/session-grants/{sessionId}/release`、`POST /v1/logout` 和 `GET /v1/me`。旧的注册、登录、登记码、领取、地址簿、设备票据和设备共享接口都已移除。
+客户 API（`--public-addr`）提供 `GET /v1/meta`（无鉴权能力发现）、`POST /v1/signin/start`、`POST /v1/signin/poll`、`GET|POST /v1/signin`（本地或混合登录页）、`/v1/oidc/callback`（仅 IdP 重定向地址）、`GET /join`、`POST /v1/join`、`POST /v1/join/claim`、`POST /v1/devices/refresh`、`POST /v1/device/policy`、`GET /v1/account/entitlements`、`GET /v1/account/billing`、`GET /v1/devices`、`DELETE /v1/devices/{deviceId}`、`POST /v2/devices/{deviceId}/session-grants`、`POST /v2/session-grants/{sessionId}/release`、`POST /v1/logout` 和 `GET /v1/me`。旧的注册、登录、登记码、领取、地址簿、设备票据和设备共享接口都已移除。
 
 新客户端从 `POST /v1/signin/start` 开始浏览器登录。纯 OIDC 模式直接跳到 IdP，混合模式可在 Master 登录页选择本地认证或 OIDC。完成认证并输入客户端显示的确认码后，客户端用 `POST /v1/signin/poll` 取回会话。登录用户可通过 `GET /v1/account/entitlements` 查询套餐、生效权益、来源和用量。已登记设备另用设备凭据调用 `POST /v1/device/policy` 查询本机策略。控制中心在启动、登录和定时刷新时更新对应信息。
 
@@ -296,7 +334,7 @@ Windows 主机默认使用 DXGI 捕获显示器。如果远端任务栏区域显
 
 Avalonia 控制端（`avalonia/`）是唯一的 Windows/macOS/Linux/Android 控制端实现，桌面和 Android 共用一套 C# UI，通过 `rf_*` C ABI 复用同一个会话层。macOS 目前是控制端：可以连接 Windows 主机，但不提供共享本机；系统快捷键捕获仍受平台限制。构建、功能状态和限制见 [avalonia/README.md](../avalonia/README.md)。
 
-Android 端提供同样的设备、共享本机、设置三页，以及 Keystore 密码缓存、软键盘/全键盘/快捷键面板、远端光标、按视频宽高比约束的画面、沉浸式全屏、画质预设和文件上传；主机到控制端的下载/续传仍未实现。共享链接/二维码已在「共享本机」页生成并可复制、粘贴填入，URI 协议激活和扫码入口仍待接入。
+Android 端提供同样的设备、共享本机、设置三页，以及 Keystore 密码缓存、软键盘/全键盘/快捷键面板、远端光标、按视频宽高比约束的画面、沉浸式全屏、画质预设和文件上传；主机到控制端的下载/续传仍未实现。共享链接/二维码已在「共享本机」页生成并可复制，Windows/Linux/macOS/Android 的 URI 协议唤起与首页链接浮层的扫码入口已接入：链接只预填并等待显式确认，Android 通过系统文档选择器选择二维码图片，当前不含系统相机直接拍照入口。
 
 控制端外观在「设置 → 外观与显示」里切换：跟随系统、浅色或深色，立即生效并保存；会话页始终是深色。窗口标题栏、边框和缩放保持各系统原生，不自绘。自动化截图时可用环境变量 `REMOTEFLASH_APPEARANCE=light|dark|system` 只覆盖运行时外观，不写设置。
 

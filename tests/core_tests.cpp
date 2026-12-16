@@ -2865,6 +2865,8 @@ static void testGrantRevocation() {
 static void testResourcePolicyWire() {
     static_assert(ResourcePolicy::Size == 293 && relay::kResourcePolicyAckSize == 87);
     static_assert(static_cast<uint8_t>(relay::Type::ResourcePolicyAck) == 60);
+    static_assert(relay::kFileBatchReportSignedSize == 56 && relay::kFileBatchReportSize == 120);
+    static_assert(static_cast<uint8_t>(relay::Type::FileBatchReport) == 63);
     IdentityKey issuer, host;
     CHECK(generateIdentityKeyPair(issuer.pk, issuer.sk));
     CHECK(generateIdentityKeyPair(host.pk, host.sk));
@@ -2930,6 +2932,49 @@ static void testResourcePolicyWire() {
     bytes[45] = 92;
     sign();
     CHECK(p.install(bytes, binding, 112) && p.serial == 92);
+}
+
+static void testFileBatchReplyWire() {
+    static_assert(relay::kFileBatchReplySignedSize == 57 && relay::kFileBatchReplySize == 121);
+    static_assert(static_cast<uint8_t>(relay::Type::FileBatchReply) == 64);
+    IdentityKey issuer, other;
+    CHECK(generateIdentityKeyPair(issuer.pk, issuer.sk));
+    CHECK(generateIdentityKeyPair(other.pk, other.sk));
+    std::array<uint8_t, relay::kFileBatchReplySize> reply{};
+    std::memcpy(reply.data(), "TFR3\x40", 5);
+    std::memcpy(reply.data() + 5, "123456789", 9);
+    for (int i = 0; i < 16; ++i)
+        reply[14 + i] = static_cast<uint8_t>(0xa0 + i);
+    reply[30] = 1;  // download
+    reply[31] = static_cast<uint8_t>(relay::FileBatchDecision::Accepted);
+    reply[32] = static_cast<uint8_t>(relay::FileBatchReason::None);
+    writeLe64(reply.data() + 33, 400);
+    writeLe64(reply.data() + 41, 1000);
+    writeLe64(reply.data() + 49, 1001);
+    CHECK(identitySign(reply.data() + 57, std::span(reply).first(57), issuer.sk));
+    relay::FileBatchReplyView view;
+    CHECK(relay::readFileBatchReply(reply.data(), reply.size(), view));
+    CHECK(std::memcmp(view.device, "123456789", 9) == 0);
+    CHECK(view.batchId[0] == 0xa0 && view.batchId[15] == 0xaf);
+    CHECK(view.direction == 1 && view.decision == 0 && view.reason == 0);
+    CHECK(view.declared == 400 && view.reportTimestamp == 1000 && view.issued == 1001);
+    CHECK(identityVerify(reply.data() + 57, std::span(reply).first(57), issuer.pk));
+    CHECK(!identityVerify(reply.data() + 57, std::span(reply).first(57), other.pk));
+    auto forged = reply;
+    forged[33] ^= 1;  // declared changed: signature no longer covers it
+    CHECK(!identityVerify(forged.data() + 57, std::span(forged).first(57), issuer.pk));
+    auto bad = reply;
+    bad[31] = 2;  // unknown decision
+    CHECK(!relay::readFileBatchReply(bad.data(), bad.size(), view));
+    bad = reply;
+    bad[32] = 9;
+    CHECK(!relay::readFileBatchReply(bad.data(), bad.size(), view));
+    bad = reply;
+    bad[14] ^= 1;  // batch binding is part of the parser fields
+    relay::FileBatchReplyView moved;
+    CHECK(relay::readFileBatchReply(bad.data(), bad.size(), moved));
+    CHECK(std::memcmp(moved.batchId, reply.data() + 14, 16) != 0);
+    CHECK(!identityVerify(bad.data() + 57, std::span(bad).first(57), issuer.pk));
 }
 
 static void testManagedOpenProof() {
@@ -3077,6 +3122,7 @@ int main() {
     testSessionGrantWire();
     testGrantRevocation();
     testResourcePolicyWire();
+    testFileBatchReplyWire();
     testManagedOpenProof();
     testV3AppMessages();
     testFileBrowserProtocol();

@@ -52,6 +52,7 @@ elseif(APPLE)
   add_library(remoteflash_avalonia_ffi SHARED
     mac/rf_ffi_mac.cpp
     mac/mac_decoder.h mac/mac_decoder.cpp
+    mac/mac_url.mm
     mac/mac_video_view.mm
   )
 

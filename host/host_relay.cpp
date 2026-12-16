@@ -106,7 +106,37 @@ void RelayLink::grantStatus(const SessionGrant& grant, bool active) {
         masterTcp->sendRecord(record);
 }
 
+void RelayLink::fileBatchReport(const uint8_t batchId[16], uint8_t direction, uint8_t state, uint64_t declared,
+                                uint64_t bytes) {
+    if (!relayEp || !identity.valid || accountCert.empty() || deviceId.size() != relay::kIdSize)
+        return;
+    std::array<uint8_t, relay::kFileBatchReportSize> record{};
+    std::memcpy(record.data(), relay::kMagic, 4);
+    record[4] = static_cast<uint8_t>(relay::Type::FileBatchReport);
+    std::memcpy(record.data() + 5, deviceId.data(), relay::kIdSize);
+    std::memcpy(record.data() + 14, batchId, 16);
+    record[30] = direction;
+    record[31] = state;
+    auto put64 = [&](size_t offset, uint64_t value) {
+        for (unsigned i = 0; i < 8; ++i)
+            record[offset + i] = static_cast<uint8_t>(value >> (i * 8));
+    };
+    put64(32, declared);
+    put64(40, bytes);
+    put64(48, relay::authNowSec());
+    if (!identitySign(record.data() + relay::kFileBatchReportSignedSize,
+                      std::span(record).first(relay::kFileBatchReportSignedSize), identity.sk))
+        return;
+    sock.send(*relayEp, record);
+    if (masterTcp && masterReady)
+        masterTcp->sendRecord(record);
+}
+
 void RelayLink::handleMasterRecord(const uint8_t* data, size_t n, bool tcp) {
+    if (n == relay::kFileBatchReplySize && data[4] == static_cast<uint8_t>(relay::Type::FileBatchReply)) {
+        host.fileBatchReply({data, n});
+        return;
+    }
     if (n == relay::LeaseRecord{}.size() && data[4] == static_cast<uint8_t>(relay::Type::RevokeGrant)) {
         host.revokeGrant({data, n});
         return;
