@@ -100,16 +100,44 @@ struct SendStore {
 
     SharedEncodedFrame push(const FrameInfo& info, std::span<const uint8_t> data) {
         auto owned = std::make_shared<std::vector<uint8_t>>(data.begin(), data.end());
-        {
-            std::lock_guard lk(m);
-            auto& f = frames[next];
-            next = (next + 1) % kHistory;
-            f.info = info;
-            f.frameSize = static_cast<uint32_t>(data.size());
-            f.fragCount = static_cast<uint16_t>((data.size() + kMaxVideoPayload - 1) / kMaxVideoPayload);
-            f.data = owned;
-        }
+        pushOwned(info, owned);
         return owned;
+    }
+
+    // Stores an already-owned payload without copying it again.
+    void pushOwned(const FrameInfo& info, const SharedEncodedFrame& data) {
+        std::lock_guard lk(m);
+        auto& f = frames[next];
+        next = (next + 1) % kHistory;
+        f.info = info;
+        f.frameSize = data ? static_cast<uint32_t>(data->size()) : 0;
+        f.fragCount = data ? static_cast<uint16_t>((data->size() + kMaxVideoPayload - 1) / kMaxVideoPayload) : 0;
+        f.data = data;
+    }
+
+    // Frames evicted from the send queue were never put on the wire (or were
+    // abandoned as a stale chain), so they must not come back through NACK
+    // retransmission.
+    void discardFrame(uint32_t frameId) {
+        std::lock_guard lk(m);
+        for (auto& f : frames) {
+            if (f.data && f.info.frameId == frameId) {
+                f = {};
+                return;
+            }
+        }
+    }
+
+    void discardFrames(std::span<const uint32_t> frameIds) {
+        if (frameIds.empty())
+            return;
+        std::lock_guard lk(m);
+        for (auto& f : frames) {
+            if (!f.data)
+                continue;
+            if (std::find(frameIds.begin(), frameIds.end(), f.info.frameId) != frameIds.end())
+                f = {};
+        }
     }
 
     // Retransmits every missing fragment once for one client. `nackedAtUs` is

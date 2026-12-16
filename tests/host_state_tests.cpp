@@ -17,6 +17,7 @@
 #include "host_network.h"
 #include "session_iteration.h"
 #include "input_backend.h"
+#include "video_send_queue.h"
 
 using namespace remoteflash;
 
@@ -883,6 +884,289 @@ void testVideoRetransmitHistory() {
         },
         4));
     CHECK(packets > 9); // data plus FEC, every packet consumed the same budget
+
+    SendStore discarded;
+    SendStore::NackHistory discardedHistory;
+    discarded.push({300}, data);
+    discarded.push({301}, data);
+    const std::vector<uint32_t> gone{300};
+    discarded.discardFrames({gone.data(), gone.size()});
+    CHECK(discarded.retransmit(300, 9, mask, {}, socket, 1, seq, {}, discardedHistory) == 0);
+    CHECK(discarded.retransmit(301, 9, mask, {}, socket, 1, seq, {}, discardedHistory) == 3);
+    discarded.discardFrame(301);
+    CHECK(discarded.retransmit(301, 9, mask, {}, socket, 1, seq, {}, discardedHistory) == 0);
+}
+
+struct TestSendFrame {
+    FrameInfo info;
+    uint64_t enqueuedUs = 0;
+};
+
+TestSendFrame sendFrame(uint32_t id, bool key, uint64_t enqueuedUs) {
+    return {{id, key ? FrameType::Key : FrameType::Delta, Codec::H264, 0}, enqueuedUs};
+}
+
+void testVideoSendQueue() {
+    using Queue = remoteflash::host::VideoSendQueue<TestSendFrame>;
+    constexpr uint64_t kBudget = remoteflash::host::kVideoQueueDelayBudgetUs;
+
+    // Exact time threshold: a frame at the budget is still fresh, one
+    // microsecond past it expires the whole waiting delta chain.
+    {
+        Queue queue;
+        CHECK(queue.pushDelta(sendFrame(0, false, 1'000), 1'000).queued);
+        auto fresh = queue.pop(1'000 + kBudget);
+        CHECK(fresh.frame && fresh.frame->info.frameId == 0);
+        CHECK(!fresh.requestKey && fresh.droppedIds.empty());
+
+        CHECK(queue.pushDelta(sendFrame(1, false, 5'000), 5'000).queued);
+        CHECK(queue.pushDelta(sendFrame(2, false, 6'000), 6'000).queued);
+        auto stale = queue.pop(5'000 + kBudget + 1);
+        CHECK(!stale.frame.has_value());
+        CHECK(stale.requestKey);
+        CHECK(stale.droppedIds.size() == 2);
+        CHECK(queue.chainBroken() && queue.empty());
+        CHECK(!remoteflash::host::videoFrameExpired(2'000, 1'000, kBudget));
+    }
+
+    // Breaking the chain drops later deltas without re-requesting a key, and a
+    // new key recovers a complete decodable chain in frame order.
+    {
+        Queue queue;
+        for (uint32_t i = 0; i < 4; ++i)
+            CHECK(queue.pushDelta(sendFrame(i, false, 10'000 + i), 10'000 + i).queued);
+        auto expired = queue.pop(10'000 + kBudget + 10);
+        CHECK(!expired.frame.has_value());
+        CHECK(expired.requestKey && expired.droppedIds.size() == 4);
+        for (uint32_t i = 4; i < 7; ++i) {
+            auto dropped = queue.pushDelta(sendFrame(i, false, 12'000), 12'000);
+            CHECK(!dropped.queued && !dropped.requestKey && dropped.droppedIds.empty());
+        }
+
+        auto pushedKey = queue.pushKey(sendFrame(7, true, 20'000), 20'000);
+        CHECK(pushedKey.queued && pushedKey.droppedIds.empty());
+        CHECK(!queue.chainBroken());
+        CHECK(queue.pushDelta(sendFrame(8, false, 20'100), 20'100).queued);
+        CHECK(queue.pushDelta(sendFrame(9, false, 20'200), 20'200).queued);
+        auto key = queue.pop(20'300);
+        CHECK(key.frame && key.frame->info.frameId == 7 && queue.keyInFlight());
+
+        // Deltas queued behind an in-flight key are not expired while the key
+        // is still serializing.
+        CHECK(queue.pushDelta(sendFrame(10, false, 20'400), 20'400).queued);
+        const uint64_t late = 20'300 + 2 * kBudget;
+        auto queuedLate = queue.pushDelta(sendFrame(11, false, 20'500), late);
+        CHECK(queuedLate.queued && queuedLate.droppedIds.empty() && !queuedLate.requestKey);
+
+        // Completing the key rebases the waiting chain, so the full chain is
+        // delivered without another key request.
+        const uint64_t keyDoneUs = 50'000;
+        queue.finishFrame(true, true, keyDoneUs);
+        CHECK(!queue.keyInFlight());
+        for (uint32_t expected = 8; expected <= 11; ++expected) {
+            auto frame = queue.pop(keyDoneUs + kBudget);
+            CHECK(frame.frame && frame.frame->info.frameId == expected);
+            CHECK(!frame.requestKey && frame.droppedIds.empty());
+        }
+        CHECK(queue.empty());
+    }
+
+    // A queued key supersedes every waiting frame, including an older queued
+    // key; an aborted key does not rebase the old timestamps.
+    {
+        Queue queue;
+        CHECK(queue.pushKey(sendFrame(20, true, 30'000), 30'000).queued);
+        CHECK(queue.pushDelta(sendFrame(21, false, 30'100), 30'100).queued);
+        auto replacement = queue.pushKey(sendFrame(22, true, 30'200), 30'200);
+        CHECK(replacement.queued && replacement.droppedIds.size() == 2);
+        CHECK(queue.size() == 1 && !queue.chainBroken());
+        auto key = queue.pop(30'300);
+        CHECK(key.frame && key.frame->info.frameId == 22);
+
+        CHECK(queue.pushDelta(sendFrame(23, false, 30'400), 30'400).queued);
+        queue.finishFrame(true, false, 90'000);
+        CHECK(!queue.keyInFlight());
+        auto stale = queue.pop(30'400 + kBudget + 1);
+        CHECK(!stale.frame.has_value() && stale.requestKey && stale.droppedIds.size() == 1);
+    }
+
+    // Capacity is a memory bound; time remains the freshness policy.
+    {
+        Queue queue;
+        for (size_t i = 0; i < remoteflash::host::kMaxPendingVideoFrames; ++i)
+            CHECK(queue.pushDelta(sendFrame(static_cast<uint32_t>(i), false, 100), 100).queued);
+        auto full = queue.pushDelta(sendFrame(100, false, 101), 101);
+        CHECK(!full.queued && full.requestKey && full.droppedIds.empty());
+        CHECK(queue.chainBroken());
+    }
+
+    // Capture-side admission expires the old chain before copying the new
+    // payload, and the sender can still break the chain while that payload is
+    // being prepared.
+    {
+        Queue queue;
+        CHECK(queue.pushDelta(sendFrame(30, false, 1'000), 1'000).queued);
+        CHECK(queue.pushDelta(sendFrame(31, false, 1'016), 1'016).queued);
+        auto stale = queue.admitDelta(1'000 + kBudget + 1);
+        CHECK(!stale.queued && stale.requestKey && stale.droppedIds.size() == 2);
+        CHECK(queue.chainBroken() && queue.empty());
+        CHECK(!queue.pushAdmittedDelta(sendFrame(32, false, 2'000)));
+
+        Queue raced;
+        CHECK(raced.admitDelta(3'000).queued);
+        raced.markChainBroken();
+        CHECK(!raced.pushAdmittedDelta(sendFrame(33, false, 3'000)));
+        CHECK(raced.chainBroken());
+    }
+
+    // A long in-flight key can let its waiting delta suffix fill the queue.
+    // Capacity overflow must preserve the sendable prefix, break the chain for
+    // later deltas, and keep that break across the in-flight key's completion.
+    {
+        Queue queue;
+        CHECK(queue.pushKey(sendFrame(40, true, 1'000), 1'000).queued);
+        auto key = queue.pop(1'001);
+        CHECK(key.frame && key.frame->info.frameId == 40 && queue.keyInFlight() && queue.outstandingKey());
+
+        const uint64_t enqBase = 2'000;
+        for (size_t i = 0; i < remoteflash::host::kMaxPendingVideoFrames; ++i) {
+            const uint32_t id = static_cast<uint32_t>(41 + i);
+            CHECK(queue.pushDelta(sendFrame(id, false, enqBase + i), enqBase + i).queued);
+        }
+        CHECK(queue.size() == remoteflash::host::kMaxPendingVideoFrames);
+        auto overflow = queue.pushDelta(sendFrame(41 + 64, false, enqBase + 100), enqBase + 100);
+        CHECK(!overflow.queued && overflow.requestKey && overflow.droppedIds.empty());
+        CHECK(queue.chainBroken() && queue.size() == remoteflash::host::kMaxPendingVideoFrames);
+        auto more = queue.pushDelta(sendFrame(42 + 64, false, enqBase + 101), enqBase + 101);
+        CHECK(!more.queued && !more.requestKey && more.droppedIds.empty());
+
+        const uint64_t keyDoneUs = enqBase + 500;
+        queue.finishFrame(true, true, keyDoneUs);
+        CHECK(!queue.keyInFlight());
+        CHECK(queue.chainBroken());
+        auto stillBroken = queue.pushDelta(sendFrame(43 + 64, false, keyDoneUs + 1), keyDoneUs + 1);
+        CHECK(!stillBroken.queued && !stillBroken.requestKey && stillBroken.droppedIds.empty());
+
+        // A new key appends after the still-fresh prefix instead of throwing
+        // it away; one old tail delta is dropped to keep the hard bound, so
+        // the gap sits immediately before the independent key. The earlier
+        // prefix stays decodable, and the new chain resumes after the key.
+        const uint32_t tailOldId = 41 + 63;
+        auto newKey = queue.pushKey(sendFrame(50, true, keyDoneUs + 2), keyDoneUs + 2);
+        CHECK(newKey.queued && !queue.chainBroken());
+        CHECK(queue.size() == remoteflash::host::kMaxPendingVideoFrames);
+        CHECK(newKey.droppedIds.size() == 1 && newKey.droppedIds.front() == tailOldId);
+        for (uint32_t expected = 41; expected < tailOldId; ++expected) {
+            auto pending = queue.pop(keyDoneUs + 10);
+            CHECK(pending.frame && pending.frame->info.frameId == expected);
+            CHECK(!pending.requestKey && pending.droppedIds.empty());
+        }
+        auto secondKey = queue.pop(keyDoneUs + 10);
+        CHECK(secondKey.frame && secondKey.frame->info.frameId == 50 && queue.keyInFlight());
+        queue.finishFrame(true, true, keyDoneUs + 20);
+        CHECK(queue.pushDelta(sendFrame(51, false, keyDoneUs + 21), keyDoneUs + 21).queued);
+        auto tail = queue.pop(keyDoneUs + 21);
+        CHECK(tail.frame && tail.frame->info.frameId == 51);
+    }
+
+    // A queued key survives a stale delta prefix; only the expired prefix is
+    // dropped before the key is sent.
+    {
+        Queue queue;
+        CHECK(queue.pushDelta(sendFrame(60, false, 1'000), 1'000).queued);
+        CHECK(queue.pushKey(sendFrame(61, true, 1'001), 1'001).queued);
+        CHECK(queue.outstandingKey());
+        auto popped = queue.pop(1'000 + kBudget + 1);
+        CHECK(popped.frame && popped.frame->info.frameId == 61);
+        CHECK(popped.droppedIds.size() == 1 && popped.droppedIds.front() == 60);
+        CHECK(!popped.requestKey && queue.keyInFlight());
+    }
+
+    // A packetize failure abandons every waiting dependent frame and leaves
+    // the chain broken until a new key.
+    {
+        Queue queue;
+        CHECK(queue.pushDelta(sendFrame(70, false, 100), 100).queued);
+        CHECK(queue.pushKey(sendFrame(71, true, 101), 101).queued);
+        CHECK(queue.pushDelta(sendFrame(72, false, 102), 102).queued);
+        auto abandoned = queue.abandonChain();
+        CHECK(abandoned.size() == 3 && queue.empty() && queue.chainBroken());
+        CHECK(!queue.outstandingKey());
+    }
+}
+
+void testKeyFrameRequest() {
+    using Request = remoteflash::host::KeyFrameRequest;
+    constexpr uint64_t kCooldown = remoteflash::host::kKeyFrameCooldownUs;
+    Request request;
+    CHECK(!request.consume(1'000, 0, false, false));
+    request.request();
+    CHECK(request.ready(1'000, 0, true, false) == false);
+    CHECK(request.ready(1'000, 0, false, false));
+    CHECK(request.consume(1'000, 0, false, false));
+    CHECK(!request.pending() && request.lastProducedUs() == 1'000);
+    CHECK(!request.consume(1'000, 0, false, false));
+
+    // Inside the cooldown the request stays pending and coalesces, then is
+    // served when the cooldown expires (the static timeout keeps retrying).
+    request.request();
+    CHECK(!request.consume(1'000 + kCooldown - 1, 0, false, false));
+    CHECK(request.pending());
+    request.request();
+    CHECK(request.consume(1'000 + kCooldown, 0, false, false));
+    CHECK(!request.pending());
+
+    // An outstanding queued/in-flight key defers production even after the
+    // cooldown, without dropping the pending request.
+    request.request();
+    CHECK(!request.consume(1'000 + 2 * kCooldown, 0, true, false));
+    CHECK(request.pending());
+    CHECK(request.consume(1'000 + 2 * kCooldown + 1, 0, false, false));
+
+    // Windows forced display/policy requests bypass the cooldown but still
+    // wait for an outstanding key; Linux passes bypass=false.
+    request.request(true);
+    CHECK(request.forced() && request.pending());
+    CHECK(!request.consume(1'000 + 2 * kCooldown + 2, 0, true, true));
+    CHECK(request.pending() && request.forced());
+    CHECK(request.consume(1'000 + 2 * kCooldown + 2, 0, false, true));
+    CHECK(!request.pending() && !request.forced());
+
+    request.request(true);
+    const uint64_t forcedAt = 1'000 + 2 * kCooldown + 2;
+    CHECK(!request.consume(forcedAt + 3, 0, false, false));
+    CHECK(request.pending() && request.forced());
+    CHECK(request.consume(forcedAt + kCooldown, 0, false, false));
+
+    // Encoder reinit timestamp throttles like a produced key.
+    const uint64_t reinitUs = 100'000'000;
+    request.request();
+    CHECK(!request.consume(reinitUs + 1, reinitUs, false, false));
+    CHECK(request.pending());
+
+    // A naturally produced key that is actually enqueued satisfies the
+    // pending request and starts the cooldown at its enqueue time.
+    const uint64_t naturalEnqueueUs = reinitUs + 50'000;
+    request.produced(naturalEnqueueUs);
+    CHECK(!request.pending() && !request.forced());
+    CHECK(request.lastProducedUs() == naturalEnqueueUs);
+    request.request();
+    CHECK(!request.consume(naturalEnqueueUs + kCooldown - 1, 0, false, false));
+    CHECK(request.pending());
+    CHECK(request.consume(naturalEnqueueUs + kCooldown, 0, false, false));
+
+    // A slow encode's earlier consume timestamp must not shorten the cooldown
+    // once the key reaches the send queue.
+    const uint64_t consumeAt = naturalEnqueueUs + 2 * kCooldown;
+    request.request();
+    CHECK(request.consume(consumeAt, 0, false, false));
+    const uint64_t enqueuedUs = consumeAt + 2 * kCooldown;
+    request.produced(enqueuedUs);
+    CHECK(request.lastProducedUs() == enqueuedUs);
+    request.request();
+    CHECK(!request.consume(enqueuedUs + kCooldown - 1, 0, false, false));
+    CHECK(request.pending());
+    CHECK(request.consume(enqueuedUs + kCooldown, 0, false, false));
 }
 
 void testFileBrowserHeldBack() {
@@ -1060,6 +1344,8 @@ int main() {
     restarted.path = path + "/invalid";
     CHECK(!restarted.end(b, 161) && restarted.blocked(b, 161));
     testVideoRetransmitHistory();
+    testVideoSendQueue();
+    testKeyFrameRequest();
     testInputSessions();
     testClipboard();
     testCursorPosition();

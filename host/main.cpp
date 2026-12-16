@@ -36,6 +36,7 @@
 #include <iostream>
 #include "shared_state.h"
 #include "service_protocol.h"
+#include "video_send_queue.h"
 #include "remoteflash/log.h"
 #include "remoteflash/adaptive.h"
 #include "remoteflash/clock.h"
@@ -231,16 +232,15 @@ struct HostPipeline {
     std::unique_ptr<VideoEncoder> encoder;
     FramePtr lastFrame;
     bool pipelineReady = false;
-    bool pendingKey = false;
+    remoteflash::host::KeyFrameRequest keyRequest;
     // Set when a 4:4:4 pipeline failed to open at runtime, so the requirement
     // resolver stops asking for it instead of rebuilding forever.
     bool chroma444Unavailable = false;
     // Key frame production cooldown. A stalled client re-asks constantly; each
     // key frame is tens of times larger than a delta frame, so answering every
     // request floods the exact link whose congestion caused the stall - a
-    // self-sustaining collapse. Requests arriving inside the cooldown are
-    // dropped; the client re-asks on its own schedule.
-    uint64_t lastKeyProducedUs = 0;
+    // self-sustaining collapse. Requests inside the cooldown stay pending and
+    // are served once it expires instead of requesting a key they dropped.
     uint64_t lastEncoderReinitUs = 0;
     bool hadClient = false;
     uint32_t nextFrameId = 0;
@@ -280,9 +280,10 @@ struct HostPipeline {
     uint64_t encoderBitrate = 0;
     int encoderFps = 0;
 
-    uint64_t statFrames = 0, statBytes = 0, statConvertUs = 0, statDrops = 0, statStartUs = nowUs();
+    uint64_t statFrames = 0, statBytes = 0, statConvertUs = 0, statStartUs = nowUs();
     // Cross-thread counters: the sender thread adds, the capture loop reads
     // and resets once a second.
+    std::atomic<uint64_t> statDrops{0};
     std::atomic<uint64_t> statEncodeUs{0};
     std::atomic<uint64_t> statSendFailures{0};
 
@@ -302,16 +303,13 @@ struct HostPipeline {
         std::vector<VideoTarget> targets;
         uint16_t fecGroupSize = 0;
         uint64_t paceRate = 0;
+        uint64_t enqueuedUs = 0;
     };
-    static constexpr size_t kMaxPendingVideoFrames = 64;
     std::mutex sendM;
     std::condition_variable sendCv;
-    std::deque<PendingFrame> sendQueue;
+    remoteflash::host::VideoSendQueue<PendingFrame> sendQueue;
     std::atomic<bool> sendStop{false};
     std::thread sender;
-    // Set once a full send queue forces a frame drop: subsequent deltas are
-    // useless until a key frame restarts the chain.
-    bool dropUntilKey = false;
 
     static AdaptiveConfig makeAdaptiveConfig(uint64_t maxBitrate, int maxFps) {
         AdaptiveConfig adaptiveCfg;
@@ -344,14 +342,14 @@ struct HostPipeline {
 
 #ifdef _WIN32
     void discardDisplayFrames() {
-        dropUntilKey = true;
-        pendingKey = true;
         nextCaptureUs = 0;
         lastSentFrame.store(0);
         {
             std::lock_guard lk(sendM);
             sendQueue.clear();
+            sendQueue.markChainBroken();
         }
+        keyRequest.request(true);
         std::lock_guard lk(store.m);
         store.frames = {};
         store.next = 0;
@@ -531,24 +529,100 @@ struct HostPipeline {
 
     void senderRun() {
         uint64_t nextSendUs = 0, generation = 0;
+#ifdef _WIN32
+        uint64_t displayGeneration = 0;
+#endif
         for (;;) {
             PendingFrame pf;
+            bool haveFrame = false, requestKey = false;
+            std::vector<uint32_t> droppedIds;
             {
                 std::unique_lock lk(sendM);
                 sendCv.wait(lk, [&] { return sendStop.load(std::memory_order_relaxed) || !sendQueue.empty(); });
                 if (sendStop.load(std::memory_order_relaxed) || sendQueue.empty())
                     return;
-                pf = std::move(sendQueue.front());
-                sendQueue.pop_front();
+                auto popped = sendQueue.pop(nowUs());
+                haveFrame = popped.frame.has_value();
+                if (haveFrame)
+                    pf = std::move(*popped.frame);
+                requestKey = popped.requestKey;
+                droppedIds = std::move(popped.droppedIds);
             }
-            if (pf.policyGeneration != state.policyGeneration.load())
+            if (!droppedIds.empty()) {
+                store.discardFrames(droppedIds);
+                statDrops.fetch_add(droppedIds.size(), std::memory_order_relaxed);
+            }
+            if (requestKey)
+                requestKeyFrame();
+            if (!haveFrame)
                 continue;
+            const bool key = pf.info.type == FrameType::Key;
+            if (pf.policyGeneration != state.policyGeneration.load()) {
+                if (key) {
+                    std::lock_guard lk(sendM);
+                    sendQueue.finishFrame(true, false, nowUs());
+                }
+                store.discardFrame(pf.info.frameId);
+                statDrops.fetch_add(1, std::memory_order_relaxed);
+                continue;
+            }
             if (generation != pf.policyGeneration) {
                 generation = pf.policyGeneration;
                 nextSendUs = 0;
             }
-            transmitFrame(pf, nextSendUs);
+#ifdef _WIN32
+            const uint64_t currentDisplayGeneration = state.displayGeneration.load();
+            if (displayGeneration != currentDisplayGeneration) {
+                displayGeneration = currentDisplayGeneration;
+                nextSendUs = 0;
+            }
+#endif
+            const TransmitResult result = transmitFrame(pf, nextSendUs);
+            const bool completed = result == TransmitResult::Completed;
+            if (result == TransmitResult::Failed) {
+                store.discardFrame(pf.info.frameId);
+                statDrops.fetch_add(1, std::memory_order_relaxed);
+                std::vector<uint32_t> waiting;
+                {
+                    std::lock_guard lk(sendM);
+                    if (key)
+                        sendQueue.finishFrame(true, false, nowUs());
+                    waiting = sendQueue.abandonChain();
+                }
+                if (!waiting.empty()) {
+                    store.discardFrames(waiting);
+                    statDrops.fetch_add(waiting.size(), std::memory_order_relaxed);
+                }
+                // A frame that could not be packetized never reached the
+                // client; deltas depending on it cannot be decoded, so restart
+                // the chain from a new key instead of stalling forever.
+                requestKeyFrame();
+                continue;
+            }
+            if (!completed) {
+                store.discardFrame(pf.info.frameId);
+                statDrops.fetch_add(1, std::memory_order_relaxed);
+            }
+            if (key) {
+                std::lock_guard lk(sendM);
+                sendQueue.finishFrame(true, completed, nowUs());
+            }
         }
+    }
+
+    void requestKeyFrame() {
+        std::lock_guard lk(state.m);
+        state.keyRequested = true;
+    }
+
+    bool chainBroken() {
+        std::lock_guard lk(sendM);
+        return sendQueue.chainBroken();
+    }
+
+    bool outstandingKey() {
+        std::lock_guard lk(sendM);
+        return sendQueue.outstandingKey();
     }
 
     bool snapshotSessions(std::vector<VideoTarget>& targets) {
@@ -571,7 +645,9 @@ struct HostPipeline {
                 pipelineReady = false;
                 sessionAdapt.clear();
                 nextCaptureUs = 0;
-                dropUntilKey = true;
+                keyRequest.request(true);
+                std::lock_guard qlk(sendM);
+                sendQueue.markChainBroken();
             }
             for (const auto& t : state.targets) {
 #ifdef _WIN32
@@ -585,7 +661,8 @@ struct HostPipeline {
                 hadClient = false;
             } else {
                 hadClient = true;
-                pendingKey |= std::exchange(state.keyRequested, false);
+                if (std::exchange(state.keyRequested, false))
+                    keyRequest.request();
                 // Heal a lost tail frame: the screen went static, yet a Hello
                 // sent after our last frame says some client never got it.
                 const uint32_t sentPlusOne = lastSentFrame.load(std::memory_order_relaxed);
@@ -593,7 +670,7 @@ struct HostPipeline {
                     const uint64_t sentUs = lastSendUsAtomic.load(std::memory_order_relaxed);
                     for (const auto& t : targets) {
                         if (t.lastFrameId != sentPlusOne - 1 && t.lastHelloUs > sentUs + 50'000) {
-                            pendingKey = true;
+                            keyRequest.request();
                             lastHealUs = now;
                             break;
                         }
@@ -706,18 +783,40 @@ struct HostPipeline {
         return std::min({maxBitrate, cap, uint64_t{ceiling.video} * 1000});
     }
 
-    bool consumeKeyRequest(uint64_t ts) {
-        if (!std::exchange(pendingKey, false))
-            return false;
+    bool keyRequestBypassesCooldown() const {
 #ifdef _WIN32
-        if (dropUntilKey)
-            return true;
+        return keyRequest.forced();
+#else
+        return false;
 #endif
-        const uint64_t ref = std::max(lastKeyProducedUs, lastEncoderReinitUs);
-        if (ref != 0 && ts - ref < 400'000)
+    }
+
+    bool consumeKeyRequest(uint64_t ts) {
+        // A pending request that is inside the cooldown (or waiting for an
+        // outstanding key) stays pending so a static screen can retry on its
+        // 50 ms capture timeout after the cooldown expires.
+        return keyRequest.consume(ts, lastEncoderReinitUs, outstandingKey(), keyRequestBypassesCooldown());
+    }
+
+    bool keyRequestReady(uint64_t ts) {
+        if (!keyRequest.pending())
             return false;
-        lastKeyProducedUs = ts;
-        return true;
+        const bool outstanding = outstandingKey();
+        return keyRequest.ready(ts, lastEncoderReinitUs, outstanding, keyRequestBypassesCooldown());
+    }
+
+    // Keep encoder submissions bounded by the queue plus frames already in the
+    // encoder, so an in-flight key that serializes slowly cannot let waiting
+    // deltas overflow the queue and drop an encoded delta (which would break
+    // the dependency chain and request another key).
+    bool canEncodeDelta() {
+        std::lock_guard lk(sendM);
+        const size_t inEncoder = static_cast<size_t>(std::max(0, encoder->inFlight()));
+        // A stuck encoder must still reach its own submit failure/rebuild path
+        // instead of being throttled forever here.
+        if (inEncoder >= remoteflash::host::kMaxPendingVideoFrames)
+            return sendQueue.size() < remoteflash::host::kMaxPendingVideoFrames;
+        return sendQueue.size() + inEncoder < remoteflash::host::kMaxPendingVideoFrames;
     }
 
     void resetEncoder() {
@@ -760,7 +859,7 @@ struct HostPipeline {
         encoderBitrate = targetBitrate;
         encoderFps = targetFps;
         lastEncoderReinitUs = nowUs();
-        pendingKey = true;
+        keyRequest.request();
         capture->requestRefresh();
         {
             std::lock_guard lk(state.m);
@@ -889,31 +988,79 @@ struct HostPipeline {
                     const std::vector<VideoTarget>& targets) {
         const uint32_t id = nextFrameId++;
         const FrameInfo info{id, key ? FrameType::Key : FrameType::Delta, encoderCfg.codec, captureTsUs};
+        const uint64_t enqueuedUs = nowUs();
+        bool admitted = key, queued = false, requestKey = false;
+        std::vector<uint32_t> droppedIds;
         // A dropped delta invalidates every delta after it, so once the sender
-        // falls a full queue behind there is no point transmitting anything
-        // until a key frame restarts the chain.
-        if (dropUntilKey && !key) {
-            ++statDrops;
-            return;
-        }
-        {
-            std::lock_guard lk(sendM);
-            if (sendQueue.size() >= kMaxPendingVideoFrames) {
-                dropUntilKey = true;
-                ++statDrops;
-                std::lock_guard slk(state.m);
-                state.keyRequested = true;
-                return;
+        // has broken the dependency chain there is no point queueing anything
+        // until a key frame restarts it. Also reject stale/full deltas before
+        // copying their payload into the retransmit store.
+        if (!key) {
+            {
+                std::lock_guard lk(sendM);
+                auto result = sendQueue.admitDelta(enqueuedUs);
+                admitted = result.queued;
+                requestKey = result.requestKey;
+                droppedIds = std::move(result.droppedIds);
             }
         }
-        dropUntilKey = false;
-        SharedEncodedFrame encoded;
+        if (!droppedIds.empty()) {
+            store.discardFrames(droppedIds);
+            statDrops.fetch_add(droppedIds.size(), std::memory_order_relaxed);
+            droppedIds.clear();
+        }
+        if (!admitted) {
+            statDrops.fetch_add(1, std::memory_order_relaxed);
+            if (requestKey)
+                requestKeyFrame();
+            return;
+        }
+        auto owned = std::make_shared<std::vector<uint8_t>>(data.begin(), data.end());
         {
             std::lock_guard lk(state.m);
             if (policyGeneration != state.policyGeneration.load())
                 return;
-            encoded = store.push(info, data);
+            store.pushOwned(info, owned);
         }
+        PendingFrame pf;
+#ifdef _WIN32
+        pf.generation = captureGeneration;
+#endif
+        pf.policyGeneration = policyGeneration;
+        pf.info = info;
+        pf.data = owned;
+        pf.targets = targets;
+        pf.fecGroupSize = fecGroupSize;
+        pf.paceRate = stillRefresh
+                          ? std::min(targetBitrate, bitrateCeiling())
+                          : std::min(std::max(targetBitrate, encoderBitrate) * 5 / 4, uint64_t{ceiling.video} * 1000);
+        pf.enqueuedUs = enqueuedUs;
+        {
+            std::lock_guard lk(sendM);
+            if (key) {
+                auto result = sendQueue.pushKey(std::move(pf), enqueuedUs);
+                queued = result.queued;
+                requestKey = result.requestKey;
+                droppedIds = std::move(result.droppedIds);
+            } else {
+                // The sender may have broken the chain while this frame was
+                // being prepared; pushAdmittedDelta rechecks under the same lock.
+                queued = sendQueue.pushAdmittedDelta(std::move(pf));
+            }
+        }
+        if (!droppedIds.empty()) {
+            store.discardFrames(droppedIds);
+            statDrops.fetch_add(droppedIds.size(), std::memory_order_relaxed);
+        }
+        if (!queued) {
+            store.discardFrame(id);
+            statDrops.fetch_add(1, std::memory_order_relaxed);
+            if (requestKey)
+                requestKeyFrame();
+            return;
+        }
+        if (key)
+            keyRequest.produced(nowUs());
         ++statFrames;
         statBytes += data.size();
         const uint8_t sentCodecBit = encoderCfg.codec == Codec::Hevc ? kCodecCapHevc : kCodecCapH264;
@@ -923,74 +1070,81 @@ struct HostPipeline {
             if (auto it = sessionAdapt.find(t.sessionId); it != sessionAdapt.end())
                 it->second.hostBytesSinceFeedback += data.size();
         }
-        PendingFrame pf;
-#ifdef _WIN32
-        pf.generation = captureGeneration;
-#endif
-        pf.policyGeneration = policyGeneration;
-        pf.info = info;
-        pf.data = std::move(encoded);
-        pf.targets = targets;
-        pf.fecGroupSize = fecGroupSize;
-        pf.paceRate = stillRefresh
-                          ? std::min(targetBitrate, bitrateCeiling())
-                          : std::min(std::max(targetBitrate, encoderBitrate) * 5 / 4, uint64_t{ceiling.video} * 1000);
-        {
-            std::lock_guard lk(sendM);
-            sendQueue.push_back(std::move(pf));
-        }
         sendCv.notify_one();
     }
 
+    enum class TransmitResult { Completed, Aborted, Failed };
+
     // Sender-thread side: pace the fragments over the frame interval instead
     // of bursting the whole frame into the socket at once - bursts overflow
-    // the queues of anything slower than a LAN switch.
-    void transmitFrame(PendingFrame& pf, uint64_t& nextSendUs) {
+    // the queues of anything slower than a LAN switch. Aborted covers
+    // generation changes and shutdown; Failed is a real packetize failure
+    // that must break the dependent chain and request a new key.
+    TransmitResult transmitFrame(PendingFrame& pf, uint64_t& nextSendUs) {
         // An idle sender must not bank bandwidth for the next frame.
         nextSendUs = std::max(nextSendUs, nowUs());
         std::atomic<uint64_t> templateSeq{0};
-        packetizeFrame(
+        bool aborted = false;
+        const auto abortedByGeneration = [&] {
+            if (pf.policyGeneration != state.policyGeneration.load())
+                return true;
+#ifdef _WIN32
+            if (pf.generation != state.displayGeneration.load())
+                return true;
+#endif
+            return false;
+        };
+        const bool packetized = packetizeFrame(
             pf.info, {pf.data->data(), pf.data->size()}, session, templateSeq,
             [&](std::span<uint8_t> d) {
+                if (aborted)
+                    return;
+                if (sendStop.load(std::memory_order_relaxed) || abortedByGeneration()) {
+                    aborted = true;
+                    return;
+                }
                 const uint64_t intervalUs =
                     static_cast<uint64_t>(d.size() + kAeadTagSize) * 8 * 1'000'000 / pf.paceRate;
                 const uint8_t codecBit = pf.info.codec == Codec::Hevc ? kCodecCapHevc : kCodecCapH264;
-                if (pf.policyGeneration != state.policyGeneration.load())
-                    return;
                 while (nextSendUs > nowUs() + 10'000) {
-                    if (sendStop.load() || pf.policyGeneration != state.policyGeneration.load())
+                    if (sendStop.load(std::memory_order_relaxed) || abortedByGeneration()) {
+                        aborted = true;
                         return;
+                    }
                     sleepMs(5);
                 }
                 waitUntilUs(nextSendUs);
-                if (pf.policyGeneration != state.policyGeneration.load())
+                if (sendStop.load(std::memory_order_relaxed) || abortedByGeneration()) {
+                    aborted = true;
                     return;
-#ifdef _WIN32
-                if (pf.generation != state.displayGeneration.load())
-                    return;
-#endif
+                }
                 for (const auto& t : pf.targets) {
                     if (t.media.codecCaps != 0 && !(t.media.codecCaps & codecBit))
                         continue;
                     while (!t.budget->reserve(d.size() + kAeadTagSize, nowUs())) {
-                        if (sendStop.load() || pf.policyGeneration != state.policyGeneration.load())
+                        if (sendStop.load(std::memory_order_relaxed) || abortedByGeneration()) {
+                            aborted = true;
                             return;
+                        }
                         sleepMs(1);
+                    }
+                    if (abortedByGeneration()) {
+                        aborted = true;
+                        return;
                     }
                     const uint64_t seq = t.videoSeq->fetch_add(1, std::memory_order_relaxed);
                     rewritePacketSeq(d, seq);
                     uint8_t encrypted[kMaxDatagram];
                     const size_t encryptedLen = encryptDatagram(encrypted, d, t.txKey);
                     if (!encryptedLen) {
-                        ++statSendFailures;
+                        statSendFailures.fetch_add(1, std::memory_order_relaxed);
                         continue;
                     }
                     if (!sendVideoDatagram(t.sink, sock, {encrypted, encryptedLen})) {
-                        ++statSendFailures;
+                        statSendFailures.fetch_add(1, std::memory_order_relaxed);
                         // A backpressured TCP queue means this frame cannot complete;
                         // resync from a key frame once the queue drains.
-                        std::lock_guard lk(state.m);
-                        state.keyRequested = true;
+                        requestKeyFrame();
                     }
                 }
                 // Charge the interval from the scheduled send. Timer overshoot
@@ -998,10 +1152,15 @@ struct HostPipeline {
                 nextSendUs = std::max(nowUs(), nextSendUs + intervalUs);
             },
             pf.fecGroupSize);
+        if (aborted || sendStop.load(std::memory_order_relaxed) || abortedByGeneration())
+            return TransmitResult::Aborted;
+        if (!packetized)
+            return TransmitResult::Failed;
         lastSentFrame.store(pf.info.frameId + 1, std::memory_order_relaxed);
         const uint64_t doneUs = nowUs();
         lastSendUsAtomic.store(doneUs, std::memory_order_relaxed);
         statEncodeUs.fetch_add(doneUs - pf.info.captureTsUs, std::memory_order_relaxed);
+        return TransmitResult::Completed;
     }
 
     void captureAndSubmit() {
@@ -1009,6 +1168,12 @@ struct HostPipeline {
         // collect finished packets in between, at most 1 ms after they are ready.
         const bool busy = encoder->inFlight() > 0;
         if (nowUs() + 1000 < nextCaptureUs) {
+            sleepMs(1);
+        } else if (!keyRequestReady(nowUs()) && !canEncodeDelta()) {
+            // The paced sender is saturated (for example behind a long key
+            // frame). Leave the desktop capture pending instead of acquiring
+            // and dropping it, so the latest image is encoded once the queue
+            // drains and no encoded delta falls out of the dependency chain.
             sleepMs(1);
         } else {
             FramePtr desktop;
@@ -1030,7 +1195,7 @@ struct HostPipeline {
                     desktop.reset();
                     capture->release();
                     detailRefresh.reset();
-                    ++statDrops;
+                    statDrops.fetch_add(1, std::memory_order_relaxed);
                     break;
                 }
                 const bool ok = converter->convert(*desktop, *frame);
@@ -1056,7 +1221,7 @@ struct HostPipeline {
             }
             case CaptureStatus::Timeout:
                 // Static screen: a key frame request is served from the last image.
-                if (pendingKey && lastFrame && !busy) {
+                if (keyRequest.pending() && lastFrame && !busy) {
                     // Throttled requests produce nothing here: resubmitting the
                     // same image as a delta frame would be a pointless encode.
                     const uint64_t ts = nowUs();
@@ -1065,9 +1230,9 @@ struct HostPipeline {
                         if (!encoder->submit(*lastFrame, true, ts))
                             pipelineReady = false;
                     }
-                } else if (lastFrame && !busy && !pendingKey && !dropUntilKey &&
+                } else if (lastFrame && !busy && !keyRequest.pending() &&
                            canRefreshAtBitrate(targetBitrate, encoderBitrate, bitrateCeiling()) &&
-                           lastSentFrame.load() == nextFrameId) {
+                           lastSentFrame.load() == nextFrameId && !chainBroken()) {
                     const uint64_t ts = nowUs();
                     if (detailRefresh.take(ts, true)) {
                         const bool submitted =
@@ -1120,6 +1285,7 @@ struct HostPipeline {
         if (const uint64_t now = nowUs(); now - statStartUs >= 1'000'000) {
             const uint64_t encodeUs = statEncodeUs.exchange(0, std::memory_order_relaxed);
             const uint64_t sendFailures = statSendFailures.exchange(0, std::memory_order_relaxed);
+            const uint64_t drops = statDrops.exchange(0, std::memory_order_relaxed);
             if (statFrames) {
                 const double secs = static_cast<double>(now - statStartUs) / 1e6;
                 remoteflash::log::info(
@@ -1129,14 +1295,14 @@ struct HostPipeline {
                     static_cast<double>(targetBitrate) / 1e6, targetFps,
                     static_cast<double>(statConvertUs) / 1000.0 / static_cast<double>(statFrames),
                     static_cast<double>(encodeUs) / 1000.0 / static_cast<double>(statFrames),
-                    static_cast<unsigned long long>(sendFailures), static_cast<unsigned long long>(statDrops),
+                    static_cast<unsigned long long>(sendFailures), static_cast<unsigned long long>(drops),
                     static_cast<unsigned long long>(store.retransmits.exchange(0)),
                     static_cast<unsigned long long>(store.nacksUnknownFrame.exchange(0)),
                     static_cast<unsigned long long>(g_inpMoves.exchange(0)),
                     static_cast<unsigned long long>(g_inpButtons.exchange(0)),
                     static_cast<unsigned long long>(g_inpKeys.exchange(0)));
             }
-            statFrames = statBytes = statConvertUs = statDrops = 0;
+            statFrames = statBytes = statConvertUs = 0;
             statStartUs = now;
         }
     }
