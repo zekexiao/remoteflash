@@ -1,7 +1,9 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <string>
 
@@ -13,6 +15,10 @@ struct IncomingClip {
     uint64_t clock = 0;
     uint8_t mode = 0;  // remoteflash::ClipMode
     std::string data;  // UTF-8 text, PNG, or empty for Clear
+    // Shared with the session's authorization epoch. The network thread clears
+    // it when the clipboard permission or session goes away; the worker checks
+    // it again right before touching the OS clipboard.
+    std::shared_ptr<std::atomic<bool>> authorized;
 };
 
 // Result of applying one remote version; the network thread turns it into a

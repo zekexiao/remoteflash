@@ -99,6 +99,32 @@ if(Python3_Interpreter_FOUND AND TARGET remoteflash_avalonia_ffi)
             $<TARGET_FILE:remoteflash_avalonia_ffi>)
   set_tests_properties(relay_proxy_retry PROPERTIES TIMEOUT 15)
 
+  # Connection/input acceptance scripts start real hosts (screen capture) and
+  # exercise the FFI loopback, so they are opt-in like the file browser test.
+  option(REMOTEFLASH_CONNECTION_E2E "Register connection/input loopback end-to-end tests" OFF)
+  if(REMOTEFLASH_CONNECTION_E2E AND TARGET remoteflash_host AND TARGET remoteflash_avalonia_ffi)
+    add_test(NAME direct_host_key_e2e
+      COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/direct_host_key_e2e.py
+              $<TARGET_FILE:remoteflash_host> $<TARGET_FILE:remoteflash_avalonia_ffi>)
+    set_tests_properties(direct_host_key_e2e PROPERTIES RESOURCE_LOCK desktop_e2e TIMEOUT 90)
+    add_test(NAME connection_recovery_e2e
+      COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/connection_recovery_e2e.py
+              $<TARGET_FILE:remoteflash_host> $<TARGET_FILE:remoteflash_avalonia_ffi>)
+    set_tests_properties(connection_recovery_e2e PROPERTIES RESOURCE_LOCK desktop_e2e TIMEOUT 120)
+    if(WIN32)
+      add_test(NAME clipboard_win_e2e
+        COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/clipboard_win_e2e.py
+                $<TARGET_FILE:remoteflash_host> $<TARGET_FILE:remoteflash_avalonia_ffi>)
+      set_tests_properties(clipboard_win_e2e PROPERTIES RESOURCE_LOCK desktop_e2e TIMEOUT 90)
+    endif()
+    if(TARGET remoteflash_forwarder)
+      add_test(NAME path_switch_e2e
+        COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/path_switch_e2e.py
+                $<TARGET_FILE_DIR:remoteflash_host> $<TARGET_FILE:remoteflash_avalonia_ffi>)
+      set_tests_properties(path_switch_e2e PROPERTIES RESOURCE_LOCK desktop_e2e TIMEOUT 120)
+    endif()
+  endif()
+
   # Loopback file browser end-to-end. The host captures the screen, so the test
   # needs a desktop session and is opt-in instead of part of the default run.
   option(REMOTEFLASH_FILE_BROWSER_E2E "Register the file browser loopback end-to-end test" OFF)

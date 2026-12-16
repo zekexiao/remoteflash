@@ -110,6 +110,10 @@ private:
         ClipPngTx clipPngTx;
         std::optional<AllowUpdateMsg> stagedAllow;  // updates before activation
         std::optional<MediaInfoMsg> stagedMedia;
+        // Reliable business messages that arrived before activation or while
+        // waiting for a newer authorization revision. Replayed in arrival order
+        // once the snapshot they were written against is installed.
+        std::deque<std::vector<uint8_t>> stagedApps;
         // Bind always targets the relay forwarder; c.udp then points there too
         // for a relay candidate, or at the punched endpoint for a direct one.
         std::optional<Endpoint> bindEp;
@@ -196,6 +200,38 @@ private:
         return static_cast<uint64_t>(ms > 0 ? ms : 3000) * 1000;
     }();
     bool forcedSwitchDone = false;
+    // Acceptance hook: repeat path switches on a schedule. Each step is
+    // "delayMs:kind" (kind = direct, relay, tcp or auto); delays are measured
+    // from the previous activation.
+    struct ForcedSwitchStep {
+        uint64_t delayUs = 0;
+        std::string kind;
+    };
+    const std::vector<ForcedSwitchStep> forcedSwitchSequence = [] {
+        std::vector<ForcedSwitchStep> steps;
+        const char* value = std::getenv("REMOTEFLASH_SWITCH_SEQUENCE");
+        if (!value)
+            return steps;
+        std::string text(value);
+        size_t pos = 0;
+        while (pos < text.size()) {
+            const size_t comma = text.find(',', pos);
+            const std::string item = text.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+            const size_t colon = item.find(':');
+            if (colon != std::string::npos && colon != 0 && colon + 1 < item.size()) {
+                const long ms = std::atol(item.substr(0, colon).c_str());
+                steps.push_back({static_cast<uint64_t>(ms > 0 ? ms : 1000) * 1000, item.substr(colon + 1)});
+            }
+            if (comma == std::string::npos)
+                break;
+            pos = comma + 1;
+        }
+        return steps;
+    }();
+    size_t forcedSwitchIndex = 0;
+    // Acceptance hook: drop the first SwitchAck to exercise its retry timer.
+    const bool dropFirstSwitchAck = std::getenv("REMOTEFLASH_DROP_SWITCH_ACK") != nullptr;
+    bool droppedSwitchAck = false;
     // Acceptance hook: end the session gracefully once after activation, so a
     // new rendezvous/SessionOpen exercises the resume path during an upload.
     const uint64_t forceReconnectAfterUs = [] {
@@ -252,6 +288,7 @@ private:
     uint64_t appliedClock = 0;
     uint8_t appliedOrigin = 0;
     uint8_t appliedStatus = 0;
+    bool appliedPending = false;  // handed to the UI; ClipResult not sent yet
     uint64_t nextInputSeq = 1;
     uint64_t nextPointerSeq = 1;
     uint64_t lastButtonOpSeq = 0;
@@ -546,6 +583,8 @@ private:
 
     // --- Reliable application messages (net_app.cpp) -----------------------
     void dispatchReliable(Candidate& c, std::vector<uint8_t>& msg);
+    bool stageApp(Candidate& c, std::vector<uint8_t>& msg);
+    void replayStaged(Candidate& c);
     void pumpActiveSession(uint64_t now);
     // File transfers, directory listings and host-side file operations.
     void pumpTransfers(uint64_t now);

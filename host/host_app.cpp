@@ -762,6 +762,11 @@ void HostNetwork::handleAllowUpdate(HostPath& p, std::vector<uint8_t>& msg) {
         terminatePath(p, "invalid AllowUpdate");
         return;
     }
+    if (verdict == NegotiationVerdict::Installed) {
+        remoteflash::log::info("session %llu client authorization rev %llu allow 0x%x\n",
+                               static_cast<unsigned long long>(s->id), static_cast<unsigned long long>(upd.revision),
+                               upd.allow);
+    }
     if (reset) {
 #ifdef _WIN32
         if (!canSwitchDisplay(*s))
@@ -771,13 +776,7 @@ void HostNetwork::handleAllowUpdate(HostPath& p, std::vector<uint8_t>& msg) {
         s->clipPngRx.reset();
         s->clipPngTx.reset();
         p.ch.rtx.discardPayloadTag(static_cast<uint8_t>(ReliableApp::ClipUpdate));
-        {
-            std::lock_guard lk(clip.m);
-            const uint64_t sid = s->id;
-            clip.incoming.erase(std::remove_if(clip.incoming.begin(), clip.incoming.end(),
-                                               [sid](const IncomingClip& c) { return c.sessionId == sid; }),
-                                clip.incoming.end());
-        }
+        invalidateClipAuth(*s);
         if (!(effective(*s) & kCapFileUpload)) {
             const UploadOwner uploads = uploadOwner(s->nonce, s->id);
             cancelFileAdmissions(s->id, 0, uploads);
@@ -1201,31 +1200,50 @@ void HostNetwork::handleFileOpMessage(HostSession& s, std::vector<uint8_t>& msg)
     browser.onFileOp(req, s.id, tx);
 }
 
+void HostNetwork::invalidateClipAuth(HostSession& s) {
+    if (s.clipAuthToken)
+        s.clipAuthToken->store(false, std::memory_order_relaxed);
+    s.clipAuthToken = std::make_shared<std::atomic<bool>>(true);
+}
+
 void HostNetwork::handleClipUpdate(HostSession& s, std::vector<uint8_t>& msg) {
     ClipUpdateMsg update;
     if (!parseClipUpdate(msg, update))
         return;
-    if (update.auth.senderAllowRev > s.clientAuthz.revision()) {
-        stashFuture(s, msg, nowUs());
-        return;
-    }
     ClipStatus status = ClipStatus::Applied;
     bool apply = true;
     const bool png = update.mode == static_cast<uint8_t>(ClipMode::Png);
-    if (update.auth.senderAllowRev < s.clientAuthz.revision() || update.auth.receiverAllowRev != s.hostAllowRev) {
+    const bool permitted = (effective(s) & kCapClipToHost) && (!png || (s.clientAuthz.snapshot().caps & kCapClipPng));
+    switch (classifyClipAuth(update.auth, s.clientAuthz.revision(), s.hostAllowRev, permitted)) {
+    case ClipAuthVerdict::Future: stashFuture(s, msg, nowUs()); return;
+    case ClipAuthVerdict::Stale:
         status = ClipStatus::Stale;
         apply = false;
-    } else if (!(effective(s) & kCapClipToHost) || (png && !(s.clientAuthz.snapshot().caps & kCapClipPng))) {
+        break;
+    case ClipAuthVerdict::Denied:
         status = ClipStatus::Denied;
         apply = false;
+        break;
+    case ClipAuthVerdict::Apply: break;
     }
-    if (apply && s.currentClipClock != 0) {
-        if (update.clock == s.currentClipClock && s.currentClipOrigin == ClipOrigin::Client) {
-            status = static_cast<ClipStatus>(s.currentClipStatus);  // repeat the earlier result
+    if (apply) {
+        const ClipVersionState current{s.currentClipClock, s.currentClipOrigin, s.currentClipStatus,
+                                       s.currentClipPending};
+        ClipStatus duplicate = ClipStatus::Applied;
+        switch (classifyClipVersion(current, update.clock, ClipOrigin::Client, duplicate)) {
+        case ClipVersionVerdict::Pending:
+            // The first copy is still queued/in progress on the OS clipboard
+            // worker; its completion sends the one authoritative result.
+            return;
+        case ClipVersionVerdict::Duplicate:
+            status = duplicate;
             apply = false;
-        } else if (!ClipClock::newer(update.clock, ClipOrigin::Client, s.currentClipClock, s.currentClipOrigin)) {
-            status = ClipStatus::Stale;  // the local clipboard is already newer
+            break;
+        case ClipVersionVerdict::Stale:
+            status = ClipStatus::Stale;
             apply = false;
+            break;
+        case ClipVersionVerdict::Apply: break;
         }
     }
     if (apply) {
@@ -1243,8 +1261,9 @@ void HostNetwork::handleClipUpdate(HostSession& s, std::vector<uint8_t>& msg) {
         s.currentClipClock = update.clock;
         s.currentClipOrigin = ClipOrigin::Client;
         s.currentClipStatus = static_cast<uint8_t>(ClipStatus::Applied);
+        s.currentClipPending = true;
         std::lock_guard lk(clip.m);
-        clip.incoming.push_back({s.id, update.clock, update.mode, std::move(data)});
+        clip.incoming.push_back({s.id, update.clock, update.mode, std::move(data), s.clipAuthToken});
         while (clip.incoming.size() > 8)
             clip.incoming.pop_front();
         remoteflash::log::info("clipboard: received from session %llu clock %llu mode %u (%zu bytes)\n",
@@ -1312,8 +1331,13 @@ void HostNetwork::pumpClipboard() {
             result = std::move(clip.results.front());
             clip.results.pop_front();
         }
-        if (HostSession* origin = sessionById(result.sessionId))
+        if (HostSession* origin = sessionById(result.sessionId)) {
+            if (origin->currentClipClock == result.clock && origin->currentClipOrigin == ClipOrigin::Client) {
+                origin->currentClipPending = false;
+                origin->currentClipStatus = result.status;
+            }
             queueClipResult(*origin, result.clock, static_cast<ClipStatus>(result.status));
+        }
         if (result.status == static_cast<uint8_t>(ClipStatus::Applied)) {
             for (auto& other : sessions) {
                 if (other->id != result.sessionId)

@@ -195,6 +195,17 @@ void testClipboard() {
     board.run = true;
     runClipboardWorker(clip, board, board.run, 2);
     CHECK(clip.outgoing.back().mode == png && clip.outgoing.back().data == binary + "new");
+
+    // A queued write whose authorization epoch was revoked before the worker
+    // reached it must not touch the clipboard and reports Denied.
+    board.contents = "keep";
+    auto revoked = std::make_shared<std::atomic<bool>>(true);
+    revoked->store(false);
+    clip.incoming = {{6, 12, text, "must not land", revoked}};
+    board.run = true;
+    runClipboardWorker(clip, board, board.run, 2);
+    CHECK(board.contents == "keep");
+    CHECK(clip.results.back().clock == 12 && clip.results.back().status == static_cast<uint8_t>(ClipStatus::Denied));
 }
 
 void testCursorPosition() {

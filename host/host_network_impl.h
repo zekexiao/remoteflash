@@ -125,6 +125,8 @@ struct HostSession {
     uint64_t currentClipClock = 0;
     uint8_t currentClipOrigin = 0;
     uint8_t currentClipStatus = 0;
+    bool currentClipPending = false;  // accepted, waiting for the OS clipboard worker
+    std::shared_ptr<std::atomic<bool>> clipAuthToken = std::make_shared<std::atomic<bool>>(true);
     ClipPngRx clipPngRx;
     ClipPngTx clipPngTx;
 
@@ -311,6 +313,7 @@ private:
     void sendUploadFeedback(HostSession& s, uint32_t fileId, FileStatus status);
     void sendDownloadFeedback(HostSession& s, uint32_t transferId);
     void handleClipUpdate(HostSession& s, std::vector<uint8_t>& msg);
+    void invalidateClipAuth(HostSession& s);
     void queueClipResult(HostSession& s, uint64_t clock, ClipStatus status);
     void publishClipToSession(HostSession& s, uint8_t mode, const std::string& utf8);
     void pumpClipboard();

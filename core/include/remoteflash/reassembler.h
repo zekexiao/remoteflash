@@ -91,6 +91,11 @@ private:
 
     std::map<uint32_t, Slot> slots_;
     std::optional<uint32_t> lastDelivered_;
+    // Frames at or below this id belonged to a chain already declared lost.
+    // Late retransmits of an old key frame must not resurrect a partial slot
+    // and expire in a loop; only a newer key frame restarts the stream.
+    std::optional<uint32_t> ignoreThrough_;
+    std::optional<uint32_t> lastSeenFrameId_;
     bool needKey_ = true;
     uint64_t lossEvents_ = 0;
     uint64_t headSinceUs_ = 0;

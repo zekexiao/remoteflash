@@ -14,9 +14,13 @@
 namespace remoteflash {
 
 // Each group contains full-size fragments, except possibly the last one.
-// Leave a trailing singleton unprotected, as in the original wire format.
+// Every group gets one parity fragment, including a trailing singleton (its
+// parity is an exact duplicate of that fragment). Protecting a one-fragment
+// frame matters on lossy links: a frame that vanishes entirely cannot be
+// NACKed because the receiver never learns its frame id.
 inline uint16_t fecParityCount(size_t fragments, uint16_t groupSize) {
-    return groupSize >= kFecGroupMin && fragments >= 2 ? static_cast<uint16_t>(1 + (fragments - 2) / groupSize) : 0;
+    return groupSize >= kFecGroupMin && fragments >= 1 ? static_cast<uint16_t>((fragments + groupSize - 1) / groupSize)
+                                                       : 0;
 }
 
 // Non-overlapping buffers, possibly unaligned. The shorter input is implicitly

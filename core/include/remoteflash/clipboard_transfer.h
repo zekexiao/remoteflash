@@ -8,8 +8,62 @@
 
 #include "remoteflash/protocol.h"
 #include "remoteflash/reliable.h"
+#include "remoteflash/session_state.h"
 
 namespace remoteflash {
+
+// Last version observed/installed on one endpoint. Shared by the host and the
+// client so duplicate and stale decisions stay identical on both sides.
+struct ClipVersionState {
+    uint64_t clock = 0;
+    uint8_t origin = 0;
+    uint8_t status = 0;  // ClipStatus once a duplicate is final
+    bool pending = false;  // accepted locally, OS/UI result not known yet
+};
+
+enum class ClipVersionVerdict : uint8_t { Apply, Duplicate, Pending, Stale };
+
+// Decide what an incoming clip version means relative to the receiver's
+// current version. A duplicate of a version still waiting for its local
+// write/UI receipt must not answer early with Applied; the eventual result
+// stands for every retransmission of that version.
+inline ClipVersionVerdict classifyClipVersion(const ClipVersionState& current, uint64_t clock, uint8_t origin,
+                                              ClipStatus& duplicateStatus) {
+    if (current.clock == 0)
+        return ClipVersionVerdict::Apply;
+    if (clock == current.clock && origin == current.origin) {
+        if (current.pending)
+            return ClipVersionVerdict::Pending;
+        duplicateStatus = static_cast<ClipStatus>(current.status);
+        return ClipVersionVerdict::Duplicate;
+    }
+    if (!ClipClock::newer(clock, origin, current.clock, current.origin))
+        return ClipVersionVerdict::Stale;
+    return ClipVersionVerdict::Apply;
+}
+
+enum class ClipAuthVerdict : uint8_t { Apply, Future, Stale, Denied };
+
+// Authorization revision gate for a ClipUpdate. A sender ahead of our snapshot
+// must be parked until its AllowUpdate arrives; either side behind (including
+// a receiver revision we never issued) is stale and must not be applied.
+inline ClipAuthVerdict classifyClipAuth(const AllowAuth& auth, uint64_t senderRevision, uint64_t receiverRevision,
+                                        bool permitted) {
+    if (auth.senderAllowRev > senderRevision)
+        return ClipAuthVerdict::Future;
+    if (auth.senderAllowRev < senderRevision || auth.receiverAllowRev != receiverRevision)
+        return ClipAuthVerdict::Stale;
+    if (!permitted)
+        return ClipAuthVerdict::Denied;
+    return ClipAuthVerdict::Apply;
+}
+
+// A paste names the clipboard version this session applied. Any later local
+// clipboard change invalidates it even when the text is unchanged.
+inline bool clipVersionPasteable(uint64_t appliedSession, uint64_t session, uint64_t appliedClock, uint64_t clock,
+                                 uint64_t appliedLocalGen, uint64_t localGen) {
+    return appliedSession == session && appliedClock == clock && appliedLocalGen == localGen;
+}
 
 inline bool isClipboardPng(std::string_view data) {
     constexpr std::string_view header{"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR", 16};

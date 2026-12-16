@@ -47,8 +47,6 @@ size_t buildParityFragment(std::span<uint8_t> out, const FrameInfo& info, uint32
     if (groupIndex >= parityCount || start >= dataFrags)
         return 0;
     const size_t n = std::min<size_t>(groupSize, dataFrags - start);
-    if (n < 2)
-        return 0;
     const size_t pxOff = start * kMaxVideoPayload;
     if (pxOff >= frameSize)
         return 0;
@@ -69,8 +67,8 @@ size_t buildParityFragment(std::span<uint8_t> out, const FrameInfo& info, uint32
     ByteWriter w(out);
     write(w, PacketHeader{Channel::Video, 0, session, seq});
     write(w, vh);
-    // The first fragment is full because this group has at least two.
     // Accumulate directly in the packet, avoiding a scratch buffer and copy.
+    // A singleton group's parity is a padded copy of that fragment.
     auto parity = out.subspan(w.size(), pxLen);
     w.putBytes(frameData.subspan(pxOff, pxLen));
     for (size_t i = start + 1; i < start + n; ++i) {

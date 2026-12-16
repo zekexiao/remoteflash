@@ -1069,7 +1069,7 @@ public sealed partial class SessionViewModel : ObservableObject
         var reason = Session.FailReason;
         // Do not retry terminal failures: unanswered handshakes can also
         // indicate bad credentials, and retries can spend the host's auth budget.
-        if (reason != 0 && reason != (int)SessionFail.Socket)
+        if (!IsRetryableFailure(reason))
         {
             if (ManagedAttempt is not null && reason == (int)SessionFail.RelayAuth)
                 ShowManagedFailure(EnterpriseFailure.LeaseEnded);
@@ -1121,8 +1121,15 @@ public sealed partial class SessionViewModel : ObservableObject
 
     // 1/2/4/8 s between full restarts; `nextAttempt` is the index of the
     // restart about to run (0 = first).
-    private static TimeSpan ReconnectDelay(int nextAttempt) =>
+    internal static TimeSpan ReconnectDelay(int nextAttempt) =>
         TimeSpan.FromSeconds(Math.Min(8, 1 << Math.Min(nextAttempt, 3)));
+
+    // Password/fingerprint/version/relay-auth failures are terminal: retrying
+    // only spends the host's authentication budget or loops on a mismatch.
+    internal static bool IsRetryableFailure(int reason) =>
+        reason == (int)SessionFail.None || reason == (int)SessionFail.Socket;
+
+    internal static TimeSpan NativeRecoveryWindowDuration => NativeRecoveryWindow;
 
     // Queue the next restart after `attemptEnds`. The first restart after a
     // live drop does not add a backoff: the native recovery window already is
@@ -1176,7 +1183,12 @@ public sealed partial class SessionViewModel : ObservableObject
             _deadline = DateTime.UtcNow + RestartWindow;
             _connectStartedUtc = DateTime.UtcNow;
             _initialProbe = default;
-            _nextRestartUtc = _deadline + ReconnectDelay(_reconnectAttempts);
+            // After a live drop the immediate background-host recovery has
+            // already consumed the native window; the first failed full
+            // restart then waits 1 s, followed by 2/4/8 s. Initial connection
+            // retries wait 1/2/4 s.
+            var backoffIndex = _everConnected ? Math.Max(0, _reconnectAttempts - 1) : _reconnectAttempts;
+            _nextRestartUtc = _deadline + ReconnectDelay(backoffIndex);
             Error = started ? "" : Strings.SessionSocketRetry;
         }
         finally

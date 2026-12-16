@@ -21,8 +21,10 @@ namespace {
 // then tear the dead path down.
 constexpr uint64_t kActivePathLossUs = 4'000'000;
 // Pings run every second. Receiving media while replies stop arriving means
-// only the client->host direction is dead; that is just as unusable.
-constexpr uint64_t kHeartbeatLossUs = 5'000'000;
+// only the client->host direction is dead; that is just as unusable. Allow a
+// few consecutive lost Ping/Pong exchanges on a high-loss link; a truly dead
+// direction is already retired by the host's 3 s client timeout.
+constexpr uint64_t kHeartbeatLossUs = 10'000'000;
 
 }  // namespace
 
@@ -67,6 +69,7 @@ void StreamClient::NetSession::resetCandidateKeys(Candidate& c) {
     c.host.reset();
     c.stagedAllow.reset();
     c.stagedMedia.reset();
+    c.stagedApps.clear();
 }
 
 void StreamClient::NetSession::closeCandidateTcp(Candidate& c) {
@@ -86,6 +89,9 @@ void StreamClient::NetSession::reportVersionMismatch(Candidate& c, uint8_t hostV
                                 hostVersion, protocolVersion());
     }
     killCandidate(c);
+    // A version mismatch cannot resolve by itself: stay failed until the UI
+    // surfaces the error and stops the session instead of handshaking again.
+    client.run_ = false;
 }
 
 void StreamClient::NetSession::killCandidate(Candidate& c) {
@@ -563,6 +569,10 @@ void StreamClient::NetSession::dispatchControlRecord(Candidate& c, const uint8_t
         const SwitchAckMsg a = readSwitchAck(r);
         if (!r.ok() || a.nonce != sessionNonce)
             break;
+        if (dropFirstSwitchAck && !droppedSwitchAck) {
+            droppedSwitchAck = true;  // test hook: let the 700 ms retry recover
+            break;
+        }
         if (switchPhase == SwitchPhase::WaitAck && switchTarget == &c) {
             // Accepted means the host released the old slot; ignored means
             // there was no session to release. Both lead to the same open,

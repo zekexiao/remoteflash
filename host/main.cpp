@@ -219,6 +219,7 @@ struct HostPipeline {
         uint64_t seenFeedbackSeq = 0;
         uint64_t hostBytesSinceFeedback = 0;
         uint16_t fecGroupSize = 0;
+        unsigned fecWeakerWindows = 0;
         explicit SessionAdapt(const AdaptiveConfig& cfg) : adaptive(cfg) {}
     };
 
@@ -747,7 +748,22 @@ struct HostPipeline {
                 const uint64_t reported = static_cast<uint64_t>(sample.packetsReceived) + sample.packetsLost;
                 const uint32_t permille =
                     reported ? static_cast<uint32_t>(static_cast<uint64_t>(sample.packetsLost) * 1000 / reported) : 0;
-                sa.fecGroupSize = permille >= 100 ? 4 : permille >= 40 ? 6 : permille >= 10 ? 10 : 0;
+                const uint16_t targetFec = permille >= 100 ? 4 : permille >= 40 ? 6 : permille >= 10 ? 10 : 0;
+                // Raising protection reacts immediately; weakening it waits
+                // for a few clean windows so one 0-loss sample at a low steady
+                // loss rate does not toggle FEC off and back on every second.
+                const bool stronger = targetFec != 0 && (sa.fecGroupSize == 0 || targetFec < sa.fecGroupSize);
+                if (stronger) {
+                    sa.fecGroupSize = targetFec;
+                    sa.fecWeakerWindows = 0;
+                } else if (targetFec != sa.fecGroupSize) {
+                    if (++sa.fecWeakerWindows >= 4) {
+                        sa.fecGroupSize = targetFec;
+                        sa.fecWeakerWindows = 0;
+                    }
+                } else {
+                    sa.fecWeakerWindows = 0;
+                }
             }
             if (opt.adaptive) {
                 wantBitrate = std::min(wantBitrate, sa.adaptive.bitrate());
@@ -756,7 +772,11 @@ struct HostPipeline {
                     strongestFec = sa.fecGroupSize;
             }
         }
-        fecGroupSize = strongestFec;
+        if (strongestFec != fecGroupSize) {
+            fecGroupSize = strongestFec;
+            remoteflash::log::info("media fec group size: %s\n",
+                                   fecGroupSize ? std::to_string(fecGroupSize).c_str() : "off");
+        }
 
         // Client requirements are ceilings, never floors: take the tightest
         // ceiling across all active clients so no client is overwhelmed.

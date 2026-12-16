@@ -280,6 +280,10 @@ static void testLostVideoRepairGetsAnotherRoundTrip() {
     nacks.clear();
     r.collectNacks(g_now + 36'000, rttUs, nacks);
     r.expire(g_now + 40'000, frameTimeoutUs);
+    CHECK(!r.needKeyFrame() && r.lossEvents() == 0);  // still inside the repair window
+    nacks.clear();
+    r.collectNacks(g_now + 54'000, rttUs, nacks);
+    r.expire(g_now + 80'000, frameTimeoutUs);
     CHECK(r.needKeyFrame() && r.lossEvents() == 1);
 }
 
@@ -2359,6 +2363,33 @@ static void testHidKeyboardMap() {
     CHECK(!evdevToHidUsage(0x1FF));
 }
 
+static void testClipVersionDecision() {
+    ClipVersionState state;
+    ClipStatus duplicate = ClipStatus::Applied;
+    CHECK(classifyClipVersion(state, 1, ClipOrigin::Host, duplicate) == ClipVersionVerdict::Apply);
+
+    state = {5, ClipOrigin::Host, static_cast<uint8_t>(ClipStatus::Applied), true};
+    CHECK(classifyClipVersion(state, 5, ClipOrigin::Host, duplicate) == ClipVersionVerdict::Pending);
+    CHECK(classifyClipVersion(state, 5, ClipOrigin::Client, duplicate) == ClipVersionVerdict::Stale);
+    CHECK(classifyClipVersion(state, 4, ClipOrigin::Host, duplicate) == ClipVersionVerdict::Stale);
+    CHECK(classifyClipVersion(state, 6, ClipOrigin::Host, duplicate) == ClipVersionVerdict::Apply);
+    state.pending = false;
+    state.status = static_cast<uint8_t>(ClipStatus::Failed);
+    CHECK(classifyClipVersion(state, 5, ClipOrigin::Host, duplicate) == ClipVersionVerdict::Duplicate);
+    CHECK(duplicate == ClipStatus::Failed);
+
+    CHECK(classifyClipAuth({3, 4}, 2, 1, true) == ClipAuthVerdict::Future);
+    CHECK(classifyClipAuth({1, 4}, 2, 1, true) == ClipAuthVerdict::Stale);
+    CHECK(classifyClipAuth({2, 2}, 2, 1, true) == ClipAuthVerdict::Stale);  // receiver ahead
+    CHECK(classifyClipAuth({2, 1}, 2, 1, false) == ClipAuthVerdict::Denied);
+    CHECK(classifyClipAuth({2, 1}, 2, 1, true) == ClipAuthVerdict::Apply);
+
+    CHECK(clipVersionPasteable(5, 5, 7, 7, 2, 2));
+    CHECK(!clipVersionPasteable(5, 6, 7, 7, 2, 2));  // another session
+    CHECK(!clipVersionPasteable(5, 5, 7, 6, 2, 2));  // older version
+    CHECK(!clipVersionPasteable(5, 5, 7, 7, 2, 3));  // local clipboard changed since
+}
+
 static void testV3ClipClock() {
     ClipClock client(ClipOrigin::Client), host(ClipOrigin::Host);
     CHECK(client.publish() == 1);
@@ -2556,6 +2587,66 @@ static void testFecRecovery() {
             feed(r, plain[i], out);
         CHECK(out.empty());
     }
+    {
+        // A one-fragment frame gets a parity duplicate: losing the data
+        // packet still recovers the frame instead of creating an unseen hole.
+        const auto small = makeData(400, 9);
+        std::atomic<uint64_t> seq3{5};
+        std::vector<Datagram> pk;
+        CHECK(packetizeFrame(
+            {79, FrameType::Key, Codec::Hevc, 1000}, small, 7, seq3,
+            [&](std::span<const uint8_t> d) { pk.emplace_back(d.begin(), d.end()); }, 2));
+        CHECK(pk.size() == 2);
+        Reassembler r;
+        std::vector<CompleteFrame> out;
+        g_now += 1000;
+        feed(r, pk[1], out);  // data packet lost, parity carries the frame
+        CHECK(out.size() == 1 && out.front().data == small);
+    }
+}
+
+static void testPacedFrameWithParityDoesNotExpireEarly() {
+    // Twenty data fragments (one lost in the middle) plus five parity
+    // fragments paced at 1 ms. The old budget only counted missing data and
+    // expired before the parity fragment covering the hole was sent.
+    const auto data = makeData(20 * kMaxVideoPayload, 33);
+    std::atomic<uint64_t> seq{1};
+    std::vector<Datagram> pk;
+    CHECK(packetizeFrame(
+        {80, FrameType::Key, Codec::Hevc, 1000}, data, 7, seq,
+        [&](std::span<const uint8_t> d) { pk.emplace_back(d.begin(), d.end()); }, 4));
+    CHECK(pk.size() == 25);
+    Reassembler r;
+    std::vector<CompleteFrame> out;
+    g_now = 5'000'000;
+    for (size_t i = 0; i < pk.size(); ++i) {  // fragment 5's data packet is lost
+        g_now += 1000;
+        if (i != 5)
+            feed(r, pk[i], out);
+        r.expire(g_now, 20'000);
+    }
+    CHECK(out.size() == 1 && out.front().data == data && r.lossEvents() == 0);
+}
+
+static void testLateRetransmitDoesNotResurrectLostFrame() {
+    Reassembler r;
+    std::vector<CompleteFrame> out;
+    std::atomic<uint64_t> seq{1};
+    g_now = 6'000'000;
+    feed(r, packetize(1, FrameType::Key, makeData(100, 1), seq).front(), out);
+    const auto lost = packetize(2, FrameType::Delta, makeData(3 * kMaxVideoPayload, 2), seq);
+    feed(r, lost[0], out);
+    r.expire(g_now, 20'000);
+    r.expire(g_now + 25'000, 20'000);
+    CHECK(r.needKeyFrame() && r.lossEvents() == 1);
+    // Late fragments of the abandoned frame must be ignored rather than
+    // recreating a slot that expires again.
+    feed(r, lost[1], out);
+    feed(r, lost[2], out);
+    CHECK(out.size() == 1 && r.lossEvents() == 1);
+    const auto key = packetize(3, FrameType::Key, makeData(200, 3), seq);
+    feed(r, key.front(), out);
+    CHECK(out.size() == 2 && out.back().frameId == 3);
 }
 
 static void testFecGroupsAndReordering() {
@@ -2569,7 +2660,8 @@ static void testFecGroupsAndReordering() {
             std::vector<Datagram> pk;
             CHECK(packetizeFrame(
                 {1, FrameType::Key}, data, 7, seq, [&](auto d) { pk.emplace_back(d.begin(), d.end()); }, group));
-            CHECK(pk.size() == count + 2 + (tail == 2));
+            const size_t parityCount = (count + group - 1) / group;
+            CHECK(pk.size() == count + parityCount);
             Reassembler rx;
             std::vector<CompleteFrame> out;
             for (size_t j = count; j < pk.size(); ++j) {
@@ -2578,9 +2670,10 @@ static void testFecGroupsAndReordering() {
                 const auto h = readVideoHeader(rd);
                 CHECK(isFecParity(h) && fecGroupSize(h) == group);
                 CHECK(h.fragCount == pk.size() - count && h.fragIndex == j - count);
-                std::array<uint8_t, kMaxVideoPayload> expected{};
                 const size_t start = (j - count) * group * kMaxVideoPayload;
                 const size_t end = std::min(start + group * kMaxVideoPayload, data.size());
+                const size_t parityLen = std::min<size_t>(kMaxVideoPayload, data.size() - start);
+                std::vector<uint8_t> expected(parityLen, 0);
                 for (size_t i = start; i < end; ++i)
                     expected[i % kMaxVideoPayload] ^= data[i];
                 CHECK(std::ranges::equal(expected, rd.rest()));
@@ -2588,9 +2681,9 @@ static void testFecGroupsAndReordering() {
                 feed(rx, pk[j], out);
             }
             for (size_t i = count; i-- > 0;) {
-                // Lose one per protected group, including the short final
-                // fragment. A trailing singleton still needs its own data.
-                if (i % group + 1 == group || (tail == 2 && i == count - 1))
+                // Lose one per protected group, including the trailing
+                // singleton, whose parity is a duplicate of it.
+                if (i % group == group - 1 || i == count - 1)
                     continue;
                 feed(rx, pk[i], out);
             }
@@ -3095,6 +3188,8 @@ int main() {
     testPathQuality();
     testFecRecovery();
     testFecGroupsAndReordering();
+    testPacedFrameWithParityDoesNotExpireEarly();
+    testLateRetransmitDoesNotResurrectLostFrame();
     testNackBitmapBoundaries();
     testCursorRoundTrip();
     testAdaptiveController();
@@ -3132,6 +3227,7 @@ int main() {
     testV3HostSlot();
     testV3InputPipeline();
     testHidKeyboardMap();
+    testClipVersionDecision();
     testV3ClipClock();
     testMultiClientMediaAggregation();
     testRewritePacketSeq();

@@ -50,11 +50,50 @@ bool StreamClient::NetSession::Transfer::applyResume(const FileResumeMsg& resume
 // share one table, several run at a time and every one of them keeps its own
 // state across a path switch or a reconnect.
 
-void StreamClient::NetSession::dispatchReliable(Candidate& c, std::vector<uint8_t>& msg) {
-    const auto type = static_cast<ReliableApp>(msg[0]);
-    if (type != ReliableApp::SessionOpen && type != ReliableApp::AllowUpdate &&
-        !((type == ReliableApp::HostInfo || type == ReliableApp::MediaInfo) && &c == pending) && &c != active)
+bool StreamClient::NetSession::stageApp(Candidate& c, std::vector<uint8_t>& msg) {
+    constexpr size_t kStagedAppMax = 64;
+    constexpr size_t kStagedAppBytesMax = 256 * 1024;
+    size_t bytes = msg.size();
+    for (const auto& item : c.stagedApps)
+        bytes += item.size();
+    if (c.stagedApps.size() >= kStagedAppMax || bytes > kStagedAppBytesMax) {
+        remoteflash::log::warn("client: staged application message overflow, dropping it\n");
+        return false;
+    }
+    c.stagedApps.push_back(std::move(msg));
+    return true;
+}
+
+void StreamClient::NetSession::replayStaged(Candidate& c) {
+    if (&c != active || c.stagedApps.empty())
         return;
+    auto staged = std::move(c.stagedApps);
+    c.stagedApps.clear();
+    for (auto& msg : staged) {
+        if (c.drop || &c != active)
+            return;
+        dispatchReliable(c, msg);
+    }
+}
+
+void StreamClient::NetSession::dispatchReliable(Candidate& c, std::vector<uint8_t>& msg) {
+    if (msg.empty())
+        return;
+    const auto type = static_cast<ReliableApp>(msg[0]);
+    if (&c != active) {
+        if (type == ReliableApp::SessionOpen || type == ReliableApp::AllowUpdate) {
+            // handled below (SessionOpen only from the pending candidate)
+        } else if ((type == ReliableApp::HostInfo || type == ReliableApp::MediaInfo) && &c == pending) {
+            // accepted from the candidate that carries our SessionOpen
+        } else if (&c == pending) {
+            // Business traffic that beat the SessionOpen reply (or a path
+            // switch's handover) is replayed once this candidate activates.
+            stageApp(c, msg);
+            return;
+        } else {
+            return;
+        }
+    }
     switch (type) {
     case ReliableApp::SessionOpen: {
         if (&c != pending)
@@ -97,6 +136,8 @@ void StreamClient::NetSession::dispatchReliable(Candidate& c, std::vector<uint8_
                 client.opIn_.clear();
             }
             updateEffective();
+            if (verdict == NegotiationVerdict::Installed)
+                replayStaged(c);
         } else if (&c == pending) {
             if (!c.stagedAllow || upd.revision > c.stagedAllow->revision)
                 c.stagedAllow = upd;  // newest wins; applied at activation
@@ -111,22 +152,44 @@ void StreamClient::NetSession::dispatchReliable(Candidate& c, std::vector<uint8_
         const bool png = clip.mode == static_cast<uint8_t>(ClipMode::Png);
         bool apply = true;
         uint8_t status = static_cast<uint8_t>(ClipStatus::Applied);
-        if (clip.auth.senderAllowRev > c.host.revision() || clip.auth.receiverAllowRev > localAllowRev)
-            break;  // future state: ignore outright
-        if (clip.auth.senderAllowRev < c.host.revision() || clip.auth.receiverAllowRev < localAllowRev) {
+        const bool permitted = (eff & kCapClipFromHost) && (!png || (myCaps & c.host.snapshot().caps & kCapClipPng));
+        switch (classifyClipAuth(clip.auth, c.host.revision(), localAllowRev, permitted)) {
+        case ClipAuthVerdict::Future:
+            // The host's AllowUpdate can arrive in a later reliable message:
+            // keep this version until that snapshot is installed.
+            stageApp(c, msg);
+            return;
+        case ClipAuthVerdict::Stale:
+            // Includes a receiver revision ahead of anything we issued: the
+            // sender is working against authorization state we cannot honour.
             status = static_cast<uint8_t>(ClipStatus::Stale);
             apply = false;
-        } else if (!(eff & kCapClipFromHost) || (png && !(myCaps & c.host.snapshot().caps & kCapClipPng))) {
+            break;
+        case ClipAuthVerdict::Denied:
             status = static_cast<uint8_t>(ClipStatus::Denied);
             apply = false;
+            break;
+        case ClipAuthVerdict::Apply: break;
         }
+        bool pendingDuplicate = false;
         if (apply) {
-            clipClock.observeRemote(clip.clock);
             const uint8_t origin = ClipOrigin::Host;
-            if (appliedClock != 0 && !ClipClock::newer(clip.clock, origin, appliedClock, appliedOrigin)) {
-                status = appliedStatus;  // already-applied version: repeat its result
+            ClipStatus duplicate = ClipStatus::Applied;
+            const auto verdict = classifyClipVersion({appliedClock, appliedOrigin, appliedStatus, appliedPending},
+                                                     clip.clock, origin, duplicate);
+            if (verdict == ClipVersionVerdict::Pending) {
+                pendingDuplicate = true;
+                apply = false;  // do not report Applied before the UI finishes
+            } else if (verdict == ClipVersionVerdict::Duplicate) {
+                status = static_cast<uint8_t>(duplicate);
+                apply = false;
+            } else if (verdict == ClipVersionVerdict::Stale) {
+                status = static_cast<uint8_t>(ClipStatus::Stale);
                 apply = false;
             } else {
+                clipClock.observeRemote(clip.clock);
+            }
+            if (apply) {
                 std::lock_guard cfgLock(client.cfgMutex_);
                 if (!client.cfgClipboard_)
                     break;
@@ -143,6 +206,7 @@ void StreamClient::NetSession::dispatchReliable(Candidate& c, std::vector<uint8_
                 appliedClock = clip.clock;
                 appliedOrigin = origin;
                 appliedStatus = static_cast<uint8_t>(ClipStatus::Applied);
+                appliedPending = true;
                 std::lock_guard lk(client.clipMutex_);
                 if (png)
                     std::erase_if(client.clipIn_, [](const auto& update) {
@@ -157,6 +221,8 @@ void StreamClient::NetSession::dispatchReliable(Candidate& c, std::vector<uint8_
                 break;
             }
         }
+        if (pendingDuplicate)
+            break;  // the UI's result will be sent once; do not answer early
         uint8_t m[32];
         const size_t n = buildClipResult(m, clip.clock, static_cast<ClipStatus>(status));
         if (n)
@@ -479,8 +545,10 @@ void StreamClient::NetSession::pumpActiveSession(uint64_t now) {
                 rr.get<uint8_t>();
                 const uint64_t clk = rr.get<uint64_t>();
                 const uint8_t st = rr.get<uint8_t>();
-                if (rr.ok() && clk == appliedClock)
+                if (rr.ok() && clk == appliedClock) {
                     appliedStatus = st;
+                    appliedPending = false;
+                }
             }
             c.ch.rtx.queue(res);
         }
@@ -506,7 +574,9 @@ void StreamClient::NetSession::pumpActiveSession(uint64_t now) {
     // Loss recovery: UDP only; TCP transport already recovered delivery.
     if (c.kind == Xport::Udp) {
         const int64_t rtt = client.stats.rttUs.load();
-        const uint64_t rttHint = rtt > 0 ? static_cast<uint64_t>(rtt) : 10'000;
+        // Before the first Pong sample, assume a slow enough path that one
+        // NACK round trip is not shorter than the frame timeout.
+        const uint64_t rttHint = rtt > 0 ? static_cast<uint64_t>(rtt) : 60'000;
         const uint64_t frameTimeoutUs = std::clamp<uint64_t>(rttHint + 15'000, 20'000, 80'000);
         reassembler.expire(now, frameTimeoutUs);
         client.stats.lossEvents = reassembler.lossEvents();

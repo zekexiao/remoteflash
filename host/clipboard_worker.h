@@ -21,9 +21,12 @@ void runClipboardWorker(ClipboardState& clip, Clipboard& board, const std::atomi
                 item = std::move(clip.incoming.front());
                 clip.incoming.pop_front();
             }
+            const bool authorized = !item.authorized || item.authorized->load(std::memory_order_relaxed);
             const bool applied =
-                item.mode == static_cast<uint8_t>(ClipMode::Clear) ? board.clear() : board.write(item.mode, item.data);
-            board.remoteHandled();
+                authorized && (item.mode == static_cast<uint8_t>(ClipMode::Clear) ? board.clear()
+                                                                                  : board.write(item.mode, item.data));
+            if (authorized)
+                board.remoteHandled();
 
             std::lock_guard lk(clip.m);
             if (applied) {
@@ -33,7 +36,9 @@ void runClipboardWorker(ClipboardState& clip, Clipboard& board, const std::atomi
                 clip.appliedOrigin = ClipOrigin::Client;
                 clip.appliedLocalGen = clip.localGen;
             }
-            const auto status = static_cast<uint8_t>(applied ? ClipStatus::Applied : ClipStatus::Failed);
+            const auto status = static_cast<uint8_t>(!authorized ? ClipStatus::Denied
+                                                     : applied   ? ClipStatus::Applied
+                                                                 : ClipStatus::Failed);
             clip.results.push_back({item.sessionId, item.clock, status, item.mode, std::move(item.data)});
             while (clip.results.size() > resultLimit)
                 clip.results.pop_front();

@@ -17,6 +17,8 @@ void Reassembler::reset() {
 void Reassembler::declareLoss() {
     slots_.clear();
     needKey_ = true;
+    if (lastSeenFrameId_)
+        ignoreThrough_ = std::max(ignoreThrough_.value_or(0), *lastSeenFrameId_);
     ++lossEvents_;
     headSinceUs_ = 0;
     gapSinceUs_ = 0;
@@ -33,8 +35,13 @@ void Reassembler::push(const VideoHeader& h, std::span<const uint8_t> payload, u
     if (h.fragIndex >= h.fragCount)
         return;
     if (parity) {
-        if (groupSize < kFecGroupMin || groupSize > kFecGroupMax ||
-            h.fragCount != fecParityCount(dataFrags, groupSize) || payload.size() != kMaxVideoPayload)
+        if (groupSize < kFecGroupMin || groupSize > kFecGroupMax || h.fragCount != fecParityCount(dataFrags, groupSize))
+            return;
+        const size_t start = static_cast<size_t>(h.fragIndex) * groupSize;
+        if (start >= dataFrags)
+            return;
+        const size_t pxLen = std::min<size_t>(kMaxVideoPayload, h.frameSize - start * kMaxVideoPayload);
+        if (payload.size() != pxLen)
             return;
     } else {
         const size_t off = static_cast<size_t>(h.fragIndex) * kMaxVideoPayload;
@@ -44,8 +51,12 @@ void Reassembler::push(const VideoHeader& h, std::span<const uint8_t> payload, u
 
     if (lastDelivered_ && h.frameId <= *lastDelivered_)
         return;
+    if (ignoreThrough_ && h.frameId <= *ignoreThrough_)
+        return;
     if (needKey_ && h.type != FrameType::Key)
         return;
+    if (!lastSeenFrameId_ || h.frameId > *lastSeenFrameId_)
+        lastSeenFrameId_ = h.frameId;
 
     // Track a fully lost frame: frames beyond the next expected one arrive,
     // but the expected one itself never shows a single fragment.
@@ -158,8 +169,11 @@ void Reassembler::expire(uint64_t nowUs, uint64_t frameTimeoutUs) {
         headSinceUs_ = nowUs;
     } else {
         const auto& s = head->second;
-        const uint64_t remaining = s.meta.fragCount - s.received;
-        const uint64_t waitBudgetUs = frameTimeoutUs + std::min<uint64_t>(s.arrivalEmaUs * remaining, 2'000'000);
+        // The whole paced frame, including any FEC parity that follows its
+        // data fragments, must have time to serialize from the moment it
+        // became the head. Using only the still-missing data count expired
+        // large frames while their final fragments were already in flight.
+        const uint64_t waitBudgetUs = frameTimeoutUs + std::min<uint64_t>(s.arrivalEmaUs * s.meta.fragCount, 2'000'000);
         if (nowUs - headSinceUs_ > waitBudgetUs && nowUs > s.repairUntilUs) {
             declareLoss();
             return;
@@ -206,10 +220,13 @@ void Reassembler::collectNacks(uint64_t nowUs, uint64_t rttUs, std::vector<NackR
             req.bitmap[byte] &= static_cast<uint8_t>((1u << (s.highestSeen % 8)) - 1);
             std::fill(req.bitmap.begin() + byte + 1, req.bitmap.end(), 0);
         }
-        // Budget one retry if the first request or response is lost, without
-        // moving the deadline indefinitely as further NACKs are sent.
+        // Budget a few retry rounds for a lost request or retransmitted
+        // fragment. A single NACK/response loss at low loss rates must not
+        // discard the whole frame (and with it every delta behind it); the
+        // deadline is fixed when the first request goes out so further NACKs
+        // cannot extend the repair wait indefinitely.
         if (s.lastNackUs == 0)
-            s.repairUntilUs = nowUs + 2 * std::min<uint64_t>(interval, 82'000) + 2'000;
+            s.repairUntilUs = nowUs + 4 * std::min<uint64_t>(interval, 200'000) + 2'000;
         s.lastNackUs = nowUs;
         out.push_back(std::move(req));
     }
@@ -220,6 +237,7 @@ void Reassembler::deliver(std::map<uint32_t, Slot>::iterator it, std::vector<Com
     out.push_back({s.meta.frameId, s.meta.type, s.meta.codec, s.meta.captureTsUs, std::move(s.data)});
     lastDelivered_ = s.meta.frameId;
     needKey_ = false;
+    ignoreThrough_.reset();
     slots_.erase(slots_.begin(), std::next(it));
 }
 

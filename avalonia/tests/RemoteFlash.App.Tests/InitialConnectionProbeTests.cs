@@ -98,4 +98,47 @@ public sealed class InitialConnectionProbeTests
         probe.NoteHostAnswer();
         Assert.Null(probe.Poll(ConnectStage.Probing, start.AddSeconds(30)));
     }
+
+    [Fact]
+    public void ReconnectBackoffIsOneTwoFourEightSeconds()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(1), SessionViewModel.ReconnectDelay(0));
+        Assert.Equal(TimeSpan.FromSeconds(2), SessionViewModel.ReconnectDelay(1));
+        Assert.Equal(TimeSpan.FromSeconds(4), SessionViewModel.ReconnectDelay(2));
+        Assert.Equal(TimeSpan.FromSeconds(8), SessionViewModel.ReconnectDelay(3));
+        Assert.Equal(TimeSpan.FromSeconds(8), SessionViewModel.ReconnectDelay(9));
+        Assert.Equal(TimeSpan.FromSeconds(15), SessionViewModel.NativeRecoveryWindowDuration);
+    }
+
+    [Fact]
+    public void EveryConnectStageHasAProgressLabelAndTimeout()
+    {
+        foreach (var stage in new[]
+                 {
+                     ConnectStage.Resolving, ConnectStage.Rendezvous, ConnectStage.NoForwarder, ConnectStage.Probing,
+                     ConnectStage.Handshaking, ConnectStage.Activating, ConnectStage.Active,
+                 })
+        {
+            Assert.False(string.IsNullOrWhiteSpace(SessionMessages.DescribeStage((int)stage)), stage.ToString());
+        }
+        Assert.False(string.IsNullOrWhiteSpace(Strings.PasswordMayHaveChanged));
+        Assert.NotEqual(Strings.HandshakeTimeout, Strings.PasswordMayHaveChanged);
+        Assert.False(string.IsNullOrWhiteSpace(SessionMessages.DescribeTimeout((int)ConnectStage.Activating)));
+    }
+
+    [Theory]
+    [InlineData((int)SessionFail.None, true)]
+    [InlineData((int)SessionFail.Socket, true)]
+    [InlineData((int)SessionFail.Auth, false)]
+    [InlineData((int)SessionFail.HostKeyChanged, false)]
+    [InlineData((int)SessionFail.HostKeyRejected, false)]
+    [InlineData((int)SessionFail.VersionMismatch, false)]
+    [InlineData((int)SessionFail.BadSignature, false)]
+    [InlineData((int)SessionFail.RelayAuth, false)]
+    [InlineData((int)SessionFail.ForwardAccessKeyRejected, false)]
+    [InlineData((int)SessionFail.DisconnectedByHost, false)]
+    public void PasswordFingerprintAndVersionFailuresDoNotAutoRetry(int reason, bool retryable)
+    {
+        Assert.Equal(retryable, SessionViewModel.IsRetryableFailure(reason));
+    }
 }

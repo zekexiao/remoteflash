@@ -92,10 +92,9 @@ bool HostNetwork::configurePolicy(HostSession& s, const ResourcePolicy* previous
 #endif
         s.clipPngRx.reset();
         s.clipPngTx.reset();
-        {
-            std::lock_guard lk(clip.m);
-            std::erase_if(clip.incoming, [&](const IncomingClip& item) { return item.sessionId == s.id; });
-        }
+        // Re-check authorization before any already queued OS clipboard write:
+        // the worker skips it and reports Denied for that version.
+        invalidateClipAuth(s);
         p.ch.rtx.discardPayloadTag(static_cast<uint8_t>(ReliableApp::ClipUpdate));
         if (!(s.hostAllow & kCapFileUpload)) {
             const UploadOwner owner = uploadOwner(s.nonce, s.id);
@@ -314,6 +313,7 @@ void HostNetwork::endSession(HostSession& s, const char* why, bool announce, boo
 #endif
     const uint64_t nonce = s.nonce;
     remoteflash::log::info("session %llu closed (%s)\n", static_cast<unsigned long long>(sid), why);
+    invalidateClipAuth(s);
     injectReleaseAllHeld(sid);
     s.inputPipe.reset();
     s.pendingMove.reset();
@@ -473,8 +473,12 @@ bool HostNetwork::activatePath(HostSession& s, HostPath& p, const SessionOpenMsg
     }
     if (p.stagedAllow) {
         bool reset = false;
-        s.clientAuthz.applyUpdate(p.stagedAllow->revision, p.stagedAllow->allow, reset);
+        const auto stagedVerdict = s.clientAuthz.applyUpdate(p.stagedAllow->revision, p.stagedAllow->allow, reset);
         p.stagedAllow.reset();
+        if (stagedVerdict == NegotiationVerdict::ProtocolError) {
+            endSession(s, "invalid staged AllowUpdate");
+            return false;
+        }
     }
     s.hostAllow = s.grant ? kHostAllow & grantAllow(s.grant->permissions) : kHostAllow;
     s.hostAllowRev = 1;
@@ -484,6 +488,11 @@ bool HostNetwork::activatePath(HostSession& s, HostPath& p, const SessionOpenMsg
     s.lastPointerSeq = 0;
     s.pendingMove.reset();
     s.clipClock.reset();
+    s.currentClipClock = 0;
+    s.currentClipOrigin = 0;
+    s.currentClipStatus = 0;
+    s.currentClipPending = false;
+    s.clipAuthToken = std::make_shared<std::atomic<bool>>(true);
     s.clipPngRx.reset();
     s.clipPngTx.reset();
     s.cursorSent = false;

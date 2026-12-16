@@ -123,7 +123,8 @@ PasteStatus HostNetwork::doPaste(const HostSession& s, uint64_t clock) {
     if (!(effective(s) & kCapPasteVersioned))
         return PasteStatus::Denied;
     std::lock_guard lk(clip.m);
-    if (clip.appliedSessionId != s.id || clip.appliedClock != clock || clip.appliedLocalGen != clip.localGen)
+    if (!clipVersionPasteable(clip.appliedSessionId, s.id, clip.appliedClock, clock, clip.appliedLocalGen,
+                              clip.localGen))
         return PasteStatus::Stale;
     injectPasteShortcut();
     return PasteStatus::Committed;

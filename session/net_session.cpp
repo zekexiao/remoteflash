@@ -47,8 +47,13 @@ void StreamClient::NetSession::updateEffective() {
     const auto publish = [&](uint32_t allow) {
         std::lock_guard lk(client.clipMutex_);
         client.effectiveAllow_.store(allow);
-        if (!(allow & kCapClipFromHost))
+        if (!(allow & kCapClipFromHost)) {
             client.clipIn_.clear();
+            appliedClock = 0;
+            appliedOrigin = 0;
+            appliedStatus = 0;
+            appliedPending = false;
+        }
         if (!(allow & kCapClipToHost)) {
             client.clipOut_.clear();
             client.clipPublishClock_.store(0);
@@ -120,7 +125,16 @@ void StreamClient::NetSession::resetSessionEpoch() {
     configRev = 0;
     cfgSeenGeneration = 0;
     appliedClock = 0;
+    appliedPending = false;
     clipClock.reset();
+    {
+        std::lock_guard lk(client.clipMutex_);
+        client.clipIn_.clear();
+    }
+    {
+        std::lock_guard lk(client.resultMutex_);
+        client.clipResultOut_.clear();
+    }
     configPending.reset();
     configPendingGeneration = 0;
     reassembler = Reassembler();
@@ -212,6 +226,17 @@ void StreamClient::NetSession::activateSession(Candidate& c) {
         old->ch.rtx.reset();  // abandoned app traffic; the path stays a standby
         old->clipPngRx.reset();
         old->clipPngTx.reset();
+        old->stagedApps.clear();
+        // The new epoch restarts input sequencing and authorization. Discard
+        // ops queued for the old epoch; the host released its held inputs.
+        {
+            std::lock_guard lk(client.inputMutex_);
+            client.opIn_.clear();
+        }
+        {
+            std::lock_guard lk(client.moveMutex_);
+            client.moveDirty_ = false;
+        }
         remoteflash::log::info("client: session moved to the %s path\n",
                                c.kind == Xport::Tcp ? "tcp" : (c.direct ? "direct udp" : "relay udp"));
     }
@@ -265,15 +290,18 @@ void StreamClient::NetSession::activateSession(Candidate& c) {
                                (hostFileCaps & kCapFileBrowse) ? "yes" : "no",
                                (hostFileCaps & kCapFileModify) ? "yes" : "no");
     }
-    if (initialAllow != localAllow)
+    if (initialAllow != localAllow) {
         ++localAllowRev;
-    updateEffective();
-    {
         uint8_t m[24];
         const size_t n = buildAllowUpdate(m, localAllowRev, localAllow);
         if (n)
             allowPending = std::vector<uint8_t>(m, m + n);
+    } else {
+        // SessionOpen already carried this exact authorization as revision 1.
+        allowPending.reset();
     }
+    updateEffective();
+    replayStaged(c);
     client.decoderNeedsKey_ = true;
     publishPathStats();
     publishConnectStage();
@@ -603,6 +631,31 @@ void StreamClient::NetSession::pumpSwitchTimers(uint64_t now) {
         if (Candidate* target = bestStandby(now)) {
             forcedSwitchDone = true;
             beginSwitch(*target, "test hook");
+        }
+    }
+    if (forcedSwitchIndex < forcedSwitchSequence.size() && active && active->ch.encrypted &&
+        switchPhase == SwitchPhase::None && now - activatedAtUs > forcedSwitchSequence[forcedSwitchIndex].delayUs) {
+        const auto& step = forcedSwitchSequence[forcedSwitchIndex];
+        Candidate* target = nullptr;
+        if (step.kind == "auto") {
+            target = bestStandby(now);
+        } else {
+            for (auto& cand : cands) {
+                Candidate& c = *cand;
+                if (c.drop || &c == active || !c.proofed || !c.ch.encrypted || c.cooldownUntilUs > now ||
+                    !c.quality.usable(now) || c.quality.pongCount() < 3)
+                    continue;
+                const bool matches = step.kind == "tcp"      ? c.kind == Xport::Tcp
+                                     : step.kind == "direct" ? c.direct
+                                     : step.kind == "relay"  ? c.kind == Xport::Udp && !c.direct
+                                                             : false;
+                if (matches)
+                    target = &c;
+            }
+        }
+        if (target) {
+            beginSwitch(*target, "test hook sequence");
+            ++forcedSwitchIndex;
         }
     }
 
