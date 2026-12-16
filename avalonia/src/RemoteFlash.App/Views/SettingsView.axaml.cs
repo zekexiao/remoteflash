@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
+using RemoteFlash.App.Services;
 using RemoteFlash.App.ViewModels;
 
 namespace RemoteFlash.App.Views;
@@ -85,19 +86,79 @@ public partial class SettingsView : UserControl
             await vm.LoginBrowserAsync(launcher.LaunchUriAsync);
     }
 
+    private bool _openingDiagnosticLog;
+
     private async void OpenDiagnosticLog_Click(object? sender, RoutedEventArgs e)
     {
-        if (Vm is not { } vm || TopLevel.GetTopLevel(this)?.Launcher is not { } launcher)
+        if (_openingDiagnosticLog || Vm is not { } vm ||
+            TopLevel.GetTopLevel(this)?.Launcher is not { } launcher)
             return;
 
+        _openingDiagnosticLog = true;
         DiagnosticLogStatus.Text = null;
         try
         {
-            var file = vm.Main.Sharing.Hosting.FindDiagnosticLog();
+            var lookup = vm.Main.Sharing.Hosting.FindDiagnosticLogLookup();
+            switch (lookup.Status)
+            {
+                case DiagnosticLogLookupStatus.ServiceAccessDenied:
+                    await OpenServiceDiagnosticLogAsync();
+                    return;
+                case DiagnosticLogLookupStatus.PortableAccessDenied:
+                    DiagnosticLogStatus.Text = Strings.DiagnosticLogAccessDenied;
+                    return;
+                case DiagnosticLogLookupStatus.NotFound:
+                    DiagnosticLogStatus.Text = Strings.DiagnosticLogNotFound;
+                    return;
+            }
+
+            var file = lookup.File;
             if (file is null || !file.Exists)
+            {
                 DiagnosticLogStatus.Text = Strings.DiagnosticLogNotFound;
-            else if (!await launcher.LaunchFileInfoAsync(file))
+                return;
+            }
+
+            if (lookup.Status == DiagnosticLogLookupStatus.FoundService)
+            {
+                try
+                {
+                    using var probe = new FileStream(file.FullName, FileMode.Open, FileAccess.Read,
+                        FileShare.ReadWrite | FileShare.Delete);
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    await OpenServiceDiagnosticLogAsync();
+                    return;
+                }
+                catch (IOException)
+                {
+                    // Let the launcher decide for non-permission failures such
+                    // as a file disappearing; only access denial elevates.
+                }
+            }
+
+            try
+            {
+                if (!await launcher.LaunchFileInfoAsync(file))
+                    DiagnosticLogStatus.Text = Strings.CouldNotOpenDiagnosticLog;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                if (lookup.Status == DiagnosticLogLookupStatus.FoundService)
+                    await OpenServiceDiagnosticLogAsync();
+                else
+                    DiagnosticLogStatus.Text = Strings.DiagnosticLogAccessDenied;
+            }
+            catch (Win32Exception error) when (error.NativeErrorCode == 5 &&
+                                               lookup.Status == DiagnosticLogLookupStatus.FoundService)
+            {
+                await OpenServiceDiagnosticLogAsync();
+            }
+            catch (Exception error) when (error is IOException or Win32Exception)
+            {
                 DiagnosticLogStatus.Text = Strings.CouldNotOpenDiagnosticLog;
+            }
         }
         catch (UnauthorizedAccessException)
         {
@@ -107,6 +168,30 @@ public partial class SettingsView : UserControl
         {
             DiagnosticLogStatus.Text = Strings.CouldNotOpenDiagnosticLog;
         }
+        finally
+        {
+            _openingDiagnosticLog = false;
+        }
+    }
+
+    private async Task OpenServiceDiagnosticLogAsync()
+    {
+        var open = PlatformFeatures.OpenServiceDiagnosticLog;
+        if (!OperatingSystem.IsWindows() || open is null)
+        {
+            DiagnosticLogStatus.Text = Strings.DiagnosticLogAccessDenied;
+            return;
+        }
+
+        var result = await open();
+        DiagnosticLogStatus.Text = result switch
+        {
+            ServiceDiagnosticLogOpenResult.Canceled => Strings.DiagnosticLogElevationCanceled,
+            ServiceDiagnosticLogOpenResult.NotFound => Strings.DiagnosticLogNotFound,
+            ServiceDiagnosticLogOpenResult.CannotOpen or ServiceDiagnosticLogOpenResult.Failed =>
+                Strings.CouldNotOpenDiagnosticLog,
+            _ => null,
+        };
     }
 
     private async void CopyRelayLink_Click(object? sender, RoutedEventArgs e)

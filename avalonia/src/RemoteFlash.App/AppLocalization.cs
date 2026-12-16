@@ -9,12 +9,12 @@ public enum AppLanguage
     English = 2,
 }
 
-internal static class AppLocalization
+public static class AppLocalization
 {
-    internal static CultureInfo Culture { get; private set; } =
+    public static CultureInfo Culture { get; private set; } =
         ResolveCulture(AppLanguage.System, CultureInfo.CurrentUICulture);
 
-    internal static void Configure(AppLanguage language) =>
+    public static void Configure(AppLanguage language) =>
         Culture = ResolveCulture(language, CultureInfo.CurrentUICulture);
 
     internal static AppLanguage Normalize(AppLanguage language) =>

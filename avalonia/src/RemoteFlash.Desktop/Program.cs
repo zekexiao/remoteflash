@@ -22,6 +22,8 @@ internal static class Program
         // touch the single-instance mutex or create a second Avalonia app.
         if (ServiceElevationHelper.TryRun(args))
             return;
+        if (DiagnosticLogElevationHelper.TryRun(args))
+            return;
 
         if (!SingleInstance.TryAcquire())
         {
@@ -51,7 +53,10 @@ internal static class Program
         }
 
         if (OperatingSystem.IsWindows())
+        {
             PlatformFeatures.CursorOverlayFactory = window => new DesktopCursorOverlay(window);
+            PlatformFeatures.OpenServiceDiagnosticLog = DiagnosticLogElevationHelper.OpenAsync;
+        }
         else if (OperatingSystem.IsMacOS())
             PlatformFeatures.CursorOverlayFactory = window => new MacCursorOverlay(window);
         else if (OperatingSystem.IsLinux())

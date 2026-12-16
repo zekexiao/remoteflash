@@ -461,8 +461,14 @@
   <data name="DiagnosticLogAccessDenied" xml:space="preserve">
     <value>没有权限打开诊断日志文件。</value>
   </data>
+  <data name="DiagnosticLogElevationCanceled" xml:space="preserve">
+    <value>已取消管理员授权，未打开服务诊断日志。</value>
+  </data>
   <data name="DiagnosticLogNotFound" xml:space="preserve">
     <value>未找到诊断日志文件。</value>
+  </data>
+  <data name="DiagnosticLogTruncated" xml:space="preserve">
+    <value>日志文件较大，仅显示末尾内容。</value>
   </data>
   <data name="DirectIP" xml:space="preserve">
     <value>局域网连接</value>
@@ -1215,6 +1221,15 @@
   </data>
   <data name="ServiceAndPortableHostUnavailable" xml:space="preserve">
     <value>后台服务未运行，且未找到便携主机；请以管理员身份启动 remoteflash 服务</value>
+  </data>
+  <data name="ServiceDiagnosticLogFile" xml:space="preserve">
+    <value>日志文件</value>
+  </data>
+  <data name="ServiceDiagnosticLogReadOnlyNotice" xml:space="preserve">
+    <value>由管理员助手在只读窗口中打开，不会启动外部应用。</value>
+  </data>
+  <data name="ServiceDiagnosticLogTitle" xml:space="preserve">
+    <value>RemoteFlash 服务诊断日志（管理员）</value>
   </data>
   <data name="ServiceElevationRequired" xml:space="preserve">
     <value>需要管理员授权才能启动系统服务，请在 UAC 提示中允许</value>

@@ -41,6 +41,17 @@ public sealed record HostEnrollmentStatus(string DeviceId, long CertExpiresAt, s
     public bool Enrolled => DeviceId.Length == 9;
 }
 
+internal enum DiagnosticLogLookupStatus
+{
+    NotFound,
+    FoundPortable,
+    FoundService,
+    PortableAccessDenied,
+    ServiceAccessDenied,
+}
+
+internal sealed record DiagnosticLogLookup(DiagnosticLogLookupStatus Status, FileInfo? File);
+
 // Drives the Windows service over a pipe or runs a portable child process.
 public sealed class HostManager : IDisposable
 {
@@ -274,7 +285,7 @@ public sealed class HostManager : IDisposable
         }
     }
 
-    internal FileInfo? FindDiagnosticLog()
+    internal DiagnosticLogLookup FindDiagnosticLogLookup()
     {
         bool serviceActive;
         bool portableActive;
@@ -284,44 +295,64 @@ public sealed class HostManager : IDisposable
             portableActive = _process is not null;
         }
 
-        const string serviceLogs = @"C:\ProgramData\remoteflash\logs";
+        return SelectDiagnosticLog(serviceActive, portableActive, ServiceInstalled,
+            Path.Combine(PortableStateDirectory, "logs"), DiagnosticLogFiles.ServiceLogDirectory);
+    }
+
+    internal static DiagnosticLogLookup SelectDiagnosticLog(bool serviceActive, bool portableActive, bool serviceInstalled,
+        string portableDirectory, string serviceDirectory, Func<string, FileInfo?>? findLatest = null)
+    {
+        findLatest ??= DiagnosticLogFiles.FindLatestHostLog;
         if (serviceActive)
-            return FindLatestHostLog(serviceLogs);
+        {
+            try
+            {
+                var service = findLatest(serviceDirectory);
+                return service is null
+                    ? new DiagnosticLogLookup(DiagnosticLogLookupStatus.NotFound, null)
+                    : new DiagnosticLogLookup(DiagnosticLogLookupStatus.FoundService, service);
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return new DiagnosticLogLookup(DiagnosticLogLookupStatus.ServiceAccessDenied, null);
+            }
+        }
 
-        var portableLogs = Path.Combine(PortableStateDirectory, "logs");
-        return FindLatestHostLog(portableLogs, !portableActive && ServiceInstalled ? serviceLogs : null);
-    }
+        FileInfo? portable;
+        try
+        {
+            portable = findLatest(portableDirectory);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // An unreadable per-user directory is a portable-log failure, not
+            // evidence that the installed service's logs need elevation.
+            return new DiagnosticLogLookup(DiagnosticLogLookupStatus.PortableAccessDenied, null);
+        }
 
-    internal static FileInfo? FindLatestHostLog(string directory, string? alternativeDirectory = null)
-    {
-        var log = FindLatestHostLogInDirectory(directory);
-        if (alternativeDirectory is null)
-            return log;
+        if (portableActive || !serviceInstalled)
+            return portable is null
+                ? new DiagnosticLogLookup(DiagnosticLogLookupStatus.NotFound, null)
+                : new DiagnosticLogLookup(DiagnosticLogLookupStatus.FoundPortable, portable);
 
         try
         {
-            var alternative = FindLatestHostLogInDirectory(alternativeDirectory);
-            return log is null || alternative?.LastWriteTimeUtc > log.LastWriteTimeUtc ? alternative : log;
+            var service = findLatest(serviceDirectory);
+            if (portable is null)
+                return service is null
+                    ? new DiagnosticLogLookup(DiagnosticLogLookupStatus.NotFound, null)
+                    : new DiagnosticLogLookup(DiagnosticLogLookupStatus.FoundService, service);
+            return service is not null && service.LastWriteTimeUtc > portable.LastWriteTimeUtc
+                ? new DiagnosticLogLookup(DiagnosticLogLookupStatus.FoundService, service)
+                : new DiagnosticLogLookup(DiagnosticLogLookupStatus.FoundPortable, portable);
         }
-        catch (UnauthorizedAccessException) when (log is not null)
+        catch (UnauthorizedAccessException)
         {
-            return log;
-        }
-    }
-
-    private static FileInfo? FindLatestHostLogInDirectory(string directory)
-    {
-        try
-        {
-            return new DirectoryInfo(directory).EnumerateFiles("host_*.log")
-                .Where(file => file.Name.Length == "host_yyyy-MM-dd.log".Length &&
-                    DateOnly.TryParseExact(file.Name.AsSpan(5, 10), "yyyy-MM-dd",
-                        CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
-                .MaxBy(file => file.Name, StringComparer.Ordinal);
-        }
-        catch (DirectoryNotFoundException)
-        {
-            return null;
+            // Keep the existing readable portable fallback while the service
+            // is idle; elevation is only warranted when no portable log exists.
+            return portable is null
+                ? new DiagnosticLogLookup(DiagnosticLogLookupStatus.ServiceAccessDenied, null)
+                : new DiagnosticLogLookup(DiagnosticLogLookupStatus.FoundPortable, portable);
         }
     }
 

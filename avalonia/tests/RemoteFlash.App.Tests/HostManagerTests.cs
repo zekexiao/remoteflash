@@ -50,8 +50,12 @@ public sealed class HostManagerTests
             File.SetLastWriteTimeUtc(portableLog, portableIsNewer ? newer : older);
             File.SetLastWriteTimeUtc(serviceLog, portableIsNewer ? older : newer);
 
-            Assert.Equal(portableIsNewer ? portableLog : serviceLog,
-                HostManager.FindLatestHostLog(portable, service)?.FullName);
+            var lookup = HostManager.SelectDiagnosticLog(serviceActive: false, portableActive: false,
+                serviceInstalled: true, portable, service);
+            Assert.Equal(portableIsNewer ? DiagnosticLogLookupStatus.FoundPortable
+                    : DiagnosticLogLookupStatus.FoundService,
+                lookup.Status);
+            Assert.Equal(portableIsNewer ? portableLog : serviceLog, lookup.File?.FullName);
         }
         finally
         {
@@ -72,23 +76,306 @@ public sealed class HostManagerTests
         {
             Environment.SetEnvironmentVariable(variable, root.FullName);
             using var manager = new HostManager();
-            Assert.Null(manager.FindDiagnosticLog());
+            var missing = manager.FindDiagnosticLogLookup();
+            Assert.Equal(DiagnosticLogLookupStatus.NotFound, missing.Status);
+            Assert.Null(missing.File);
 
             var logs = Directory.CreateDirectory(Path.Combine(root.FullName, "remoteflash", "logs"));
             File.WriteAllText(Path.Combine(logs.FullName, "service_2026-12-09.log"), "");
             File.WriteAllText(Path.Combine(logs.FullName, "host_9999-99-99.log"), "");
-            Assert.Null(manager.FindDiagnosticLog());
+            var invalidOnly = manager.FindDiagnosticLogLookup();
+            Assert.Equal(DiagnosticLogLookupStatus.NotFound, invalidOnly.Status);
+            Assert.Null(invalidOnly.File);
 
             var latest = Path.Combine(logs.FullName, "host_2026-12-08.log");
             File.WriteAllText(latest, "");
             File.WriteAllText(Path.Combine(logs.FullName, "host_2026-12-07.log"), "");
-            Assert.Equal(latest, manager.FindDiagnosticLog()?.FullName);
+            var lookup = manager.FindDiagnosticLogLookup();
+            Assert.Equal(DiagnosticLogLookupStatus.FoundPortable, lookup.Status);
+            Assert.Equal(latest, lookup.File?.FullName);
         }
         finally
         {
             Environment.SetEnvironmentVariable(variable, previous);
             root.Delete(recursive: true);
         }
+    }
+
+    [Theory]
+    [InlineData("host_2026-12-08.log", true)]
+    [InlineData("host_2026-2-8.log", false)]
+    [InlineData("host_2026-13-08.log", false)]
+    [InlineData("host_9999-99-99.log", false)]
+    [InlineData("service_2026-12-08.log", false)]
+    [InlineData("host_2026-12-08.log.bak", false)]
+    [InlineData("HOST_2026-12-08.log", false)]
+    public void HostLogNamesAcceptOnlyDatedHostFiles(string name, bool valid) =>
+        Assert.Equal(valid, DiagnosticLogFiles.IsHostLogName(name));
+
+    [Fact]
+    public void ServiceLogDirectoryListsValidDatedHostFilesNewestFirst()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var logs = Path.Combine(root.FullName, "logs");
+            Directory.CreateDirectory(logs);
+            File.WriteAllText(Path.Combine(logs, "host_2026-12-07.log"), "");
+            File.WriteAllText(Path.Combine(logs, "host_2026-12-09.log"), "");
+            File.WriteAllText(Path.Combine(logs, "host_2026-12-08.log"), "");
+            File.WriteAllText(Path.Combine(logs, "service_2026-12-10.log"), "");
+            File.WriteAllText(Path.Combine(logs, "host_9999-99-99.log"), "");
+            File.WriteAllText(Path.Combine(logs, "host_2026-12-11.txt"), "");
+
+            var listed = DiagnosticLogFiles.ListHostLogs(logs);
+            Assert.Equal(["host_2026-12-09.log", "host_2026-12-08.log", "host_2026-12-07.log"],
+                listed.Select(file => file.Name));
+            Assert.Equal("host_2026-12-09.log", DiagnosticLogFiles.FindLatestHostLog(logs)?.Name);
+            Assert.Empty(DiagnosticLogFiles.ListHostLogs(Path.Combine(root.FullName, "missing")));
+            Assert.Null(DiagnosticLogFiles.FindLatestHostLog(Path.Combine(root.FullName, "missing")));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ActiveServiceSelectsOnlyServiceLog()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var portableDirectory = Path.Combine(root.FullName, "portable");
+            var serviceDirectory = Path.Combine(root.FullName, "service");
+            var newerPortable = CreateLog(portableDirectory, "host_2026-12-08.log", new DateTime(2026, 12, 8, 12, 0, 0, DateTimeKind.Utc));
+            var olderService = CreateLog(serviceDirectory, "host_2026-12-08.log", new DateTime(2026, 12, 8, 10, 0, 0, DateTimeKind.Utc));
+
+            var lookup = HostManager.SelectDiagnosticLog(serviceActive: true, portableActive: false, serviceInstalled: true,
+                portableDirectory, serviceDirectory);
+            Assert.Equal(DiagnosticLogLookupStatus.FoundService, lookup.Status);
+            Assert.Equal(olderService.FullName, lookup.File?.FullName);
+
+            var noServiceLog = HostManager.SelectDiagnosticLog(serviceActive: true, portableActive: false,
+                serviceInstalled: false, portableDirectory, Path.Combine(root.FullName, "missing-service"));
+            Assert.Equal(DiagnosticLogLookupStatus.NotFound, noServiceLog.Status);
+            Assert.Null(noServiceLog.File);
+            Assert.True(File.Exists(newerPortable.FullName));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ActiveServiceAccessDenialRequestsServiceElevation()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var portableDirectory = Path.Combine(root.FullName, "portable");
+            CreateLog(portableDirectory, "host_2026-12-08.log", new DateTime(2026, 12, 8, 12, 0, 0, DateTimeKind.Utc));
+            var serviceDirectory = Path.Combine(root.FullName, "service");
+
+            var lookup = HostManager.SelectDiagnosticLog(serviceActive: true, portableActive: false, serviceInstalled: true,
+                portableDirectory, serviceDirectory, directory =>
+                    directory == serviceDirectory ? throw new UnauthorizedAccessException() : new FileInfo(Path.Combine(directory, "host_2026-12-08.log")));
+            Assert.Equal(DiagnosticLogLookupStatus.ServiceAccessDenied, lookup.Status);
+            Assert.Null(lookup.File);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ActivePortableSelectsOnlyPortableLog()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var portableDirectory = Path.Combine(root.FullName, "portable");
+            var serviceDirectory = Path.Combine(root.FullName, "service");
+            var portable = CreateLog(portableDirectory, "host_2026-12-08.log", new DateTime(2026, 12, 8, 10, 0, 0, DateTimeKind.Utc));
+            CreateLog(serviceDirectory, "host_2026-12-08.log", new DateTime(2026, 12, 8, 12, 0, 0, DateTimeKind.Utc));
+
+            var lookup = HostManager.SelectDiagnosticLog(serviceActive: false, portableActive: true, serviceInstalled: true,
+                portableDirectory, serviceDirectory);
+            Assert.Equal(DiagnosticLogLookupStatus.FoundPortable, lookup.Status);
+            Assert.Equal(portable.FullName, lookup.File?.FullName);
+
+            var missingPortable = HostManager.SelectDiagnosticLog(serviceActive: false, portableActive: true,
+                serviceInstalled: true, Path.Combine(root.FullName, "missing-portable"), serviceDirectory);
+            Assert.Equal(DiagnosticLogLookupStatus.NotFound, missingPortable.Status);
+            Assert.Null(missingPortable.File);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void IdleInstalledServiceStillChoosesNewestLogAcrossModes(bool serviceIsNewer)
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var portableDirectory = Path.Combine(root.FullName, "portable");
+            var serviceDirectory = Path.Combine(root.FullName, "service");
+            var older = new DateTime(2026, 12, 8, 10, 0, 0, DateTimeKind.Utc);
+            var newer = older.AddMinutes(5);
+            var portable = CreateLog(portableDirectory, "host_2026-12-08.log", serviceIsNewer ? older : newer);
+            var service = CreateLog(serviceDirectory, "host_2026-12-08.log", serviceIsNewer ? newer : older);
+
+            var lookup = HostManager.SelectDiagnosticLog(serviceActive: false, portableActive: false,
+                serviceInstalled: true, portableDirectory, serviceDirectory);
+            Assert.Equal(serviceIsNewer ? DiagnosticLogLookupStatus.FoundService : DiagnosticLogLookupStatus.FoundPortable,
+                lookup.Status);
+            Assert.Equal(serviceIsNewer ? service.FullName : portable.FullName, lookup.File?.FullName);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void IdleInstalledServiceKeepsReadablePortableFallbackWhenServiceDenied()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var portableDirectory = Path.Combine(root.FullName, "portable");
+            var serviceDirectory = Path.Combine(root.FullName, "service");
+            var portable = CreateLog(portableDirectory, "host_2026-12-08.log", new DateTime(2026, 12, 8, 10, 0, 0, DateTimeKind.Utc));
+            var serviceLookedUp = false;
+
+            var lookup = HostManager.SelectDiagnosticLog(serviceActive: false, portableActive: false, serviceInstalled: true,
+                portableDirectory, serviceDirectory, directory =>
+                {
+                    if (directory != serviceDirectory)
+                        return DiagnosticLogFiles.FindLatestHostLog(directory);
+                    serviceLookedUp = true;
+                    throw new UnauthorizedAccessException();
+                });
+            Assert.True(serviceLookedUp);
+            Assert.Equal(DiagnosticLogLookupStatus.FoundPortable, lookup.Status);
+            Assert.Equal(portable.FullName, lookup.File?.FullName);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void IdleInstalledServiceRequestsElevationOnlyWithoutPortableLog()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var portableDirectory = Path.Combine(root.FullName, "empty-portable");
+            var serviceDirectory = Path.Combine(root.FullName, "service");
+
+            var denied = HostManager.SelectDiagnosticLog(serviceActive: false, portableActive: false, serviceInstalled: true,
+                portableDirectory, serviceDirectory, directory =>
+                    directory == serviceDirectory
+                        ? throw new UnauthorizedAccessException()
+                        : DiagnosticLogFiles.FindLatestHostLog(directory));
+            Assert.Equal(DiagnosticLogLookupStatus.ServiceAccessDenied, denied.Status);
+            Assert.Null(denied.File);
+
+            var missing = HostManager.SelectDiagnosticLog(serviceActive: false, portableActive: false, serviceInstalled: true,
+                portableDirectory, Path.Combine(root.FullName, "missing-service"));
+            Assert.Equal(DiagnosticLogLookupStatus.NotFound, missing.Status);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void UnreadablePortableDirectoryNeverRequestsServiceElevation()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var portableDirectory = Path.Combine(root.FullName, "portable");
+            var serviceDirectory = Path.Combine(root.FullName, "service");
+            CreateLog(serviceDirectory, "host_2026-12-08.log", new DateTime(2026, 12, 8, 10, 0, 0, DateTimeKind.Utc));
+            var serviceCalled = false;
+
+            var lookup = HostManager.SelectDiagnosticLog(serviceActive: false, portableActive: false, serviceInstalled: true,
+                portableDirectory, serviceDirectory, directory =>
+                {
+                    if (directory == portableDirectory)
+                        throw new UnauthorizedAccessException();
+                    serviceCalled = true;
+                    return DiagnosticLogFiles.FindLatestHostLog(directory);
+                });
+            Assert.Equal(DiagnosticLogLookupStatus.PortableAccessDenied, lookup.Status);
+            Assert.Null(lookup.File);
+            Assert.False(serviceCalled);
+
+            var portableActive = HostManager.SelectDiagnosticLog(serviceActive: false, portableActive: true,
+                serviceInstalled: true, portableDirectory, serviceDirectory, directory =>
+                    directory == portableDirectory ? throw new UnauthorizedAccessException() : null);
+            Assert.Equal(DiagnosticLogLookupStatus.PortableAccessDenied, portableActive.Status);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void IdleWithoutInstalledServiceUsesPortableDirectoryOnly()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var portableDirectory = Path.Combine(root.FullName, "portable");
+            var serviceDirectory = Path.Combine(root.FullName, "service");
+            var portable = CreateLog(portableDirectory, "host_2026-12-08.log", new DateTime(2026, 12, 8, 10, 0, 0, DateTimeKind.Utc));
+            var serviceCalled = false;
+
+            var lookup = HostManager.SelectDiagnosticLog(serviceActive: false, portableActive: false, serviceInstalled: false,
+                portableDirectory, serviceDirectory, directory =>
+                {
+                    if (directory == serviceDirectory)
+                    {
+                        serviceCalled = true;
+                        return null;
+                    }
+                    return DiagnosticLogFiles.FindLatestHostLog(directory);
+                });
+            Assert.Equal(DiagnosticLogLookupStatus.FoundPortable, lookup.Status);
+            Assert.Equal(portable.FullName, lookup.File?.FullName);
+            Assert.False(serviceCalled);
+
+            var missing = HostManager.SelectDiagnosticLog(serviceActive: false, portableActive: false, serviceInstalled: false,
+                Path.Combine(root.FullName, "missing"), serviceDirectory);
+            Assert.Equal(DiagnosticLogLookupStatus.NotFound, missing.Status);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    private static FileInfo CreateLog(string directory, string name, DateTime writeUtc)
+    {
+        Directory.CreateDirectory(directory);
+        var path = Path.Combine(directory, name);
+        File.WriteAllText(path, "");
+        File.SetLastWriteTimeUtc(path, writeUtc);
+        return new FileInfo(path);
     }
 
     [Fact]

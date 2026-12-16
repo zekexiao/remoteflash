@@ -25,7 +25,22 @@ public static class PlatformFeatures
 
     public static bool IsAndroid => OperatingSystem.IsAndroid();
 
+    // Windows head opens restricted service logs through its elevated
+    // one-shot read-only viewer. Other heads leave this null so readable
+    // logs keep the platform launcher path and denied logs report the
+    // existing permission error.
+    public static Func<Task<ServiceDiagnosticLogOpenResult>>? OpenServiceDiagnosticLog { get; set; }
+
     public static void SetFullscreen(bool enabled) => Fullscreen?.Invoke(enabled);
+}
+
+public enum ServiceDiagnosticLogOpenResult
+{
+    Completed,
+    Canceled,
+    NotFound,
+    CannotOpen,
+    Failed,
 }
 
 public interface ICursorOverlay : IDisposable

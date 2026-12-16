@@ -461,8 +461,14 @@
   <data name="DiagnosticLogAccessDenied" xml:space="preserve">
     <value>You do not have permission to open the diagnostic log file.</value>
   </data>
+  <data name="DiagnosticLogElevationCanceled" xml:space="preserve">
+    <value>Administrator approval was canceled; the service diagnostic log was not opened.</value>
+  </data>
   <data name="DiagnosticLogNotFound" xml:space="preserve">
     <value>No diagnostic log file was found.</value>
+  </data>
+  <data name="DiagnosticLogTruncated" xml:space="preserve">
+    <value>This log file is large; only the end of the file is shown.</value>
   </data>
   <data name="DirectIP" xml:space="preserve">
     <value>LAN connection</value>
@@ -1215,6 +1221,15 @@
   </data>
   <data name="ServiceAndPortableHostUnavailable" xml:space="preserve">
     <value>The background service is not running and the portable host was not found. Start the remoteflash service as administrator.</value>
+  </data>
+  <data name="ServiceDiagnosticLogFile" xml:space="preserve">
+    <value>Log file</value>
+  </data>
+  <data name="ServiceDiagnosticLogReadOnlyNotice" xml:space="preserve">
+    <value>Opened by the administrator helper in a read-only window; no external application is launched.</value>
+  </data>
+  <data name="ServiceDiagnosticLogTitle" xml:space="preserve">
+    <value>RemoteFlash service diagnostic log (administrator)</value>
   </data>
   <data name="ServiceElevationRequired" xml:space="preserve">
     <value>Administrator approval is required to start the system service. Approve the UAC prompt.</value>
