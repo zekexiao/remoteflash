@@ -20,4 +20,19 @@ public sealed class MainWindowCloseTests
         Assert.False(MainWindow.HidesToTray(WindowCloseReason.WindowClosing, exitRequested: true, isWindows: true));
         Assert.False(MainWindow.HidesToTray(WindowCloseReason.WindowClosing, exitRequested: false, isWindows: false));
     }
+
+    [Fact]
+    public void ConnectedUserCloseNeedsConfirmationButShutdownAndNoSessionsDoNot()
+    {
+        Assert.True(MainWindow.NeedsExitConfirmation(
+            WindowCloseReason.WindowClosing, exitRequested: false, hasSessions: true));
+        Assert.False(MainWindow.NeedsExitConfirmation(
+            WindowCloseReason.WindowClosing, exitRequested: false, hasSessions: false));
+        Assert.False(MainWindow.NeedsExitConfirmation(
+            WindowCloseReason.ApplicationShutdown, exitRequested: false, hasSessions: true));
+        Assert.False(MainWindow.NeedsExitConfirmation(
+            WindowCloseReason.OSShutdown, exitRequested: false, hasSessions: true));
+        Assert.False(MainWindow.NeedsExitConfirmation(
+            WindowCloseReason.WindowClosing, exitRequested: true, hasSessions: true));
+    }
 }

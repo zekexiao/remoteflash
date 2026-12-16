@@ -263,6 +263,15 @@
   <data name="CloseTab" xml:space="preserve">
     <value>关闭标签页</value>
   </data>
+  <data name="CloseWithConnectionsConfirm" xml:space="preserve">
+    <value>断开并关闭</value>
+  </data>
+  <data name="CloseWithConnectionsMessage" xml:space="preserve">
+    <value>关闭 RemoteFlash 将断开所有连接。</value>
+  </data>
+  <data name="CloseWithConnectionsTitle" xml:space="preserve">
+    <value>关闭 RemoteFlash？</value>
+  </data>
   <data name="ComputerEnrolled" xml:space="preserve">
     <value>本机已登记为设备 {0}</value>
   </data>

@@ -263,6 +263,15 @@
   <data name="CloseTab" xml:space="preserve">
     <value>Close tab</value>
   </data>
+  <data name="CloseWithConnectionsConfirm" xml:space="preserve">
+    <value>Disconnect and close</value>
+  </data>
+  <data name="CloseWithConnectionsMessage" xml:space="preserve">
+    <value>Closing RemoteFlash will disconnect all connections.</value>
+  </data>
+  <data name="CloseWithConnectionsTitle" xml:space="preserve">
+    <value>Close RemoteFlash?</value>
+  </data>
   <data name="ComputerEnrolled" xml:space="preserve">
     <value>This computer is enrolled as device {0}</value>
   </data>

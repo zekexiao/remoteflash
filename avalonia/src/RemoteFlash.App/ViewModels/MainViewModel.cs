@@ -90,6 +90,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     // The desktop file transfer windows, one per session that opened one.
     private readonly List<FileTransferWindow> _fileTransferWindows = [];
 
+    // The main window's close confirmation is separate from the shared sheet:
+    // a pending disconnect prompt keeps its own state underneath it. SessionView
+    // observes this so the native video host and remote input are suppressed
+    // while the confirmation covers the main window.
+    [ObservableProperty] private bool _exitConfirmationVisible;
+
     // Sheets are in-app overlays so they also work on Android.
     [ObservableProperty] private bool _sheetVisible;
     [ObservableProperty] private bool _sheetIsConnect;

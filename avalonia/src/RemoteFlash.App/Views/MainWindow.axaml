@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:loc="using:RemoteFlash.App"
         xmlns:views="using:RemoteFlash.App.Views"
         x:Class="RemoteFlash.App.Views.MainWindow"
         Title="remoteflash"
@@ -15,5 +16,25 @@
   <!-- The platform title bar is hidden so MainView can merge it with the session
        tab strip. Elements inside the merged bar use WindowDecorationProperties
        hit-test roles for dragging and caption buttons. -->
-  <views:MainView />
+  <Grid>
+    <views:MainView />
+
+    <!-- Covers MainView and any in-app sheet underneath so a pending disconnect
+         confirmation keeps its own state if the user then closes the window. -->
+    <Border Name="ExitConfirmOverlay" IsVisible="False" Background="{DynamicResource ScrimBrush}">
+      <Border Classes="sheet" MaxWidth="440" VerticalAlignment="Center" HorizontalAlignment="Center"
+              Margin="24">
+        <StackPanel Spacing="12">
+          <TextBlock Text="{x:Static loc:Strings.CloseWithConnectionsTitle}" Classes="sheetTitle" />
+          <TextBlock Text="{x:Static loc:Strings.CloseWithConnectionsMessage}" Classes="secondary"
+                     TextWrapping="Wrap" />
+          <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" Margin="0,6,0,0">
+            <Button Name="ExitCancelButton" Content="{x:Static loc:Strings.Cancel}" Click="ExitCancel_Click" />
+            <Button Content="{x:Static loc:Strings.CloseWithConnectionsConfirm}" Classes="danger"
+                    Click="ExitConfirm_Click" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </Border>
+  </Grid>
 </Window>

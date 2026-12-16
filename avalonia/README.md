@@ -45,7 +45,7 @@ base64 -w0 remoteflash.keystore > remoteflash.keystore.b64
 
 - 控制中心只有三个目的地：「设备」（默认落地页，账号设备、已保存设备和最近连接合并成一个列表，按最近连接排序）、「共享本机」、「设置」（账号、连接方式、本机共享参数、客户端、关于）。桌面用左侧栏，手机用底部栏；`MainViewModel.SelectedTabIndex` 是唯一导航状态，0/1/2 对应这三页。
 - 已保存设备（`control.json` 的 `Devices`）有两种形状：`Id` 为 9 位设备 ID（跨网络走中继），或 `Host`+`Port` 为局域网直连地址；两者都用 `ManagedDevice.Key`（设备 ID 或 `host:port`）作为密码缓存键，和 `RecentConnection.Target` 一致。直连设备的首次连接确认指纹写入 `known_hosts`，删除设备不会清除指纹。
-- 所有提示（连接密码、快速连接、分享设备、断开确认）都是 `MainView` 里的页内弹层，不开 `Window` 对话框：Android 没有独立对话框窗口。指纹确认同样在页内。
+- 连接密码、快速连接、分享设备和断开确认都是 `MainView` 里的页内弹层，主窗口的关闭确认在 `MainWindow` 的页内浮层；都不开 `Window` 对话框：Android 没有独立对话框窗口。指纹确认同样在页内。
 - 会话页的统计、进度和操作条都是围绕视频的独立行，不能覆盖视频矩形；工具栏可隐藏，全屏时自动隐藏，通过顶部手柄恢复。
 - 桌面端会话可从「更多」菜单分离为独立窗口（`DetachedSessionWindow`）：每个会话只有一个 `SessionView` 实例，经 `SessionViewModel.HostedView` 在主窗口标签区和分离窗口之间移动，原生视频子窗口随顶层窗口重建而不是复制；关窗、点标签或菜单「回到主窗口」都停靠回来，会话不中断。分离窗口有自己的断开确认浮层（主窗口的页内弹层可能收在托盘里）；剪贴板同步只属于当前获得焦点的窗口里的会话（`MainViewModel.ClipboardOwner`）。标签也支持浏览器式手势：右键出分离/断开菜单，按住标签拖过 10px 分离，拖分离窗口里会话页标题栏上的目标名放回主窗口任意位置即停靠（经 `SessionViewModel.DockDragFormat` 进程内拖拽）。Android 不提供分离。
 - 视频宿主（`NativeControlHost`）在握手完成且没有待确认指纹时才创建，创建后立即请求关键帧；握手期间提前创建会让原生子窗口挡住指纹确认。

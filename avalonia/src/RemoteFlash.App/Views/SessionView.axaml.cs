@@ -180,17 +180,18 @@ public partial class SessionView : UserControl
     }
 
     // Avalonia draws the in-app sheets (disconnect confirmation, fingerprint
-    // prompt) in its own surface, and a native video child window is always
-    // composited above that surface. While a sheet is up the picture would hide
-    // the sheet and swallow its input, so the session looked impossible to
-    // leave. Hiding the native host moves it offscreen for as long as the sheet
-    // is visible and leaves the decoder attached.
+    // prompt) and the main-window close confirmation in its own surface, and a
+    // native video child window is always composited above that surface. While
+    // one of them is up the picture would hide it and swallow its input, so the
+    // session looked impossible to leave. Hiding the native host moves it
+    // offscreen for as long as the prompt is visible and leaves the decoder
+    // attached.
     private void UpdateVideoHostVisibility()
     {
         if (VideoSlot.Content is not Control host)
             return;
         host.IsVisible = Vm is not { } vm || (vm.IsPresented && !vm.PromptVisible &&
-            (vm.IsDetached || !vm.Main.SheetVisible));
+            (vm.IsDetached || (!vm.Main.SheetVisible && !vm.Main.ExitConfirmationVisible)));
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
@@ -257,10 +258,17 @@ public partial class SessionView : UserControl
 
     private void OnMainPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName != nameof(MainViewModel.SheetVisible))
+        if (e.PropertyName is not (nameof(MainViewModel.SheetVisible) or
+            nameof(MainViewModel.ExitConfirmationVisible)))
             return;
+        // The main-window close confirmation covers a session that stays in
+        // this window; a detached picture is not covered and keeps its input.
+        if (e.PropertyName == nameof(MainViewModel.ExitConfirmationVisible) &&
+            Vm is { IsDetached: false } vm && vm.Main.ExitConfirmationVisible && VideoArea.IsFocused)
+            ReleaseRemoteInput();
         RequestVideoHost();
         UpdateVideoHostVisibility();
+        UpdateKeyboardCapture();
         UpdateCursor();
         UpdateHud();
     }
@@ -445,7 +453,7 @@ public partial class SessionView : UserControl
         // The file transfer page covers the picture on the phone, so the
         // floating HUD has nothing to float above.
         var blocked = !vm.IsPresented || vm.PromptVisible || vm.FileTransferVisible ||
-                      (!vm.IsDetached && vm.Main.SheetVisible);
+                      (!vm.IsDetached && (vm.Main.SheetVisible || vm.Main.ExitConfirmationVisible));
         var useNativeOverlay = _hudOverlay is not null && !OperatingSystem.IsAndroid() &&
                                VideoSlot.Content is NativeControlHost;
 
@@ -482,7 +490,7 @@ public partial class SessionView : UserControl
         UpdateVirtualCursor();
         var vm = Vm;
         var pointer = vm is { SessionConnected: true, IsPresented: true, PromptVisible: false } &&
-            (vm.IsDetached || !vm.Main.SheetVisible) &&
+            (vm.IsDetached || (!vm.Main.SheetVisible && !vm.Main.ExitConfirmationVisible)) &&
             (_window is null || (_windowActive && _window.IsVisible && _window.WindowState != WindowState.Minimized))
             ? vm.RemotePointer
             : null;
@@ -771,9 +779,14 @@ public partial class SessionView : UserControl
     {
         var want = Vm is { CanCaptureKeyboard: true } && _windowActive &&
                    _window is { IsVisible: true } && _window.WindowState != WindowState.Minimized &&
-                   VideoArea.IsFocused && !_imeOn;
+                   VideoArea.IsFocused && !_imeOn && !MainExitConfirmationCoversInput;
         SetKeyboardCapture(want);
     }
+
+    // The close confirmation lives in the main window; a detached session
+    // picture is not covered and keeps its keyboard handling.
+    private bool MainExitConfirmationCoversInput =>
+        Vm is { IsDetached: false } vm && vm.Main.ExitConfirmationVisible;
 
     private void SetKeyboardCapture(bool enabled)
     {
@@ -883,7 +896,7 @@ public partial class SessionView : UserControl
 
     private void VideoArea_KeyDown(object? sender, KeyEventArgs e)
     {
-        if (Vm is not { } vm || vm.WatchMode ||
+        if (Vm is not { } vm || vm.WatchMode || MainExitConfirmationCoversInput ||
             _keyInputFilter.ShouldIgnoreVideoKey(_imeOn && ImeBox.IsFocused, ReferenceEquals(e.Source, ImeBox), e.PhysicalKey, e.KeyModifiers))
             return;
         var usage = PhysicalKeyMap.ToHidUsage(e.PhysicalKey);
@@ -902,7 +915,7 @@ public partial class SessionView : UserControl
 
     private void VideoArea_KeyUp(object? sender, KeyEventArgs e)
     {
-        if (Vm is not { } vm || vm.WatchMode)
+        if (Vm is not { } vm || vm.WatchMode || MainExitConfirmationCoversInput)
             return;
         var usage = PhysicalKeyMap.ToHidUsage(e.PhysicalKey);
         if (usage == 0)
@@ -932,7 +945,9 @@ public partial class SessionView : UserControl
         e.Handled = true;
     }
 
-    private void VideoArea_LostFocus(object? sender, RoutedEventArgs e)
+    private void VideoArea_LostFocus(object? sender, RoutedEventArgs e) => ReleaseRemoteInput();
+
+    private void ReleaseRemoteInput()
     {
         _heldUsages.Clear();
         _keyInputFilter.Reset();
