@@ -59,7 +59,7 @@ inline bool codecCanDeliver(Codec codec, const media::EncoderCaps& caps, uint8_t
 
 // Resolves the client's codec requirement against the host encoder probe,
 // policy restrictions and the codec capability bits advertised in Hello
-// (0 = unknown). Returns nullopt when no codec can deliver a legal stream.
+// (0 = unrestricted). Returns nullopt when no codec can deliver a legal stream.
 inline std::optional<Codec> resolveMediaCodec(bool configured, Codec configuredCodec, const media::EncoderCaps& caps,
                                               uint8_t clientCaps, uint8_t pref, const MediaNegotiationPolicy& policy,
                                               bool grayRequested) {
@@ -80,7 +80,7 @@ inline std::optional<Codec> resolveMediaCodec(bool configured, Codec configuredC
         return picked;
     if (auto picked = tryCodec(Codec::H264))
         return picked;
-    // An empty probe mask predates capability probing; keep trying the
+    // An empty probe mask means probing produced no codec bits; keep trying the
     // configured/default codec when 4:2:0 is permitted and policy/client allow it.
     if (caps.codecs == 0 && policy.allowChroma420) {
         const auto fallbackOk = [&](Codec codec) {

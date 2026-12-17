@@ -5,7 +5,10 @@
 
 namespace remoteflash {
 
-inline constexpr uint8_t kManagedProtocolVersion = 6;
+// RFSG authorization records keep version 6; the managed session handshake has
+// its own version so the two wire formats can evolve independently.
+inline constexpr uint8_t kGrantVersion = 6;
+inline constexpr uint8_t kManagedProtocolVersion = 7;
 inline constexpr uint8_t kGrantView = 1 << 0;
 inline constexpr uint8_t kGrantInput = 1 << 1;
 inline constexpr uint8_t kGrantClipboard = 1 << 2;
@@ -16,7 +19,7 @@ inline constexpr uint64_t kGrantMaxLeaseSec = 30;
 // RFSG | version | issuer SHA-256 | deployment SHA-256 | org UUID bytes |
 // device ASCII | host-key SHA-256 | actor UUID bytes | permissions |
 // issued u64 LE | expires u64 LE | JTI | controller Ed25519 key | signature.
-inline constexpr std::array<uint8_t, 5> kGrantHeader{'R', 'F', 'S', 'G', kManagedProtocolVersion};
+inline constexpr std::array<uint8_t, 5> kGrantHeader{'R', 'F', 'S', 'G', kGrantVersion};
 inline constexpr size_t kGrantSignedSize = 207;
 inline constexpr size_t kGrantSize = kGrantSignedSize + kIdentitySignatureSize;
 using SessionGrantBytes = std::array<uint8_t, kGrantSize>;

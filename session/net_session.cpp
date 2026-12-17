@@ -48,11 +48,7 @@ uint32_t StreamClient::NetSession::modeMaskedAllow(uint32_t allow) const {
 }
 
 uint32_t StreamClient::NetSession::computeAllow() {
-    // The file browser bits are deliberately missing: they go into the
-    // SessionOpen of a host that does not know them, and such a host calls
-    // the unknown bit a protocol error and drops the session. They are added
-    // after the host proved it understands them (see activateSession).
-    uint32_t a = kCapKeyPhysical | kCapTextEdit | kCapPointer | kCapFileUpload;
+    uint32_t a = kCapKeyPhysical | kCapTextEdit | kCapPointer | kCapFileUpload | kCapFileBrowse | kCapFileModify;
     if (clipboardOn)
         a |= kCapClipToHost | kCapClipFromHost | kCapPasteVersioned;
     return a;
@@ -214,7 +210,7 @@ void StreamClient::NetSession::deactivateSession(const char* why) {
         client.lastPublishedPeer_ = {};
     }
     allowPending.reset();
-    localAllow = computeAllow();
+    localAllow = modeMaskedAllow(computeAllow());
     localAllowRev = 1;
     client.decoderNeedsKey_ = true;
     bestRttUs = std::numeric_limits<int64_t>::max();
@@ -312,25 +308,13 @@ void StreamClient::NetSession::activateSession(Candidate& c) {
     }
     // The host snapshot is installed now, so this is the first moment the
     // effective permission set is knowable. Subsequent host AllowUpdates
-    // republish the intersection when the policy changes online.
-    //
-    // The file browser bits join the allow only here: a host that predates
-    // them reads an unknown allow bit as a protocol error and drops the
-    // session, so they may only appear once the host's caps prove that it
-    // understands them. The revision grows with them, which is why every
-    // session epoch repeats this step.
+    // republish the intersection when the policy changes online. SessionOpen
+    // already carried the current mode's allowed bits, including the file
+    // browser bits; a mode change during activation still needs a revision.
     const auto initialAllow = localAllow;
-    watchModeNow();
     watchModeApplied = watchModeNow();
     fileOnlyApplied = client.fileTransferOnly_.load();
-    localAllow = modeMaskedAllow(localAllow);
-    const uint32_t hostFileCaps = c.host.snapshot().caps & (kCapFileBrowse | kCapFileModify);
-    if (hostFileCaps != 0 && (localAllow & hostFileCaps) != hostFileCaps) {
-        localAllow |= hostFileCaps;
-        remoteflash::log::info("client: host offers the file browser (browse %s, modify %s)\n",
-                               (hostFileCaps & kCapFileBrowse) ? "yes" : "no",
-                               (hostFileCaps & kCapFileModify) ? "yes" : "no");
-    }
+    localAllow = modeMaskedAllow(computeAllow());
     if (initialAllow != localAllow) {
         ++localAllowRev;
         uint8_t m[24];
@@ -338,7 +322,6 @@ void StreamClient::NetSession::activateSession(Candidate& c) {
         if (n)
             allowPending = std::vector<uint8_t>(m, m + n);
     } else {
-        // SessionOpen already carried this exact authorization as revision 1.
         allowPending.reset();
     }
     updateEffective();
@@ -391,7 +374,7 @@ void StreamClient::NetSession::openOnPending() {
     // the current local allow. The bytes are kept for retries - the host
     // treats a different request from the same candidate as an error.
     if (sessionOpenRequest.empty()) {
-        localAllow = computeAllow();
+        localAllow = modeMaskedAllow(computeAllow());
         localAllowRev = 1;
         uint8_t m[kManagedOpenSize];
         size_t mn = 0;
@@ -787,7 +770,7 @@ void StreamClient::NetSession::run() {
         clipboardOn = client.cfgClipboard_;
         clipSeenGeneration = client.cfgClipGeneration_;
     }
-    localAllow = computeAllow();
+    localAllow = modeMaskedAllow(computeAllow());
 
     // Test hook: REMOTEFLASH_TEST_SEND_FILE=path queues one upload at startup.
     if (const char* testFile = std::getenv("REMOTEFLASH_TEST_SEND_FILE")) {

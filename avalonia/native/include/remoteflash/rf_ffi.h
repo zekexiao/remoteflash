@@ -38,7 +38,7 @@ typedef int (*rf_relay_proxy_resolver)(const char* destination, char* proxy_host
 // Connects. `relay` is "host[:port]" (master); `id` selects device-id mode.
 // `session_grant` is the signed Enterprise session grant a device-id lookup
 // presents. `codec_caps` is the kCodecCap* bitmask the platform decoder
-// supports (including the legacy and per-codec 4:4:4 bits).
+// supports (including the per-codec 4:4:4 bits).
 // Returns 0 on failure to start, 1 once the network thread is running.
 enum rf_deployment_mode {
     RF_DEPLOYMENT_DIRECT_IP = 1,

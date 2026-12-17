@@ -166,8 +166,7 @@ struct ResourcePolicy {
             return false;
         // When the policy permits 4:2:0 the host can avoid sending 4:4:4 to a
         // client that cannot decode it. If only 4:4:4 is deliverable, the
-        // client must advertise 4:4:4 for a codec the host can actually send
-        // (a legacy claim covers both codecs; per-codec bits do not).
+        // client must advertise 4:4:4 for a codec the host can actually send.
         if (available.chromaCaps & kChromaCapYuv420)
             return true;
         return ((codecs & kCodecCapH264) && codecCapsSupport444(caps, Codec::H264)) ||

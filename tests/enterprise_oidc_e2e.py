@@ -128,12 +128,13 @@ def managed_session(api, root, stack, bin_dir, relay, host, claim, org, admin, v
     try:
         wait_for(lambda: host_log_has("@event relay registered"), "Enterprise host registration")
         # The discovery ticket of the self-service flow is gone: only a session
-        # grant opens a lookup, and the v5 direct connection must not bypass v6.
+        # grant opens a lookup, and a password direct connection must not
+        # bypass the managed session authorization.
         assert api(f"/v1/devices/{device}/ticket", "POST", {}, token=admin, admin=False)[0] == 404
         assert lookup(bytes(271)) == 4
         assert ffi.rf_start_v2(handle, b"127.0.0.1", host_port, b"test42", b"", b"", b"",
                                None, 0, 0, 0, 0, None, 0, 0, None, 1, None)
-        wait_for(lambda: ffi.rf_state(handle) >> 8, "v5 direct rejection")
+        wait_for(lambda: ffi.rf_state(handle) >> 8, "direct password rejection")
         assert not ffi.rf_state(handle) & 1
         ffi.rf_stop(handle)
 

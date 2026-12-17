@@ -393,9 +393,9 @@ public sealed partial class SessionViewModel : ObservableObject
 
     // Desktop decoders handle H.264, HEVC and 4:4:4 for both codecs. Android
     // overrides this with the MediaCodec capability mask before connecting.
-    // Bits: kCodecCapH264/Hevc, legacy kCodecCapChroma444 (older hosts), plus
-    // the per-codec H.264/HEVC 4:4:4 bits (kCodecCapH264Chroma444/Hevc).
-    public int CodecCaps { get; set; } = 0x1F;
+    // Bits: kCodecCapH264/Hevc plus the per-codec H.264/HEVC 4:4:4 bits
+    // (kCodecCapH264Chroma444/Hevc).
+    public int CodecCaps { get; set; } = 0x1B;
 
     [ObservableProperty] private string _host = "127.0.0.1";
     [ObservableProperty] private string _portText = "47800";

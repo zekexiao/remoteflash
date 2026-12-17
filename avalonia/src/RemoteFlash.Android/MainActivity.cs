@@ -269,10 +269,9 @@ public class MainActivity : AvaloniaMainActivity
     // Predictive profile. Merely listing an AVC decoder is not enough: a
     // device may only expose Baseline/Main/High, and the host would then send
     // 4:4:4 video it cannot decode. HEVC 4:4:4 stays clear because MediaCodec
-    // has no stable profile binding to request HEVC Main 4:4:4. Nor is the
-    // legacy kCodecCapChroma444 claim sent: older hosts treat that bit as
-    // covering both codecs and would send HEVC 4:4:4. Keep this mask in sync
-    // with kCodecCap* in protocol.h.
+    // has no stable profile binding to request HEVC Main 4:4:4. Only the
+    // per-codec bits are sent; bit 2 is reserved. Keep this mask in sync with
+    // kCodecCap* in protocol.h.
     private static int QueryCodecCaps()
     {
         const int h264 = 1 << 0;

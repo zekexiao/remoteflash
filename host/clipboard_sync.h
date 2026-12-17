@@ -48,8 +48,8 @@ struct LocalClip {
     std::vector<remoteflash::ClipFileDesc> files;
     std::vector<std::string> filePaths;
     // Rich HTML accompanying a local Text copy (Windows HTML Format). Sent as
-    // ClipMode::Html to peers that advertise kCapClipHtml; older peers keep
-    // receiving the plain text in `data`.
+    // ClipMode::Html to peers that advertise kCapClipHtml; peers without that
+    // capability receive the plain text in `data`.
     std::string html;
     bool operator==(const LocalClip& other) const {
         return mode == other.mode && data == other.data && files == other.files && html == other.html;

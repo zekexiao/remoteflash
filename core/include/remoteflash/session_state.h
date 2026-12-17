@@ -368,11 +368,8 @@ inline ClientMediaNeed aggregateMediaNeeds(std::span<const ClientMediaNeed> need
                 else
                     capsIntersect = next;
             }
-            // Legacy 4:4:4 covers both codecs while the per-codec bits cover
-            // only their own. Intersect the effective claims per codec so an
-            // old client and a new single-codec client still agree on that
-            // codec's 4:4:4 support instead of losing both bit spellings to a
-            // raw bitwise AND.
+            // Intersect the effective 4:4:4 support per codec so a raw
+            // bitwise AND cannot lose a codec's claim to an unrelated bit.
             everyoneH264_444 = everyoneH264_444 && codecCapsSupport444(c.codecCaps, Codec::H264);
             everyoneHevc_444 = everyoneHevc_444 && codecCapsSupport444(c.codecCaps, Codec::Hevc);
         }

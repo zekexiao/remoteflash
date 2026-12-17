@@ -935,9 +935,8 @@ void HostNetwork::handleSessionOpen(HostPath& p, std::vector<uint8_t>& msg) {
     // reconnect, and a restart of the host process loses the in-memory owner
     // bookkeeping too. Hand the client a short-lived reconnect credential over
     // the encrypted channel; the service and the portable host both persist it
-    // with the password. The client advertises kCapReconnect so older clients
-    // never receive an unknown message.
-    if (!managed && passwords.reconnectEnabled() && (s->clientAuthz.snapshot().caps & kCapReconnect)) {
+    // with the password. Reconnect can be disabled by password policy.
+    if (!managed && passwords.reconnectEnabled()) {
         std::string token;
         if (p.sessionUsedReconnect && !p.reconnectToken.empty() &&
             passwords.extendReconnect(p.reconnectToken, Passwords::kReconnectTtlSeconds))
@@ -1382,8 +1381,9 @@ void HostNetwork::handleFileMessage(HostSession& s, std::vector<uint8_t>& msg, b
     }
 }
 
-// Tells the client which chunks are already on disk. Older clients ignore it
-// and resend everything; duplicate chunks are accepted.
+// Tells the client which chunks are already on disk. If the message is lost
+// or delayed the client resends after its grace period; duplicate chunks are
+// accepted.
 void HostNetwork::queueFileResume(HostSession& s, uint32_t fileId) {
     if (!s.activePath)
         return;
@@ -1714,8 +1714,8 @@ void HostNetwork::publishClipToSession(HostSession& s, uint8_t mode, const std::
         if (!parseClipHtmlPayload({reinterpret_cast<const uint8_t*>(data.data()), data.size()}, plainText, richHtml))
             return;
         if (!peerHtml) {
-            // An older client keeps receiving the plain text instead of an
-            // unknown clipboard mode.
+            // A client without kCapClipHtml receives the plain text instead
+            // of a clipboard mode it does not understand.
             outMode = static_cast<uint8_t>(ClipMode::Text);
             outData = plainText;
         }

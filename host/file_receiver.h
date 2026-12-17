@@ -96,7 +96,8 @@ FileOpResult handleFileMeta(IncomingFileMap& files, UploadOwner owner, std::span
 FileOpResult handleFileMetaStrict(IncomingFileMap& files, UploadOwner owner, std::span<const uint8_t> p);
 // Clipboard file pull: FileMeta carries kFileMetaFlagClipboard and the bytes
 // land in host-controlled private staging (never the user's receive folder).
-// `stagingDir` is created if needed.
+// The hash is optional for staging; when present it is verified. `stagingDir`
+// is created if needed.
 FileOpResult handleFileMetaStaged(IncomingFileMap& files, UploadOwner owner, std::span<const uint8_t> p,
                                   const std::filesystem::path& stagingDir);
 FileOpResult handleFileChunk(IncomingFileMap& files, UploadOwner owner, std::span<const uint8_t> p);

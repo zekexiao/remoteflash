@@ -1,6 +1,6 @@
 #pragma once
 
-// The v5 handshake's identity half, shared by both endpoints: the host signs
+// The session handshake's identity half, shared by both endpoints: the host signs
 // its KeyReply with the ed25519 identity it registered at the master, and the
 // reply carries the matching public key. In device-id mode the client verifies
 // against the key the master supplied (or a pin); in direct IP mode it verifies

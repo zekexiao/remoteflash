@@ -158,6 +158,8 @@ FileUploadPlan inspectFileMeta(const IncomingFileMap& files, UploadOwner owner, 
         return plan;
     if (meta.flags & kFileMetaFlagClipboard)
         return plan;  // clipboard pulls use the staged path, not the receive folder
+    if (!meta.hasHash)
+        return plan;  // normal uploads always carry the current hash
     plan.fileId = meta.fileId;
     plan.fileSize = meta.fileSize;
     const uint32_t chunkCount = meta.chunkCount;
@@ -249,7 +251,7 @@ static FileOpResult handleFileMetaImpl(IncomingFileMap& files, UploadOwner owner
         return result;
     result.fileId = meta.fileId;
     const bool staged = (meta.flags & kFileMetaFlagClipboard) != 0;
-    if (staged != (stagingDir != nullptr) || (staged && !meta.dir.empty()))
+    if (staged != (stagingDir != nullptr) || (staged && !meta.dir.empty()) || (!staged && !meta.hasHash))
         return result;
     const uint32_t chunkCount = meta.chunkCount;
     const uint64_t fileSize = meta.fileSize;
@@ -260,12 +262,12 @@ static FileOpResult handleFileMetaImpl(IncomingFileMap& files, UploadOwner owner
     if (chunkCount != expectedChunks)
         return result;
 
-    // The optional target directory: an upload either lands in the default
-    // receive directory or in a directory the client picked. The directory
-    // has to exist and has to be a directory, and it is resolved as the
-    // session user so that a SYSTEM host cannot be pointed at a path the
-    // console user may not reach. Clipboard staging is host-chosen private
-    // storage and never follows client-supplied paths.
+    // The target directory is always present on the wire: an upload either
+    // lands in the default receive directory when empty or in a directory the
+    // client picked. The directory has to exist and has to be a directory,
+    // and it is resolved as the session user so that a SYSTEM host cannot be
+    // pointed at a path the console user may not reach. Clipboard staging is
+    // host-chosen private storage and never follows client-supplied paths.
     std::filesystem::path targetDir;
     std::string targetDirKey;
     if (staged) {

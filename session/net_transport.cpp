@@ -527,6 +527,8 @@ void StreamClient::NetSession::dispatchControlRecord(Candidate& c, const uint8_t
     }
     case ControlType::Bye: {
         const auto bye = readBye(r);
+        if (!r.ok())
+            break;
         if (&c == active || (bye.disconnectedByHost && !active && &c == pending)) {
             remoteflash::log::info("client: host closed the session\n");
             if (bye.disconnectedByHost)

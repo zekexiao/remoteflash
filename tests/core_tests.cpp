@@ -1064,7 +1064,8 @@ static void testKeyReplySignatureRoundTrip() {
     CHECK(std::memcmp(msg.data(), ciphertext.data(), 1120) == 0);
     CHECK(std::memcmp(msg.data() + 1120, reply.clientKeyHash.data(), 32) == 0);
     CHECK(std::memcmp(msg.data() + 1152, pk, 32) == 0);
-    CHECK(msg[1184] == 5);
+    CHECK(msg[1184] == 6);
+    CHECK(kProtocolVersion == 6);
     CHECK(std::memcmp(msg.data() + 1185, reply.signature.data(), 64) == 0);
     CHECK(!parseKeyReplyBody({msg.data(), msg.size() - 1}));
     const auto copy = parseKeyReplyBody({msg.data(), kKeyReplySignedBodySize});
@@ -1121,7 +1122,9 @@ static void testHelloRoundTrip() {
     in.lastFrameId = 123456;
     for (size_t i = 0; i < in.publicKey.size(); ++i)
         in.publicKey[i] = static_cast<uint8_t>(i + 1);
-    in.codecCaps = kCodecCapH264 | kCodecCapHevc | kCodecCapChroma444;
+    constexpr uint8_t codecCaps = kCodecCapH264 | kCodecCapHevc | kCodecCapH264Chroma444 | kCodecCapHevcChroma444;
+    static_assert(codecCaps == 0x1B);
+    in.codecCaps = codecCaps;
     in.natType = 3;
     in.version = kProtocolVersion;
 
@@ -1186,15 +1189,15 @@ static void testHelloRoundTrip() {
     std::array<uint8_t, kHelloFullSize> keyedBody{};
     CHECK(writeHelloBody(keyedBody.data(), keyed) == keyedBody.size());
     const uint8_t prefix[] = {in.flags, 4, 3, 2, 1};
-    const uint8_t suffix[] = {7, 3, kProtocolVersion};
+    const uint8_t suffix[] = {0x1B, 3, 6};
     CHECK(std::memcmp(keyedBody.data(), prefix, sizeof(prefix)) == 0);
     CHECK(std::memcmp(keyedBody.data() + 5, keyed.publicKey.data(), 1216) == 0);
     CHECK(std::memcmp(keyedBody.data() + 1221, suffix, sizeof(suffix)) == 0);
     const auto keyedParsed = parseHelloBody(keyedBody);
     CHECK(keyedParsed && keyedParsed->version == kProtocolVersion && keyedParsed->publicKey == keyed.publicKey);
 
-    // Per-codec 4:4:4 flags reuse the same single codecCaps byte: the wire
-    // size does not grow and legacy/new masks both round-trip.
+    // Per-codec 4:4:4 flags share the same single codecCaps byte: the wire
+    // size does not grow and the per-codec mask round-trips.
     Hello modern = in;
     modern.codecCaps = kCodecCapH264 | kCodecCapHevc | kCodecCapH264Chroma444;
     std::array<uint8_t, kHelloFullSize> modernBody{};
@@ -1202,13 +1205,6 @@ static void testHelloRoundTrip() {
     CHECK(modernBody[1221] == modern.codecCaps);
     const auto modernParsed = parseHelloBody(modernBody);
     CHECK(modernParsed && modernParsed->codecCaps == modern.codecCaps && modernParsed->publicKey == modern.publicKey);
-    Hello legacy = in;
-    legacy.codecCaps = kCodecCapH264 | kCodecCapHevc | kCodecCapChroma444;
-    std::array<uint8_t, kHelloFullSize> legacyBody{};
-    CHECK(writeHelloBody(legacyBody.data(), legacy) == kHelloFullSize);
-    CHECK(legacyBody[1221] == legacy.codecCaps);
-    const auto legacyParsed = parseHelloBody(legacyBody);
-    CHECK(legacyParsed && legacyParsed->codecCaps == legacy.codecCaps);
 
     // The size decides whether a key is present; a disagreeing flag is
     // malformed, never a silently truncated key.
@@ -2205,8 +2201,8 @@ static void testV3AppMessages() {
     CHECK(!parseFileVerifyResult({fileReq, n}, verify));
     // New capability bits stay capability-only and never enter Allow.
     CHECK(!allowWithinCaps(kCapsDefined, kCapClipFiles));
-    CHECK(!allowWithinCaps(kCapsDefined, kCapFileHash | kCapClipHtml));
-    CHECK(allowWithinCaps(kCapsDefined | kCapClipFiles | kCapFileHash | kCapClipHtml, kCapsDefined));
+    CHECK(!allowWithinCaps(kCapsDefined, kCapClipHtml));
+    CHECK(allowWithinCaps(kCapsDefined | kCapClipFiles | kCapClipHtml, kCapsDefined));
 
     n = buildClipResult(msg, 4, ClipStatus::Applied);
     CHECK(n == 10);
@@ -2256,7 +2252,7 @@ static void testV3AppMessages() {
 static void testFileBrowserProtocol() {
     std::vector<uint8_t> buf(1 + kAllowAuthSize + 64 + kFilePathMax);
 
-    // FileMeta without a directory keeps the original layout byte for byte.
+    // FileMeta canonical layout: name, dirLen=0, flags=0, hasHash=0.
     FileMetaMsg meta;
     meta.auth = {3, 4};
     meta.fileId = 0x01020304u;
@@ -2264,50 +2260,72 @@ static void testFileBrowserProtocol() {
     meta.fileSize = kFileChunkSize + 5;
     meta.name = "ab";
     size_t n = buildFileMeta(buf, meta);
-    CHECK(n == 1 + kFileMetaHeaderSize + 2);
+    CHECK(kFileMetaTailSize == 4);
+    CHECK(n == 1 + kFileMetaHeaderSize + 2 + kFileMetaTailSize);
     CHECK(buf[0] == static_cast<uint8_t>(ReliableApp::FileMeta));
     CHECK(buf[1] == 3 && buf[9] == 4);  // auth revisions, little-endian u64s
     CHECK(buf[17] == 0x04 && buf[18] == 0x03 && buf[19] == 0x02 && buf[20] == 0x01);
     CHECK(buf[21] == 2 && buf[22] == 0 && buf[23] == 0 && buf[24] == 0);  // chunkCount
     CHECK(buf[33] == 2 && buf[34] == 0);                                  // nameLen
     CHECK(buf[35] == 'a' && buf[36] == 'b');
+    CHECK(buf[37] == 0 && buf[38] == 0);  // dirLen = 0 -> default directory
+    CHECK(buf[39] == 0 && buf[40] == 0);  // flags, hasHash
     FileMetaMsg parsed;
     CHECK(parseFileMeta({buf.data(), n}, parsed) && parsed.dir.empty() && parsed.name == "ab" &&
           parsed.fileId == 0x01020304u && parsed.chunkCount == 2 && parsed.fileSize == kFileChunkSize + 5 &&
           parsed.auth.senderAllowRev == 3 && parsed.auth.receiverAllowRev == 4 && !parsed.hasHash && parsed.flags == 0);
+    // The old short layout ending after the name is rejected.
+    CHECK(!parseFileMeta({buf.data(), static_cast<size_t>(1 + kFileMetaHeaderSize + 2)}, parsed));
+    CHECK(!parseFileMeta({buf.data(), n - 1}, parsed));  // truncated tail
 
-    // Optional trailing flags + hash (new host only, gated by kCapFileHash /
-    // kCapClipFiles). Layout: name, dirLen=0, flags, 32-byte hash.
+    // Clipboard staging with an optional real hash: dirLen=0, flags=clipboard,
+    // hasHash=1, then the 32-byte hash.
     FileMetaMsg extended = meta;
-    meta.dir.clear();
-    extended = meta;
     extended.flags = kFileMetaFlagClipboard;
     extended.hasHash = true;
     for (size_t i = 0; i < extended.hash.size(); ++i)
         extended.hash[i] = static_cast<uint8_t>(i + 1);
     n = buildFileMeta(buf, extended);
-    CHECK(n == 1 + kFileMetaHeaderSize + 2 + 2 + 1 + kFileHashSize);
-    CHECK(buf[37] == 0 && buf[38] == 0 && buf[39] == 1 && buf[40] == 1 &&
-          buf[1 + kFileMetaHeaderSize + 2 + 2 + 1 + kFileHashSize - 1] == 32);
+    CHECK(n == 1 + kFileMetaHeaderSize + 2 + kFileMetaTailSize + kFileHashSize);
+    CHECK(buf[37] == 0 && buf[38] == 0 && buf[39] == kFileMetaFlagClipboard && buf[40] == 1);
+    CHECK(buf[1 + kFileMetaHeaderSize + 2 + kFileMetaTailSize + kFileHashSize - 1] == 32);
     CHECK(parseFileMeta({buf.data(), n}, parsed) && parsed.flags == kFileMetaFlagClipboard && parsed.hasHash &&
           parsed.hash == extended.hash && parsed.dir.empty());
-    CHECK(!parseFileMeta({buf.data(), n - 1}, parsed));
+    CHECK(!parseFileMeta({buf.data(), n - 1}, parsed));  // truncated hash
+    buf[n] = 0;
+    CHECK(!parseFileMeta({buf.data(), n + 1}, parsed));  // extra byte after hash
+    // Clipboard staging without a hash is valid and explicitly marked hasHash=0.
+    FileMetaMsg clipboardNoHash = meta;
+    clipboardNoHash.flags = kFileMetaFlagClipboard;
+    n = buildFileMeta(buf, clipboardNoHash);
+    CHECK(n == 1 + kFileMetaHeaderSize + 2 + kFileMetaTailSize);
+    CHECK(buf[39] == kFileMetaFlagClipboard && buf[40] == 0);
+    CHECK(parseFileMeta({buf.data(), n}, parsed) && parsed.flags == kFileMetaFlagClipboard && !parsed.hasHash);
+    buf[n] = 0;
+    CHECK(!parseFileMeta({buf.data(), n + 1}, parsed));  // extra byte after flags
     FileMetaMsg badFlags = extended;
     badFlags.flags = 2;
     CHECK(buildFileMeta(buf, badFlags) == 0);
-    // Old layout without trailing fields stays unchanged.
-    meta.dir.clear();
-    meta.flags = 0;
-    meta.hasHash = false;
-    n = buildFileMeta(buf, meta);
-    CHECK(n == 1 + kFileMetaHeaderSize + 2);
+    // Unknown wire flags, an invalid hasHash marker and extra bytes are rejected.
+    FileMetaMsg normalNoHash = meta;
+    n = buildFileMeta(buf, normalNoHash);
+    CHECK(n == 1 + kFileMetaHeaderSize + 2 + kFileMetaTailSize);
+    buf[39] = 2;
+    CHECK(!parseFileMeta({buf.data(), n}, parsed));
+    buf[39] = 0;
+    buf[40] = 2;
+    CHECK(!parseFileMeta({buf.data(), n}, parsed));
+    buf[40] = 0;
+    buf[n] = 0;
+    CHECK(!parseFileMeta({buf.data(), n + 1}, parsed));
 
-    // With a directory: trailing dirLen(2) + dir after the name.
+    // With a directory: dirLen(2) + dir always precedes flags and hasHash.
     meta.dir = "C:\\Users\\me\\Downloads";
     n = buildFileMeta(buf, meta);
-    CHECK(n == 1 + kFileMetaHeaderSize + 2 + 2 + meta.dir.size());
-    CHECK(parseFileMeta({buf.data(), n}, parsed) && parsed.dir == meta.dir);
+    CHECK(n == 1 + kFileMetaHeaderSize + 2 + meta.dir.size() + kFileMetaTailSize);
+    CHECK(parseFileMeta({buf.data(), n}, parsed) && parsed.dir == meta.dir && !parsed.hasHash);
     CHECK(!parseFileMeta({buf.data(), n - 1}, parsed));  // truncated trailing field
+    CHECK(!parseFileMeta({buf.data(), n - kFileMetaTailSize}, parsed));  // old dir layout without flags/hasHash
     FileMetaMsg bad = meta;
     bad.name.clear();
     CHECK(buildFileMeta(buf, bad) == 0);
@@ -2521,10 +2539,13 @@ static void testReconnectAndSecureAttentionWire() {
     CHECK(!parseInputOp({op, on + 1}, parsedOp));
 
     // Capability-only bits stay out of Allow.
-    CHECK(kCapReconnect == 0x1000 && kCapSecureAttention == 0x2000);
-    CHECK((kCapsDefined & (kCapReconnect | kCapSecureAttention)) == 0);
-    CHECK(allowWithinCaps(kCapsDefined | kCapReconnect | kCapSecureAttention, kCapsDefined));
+    CHECK(kCapSecureAttention == 0x2000);
+    CHECK((kCapsDefined & kCapSecureAttention) == 0);
     CHECK(!allowWithinCaps(kCapsDefined | kCapSecureAttention, kCapSecureAttention));
+    // Reserved capability bits are never defined allow bits.
+    CHECK((kCapsDefined & ((1u << 12) | (1u << 15))) == 0);
+    CHECK(!allowWithinCaps(0xFFFFu, 1u << 12));
+    CHECK(!allowWithinCaps(0xFFFFu, 1u << 15));
 }
 
 static void testV3PointerAndProbe() {
@@ -2860,16 +2881,28 @@ static void testHeartbeatAndSwitchMessages() {
     const SwitchAckMsg aout = readSwitchAck(r4);
     CHECK(r4.ok() && aout.nonce == sw.nonce && aout.status == kSwitchAccepted);
 
-    ByteWriter legacyBye(buf);
-    write(legacyBye, Bye{});
-    CHECK(legacyBye.size() == 1 && buf[0] == 11);
-    ByteReader legacyBody({});
-    CHECK(!readBye(legacyBody).disconnectedByHost);
+    // Normal disconnect (0) and host-requested disconnect (1) are distinct
+    // one-byte bodies; an empty or malformed body is rejected.
+    ByteWriter normalBye(buf);
+    write(normalBye, Bye{});
+    CHECK(normalBye.size() == 2 && buf[0] == 11 && buf[1] == 0);
+    ByteReader normalBody({buf + 1, 1});
+    CHECK(readBye(normalBody).disconnectedByHost == false && normalBody.ok());
+    ByteReader emptyBody({});
+    CHECK(readBye(emptyBody).disconnectedByHost == false && !emptyBody.ok());
     ByteWriter localBye(buf);
     write(localBye, Bye{true});
     CHECK(localBye.size() == 2 && buf[0] == 11 && buf[1] == 1);
     ByteReader localBody({buf + 1, 1});
-    CHECK(readBye(localBody).disconnectedByHost);
+    CHECK(readBye(localBody).disconnectedByHost && localBody.ok());
+    uint8_t badBye[] = {11, 2};
+    ByteReader badValue({badBye + 1, 1});
+    readBye(badValue);
+    CHECK(!badValue.ok());
+    uint8_t extraBye[] = {11, 0, 0};
+    ByteReader extraBody({extraBye + 1, 2});
+    readBye(extraBody);
+    CHECK(!extraBody.ok());
 }
 
 static void testPathQuality() {
@@ -3117,8 +3150,8 @@ static void testMultiClientMediaAggregation() {
         CHECK(empty.codecPref == kMediaCodecAuto && empty.chromaPref == kMediaChromaAuto);
     }
     {
-        const ClientMediaNeed one{kCodecCapH264 | kCodecCapHevc | kCodecCapChroma444, 25, 120,
-                                  static_cast<uint8_t>(Codec::Hevc), kMediaChromaYuv444};
+        const ClientMediaNeed one{kCodecCapH264 | kCodecCapHevc | kCodecCapH264Chroma444 | kCodecCapHevcChroma444, 25,
+                                  120, static_cast<uint8_t>(Codec::Hevc), kMediaChromaYuv444};
         const auto res = aggregateMediaNeeds({&one, 1});
         CHECK(res.codecCaps == one.codecCaps && res.capBitrateMbps == 25 && res.capFps == 120);
         CHECK(res.codecPref == static_cast<uint8_t>(Codec::Hevc) && res.chromaPref == kMediaChromaYuv444);
@@ -3126,8 +3159,8 @@ static void testMultiClientMediaAggregation() {
     // Intersection of codec caps and minimum non-zero bitrate/fps ceilings.
     {
         const std::vector<ClientMediaNeed> clients = {
-            {kCodecCapH264 | kCodecCapHevc | kCodecCapChroma444, 30, 120, static_cast<uint8_t>(Codec::Hevc),
-             kMediaChromaYuv444},
+            {kCodecCapH264 | kCodecCapHevc | kCodecCapH264Chroma444 | kCodecCapHevcChroma444, 30, 120,
+             static_cast<uint8_t>(Codec::Hevc), kMediaChromaYuv444},
             {kCodecCapH264, 0, 60, kMediaCodecAuto, kMediaChromaAuto},
         };
         const auto res = aggregateMediaNeeds(clients);
@@ -3170,19 +3203,20 @@ static void testMultiClientMediaAggregation() {
         CHECK(res.codecCaps == kCodecCapH264);
         CHECK(res.codecCapsConflict);
     }
-    // Legacy 4:4:4 and a new per-codec bit intersect on effective per-codec
-    // support: the old client covers both codecs while the new one covers
-    // only H.264, so H.264 4:4:4 survives and HEVC 4:4:4 does not.
+    // The reserved old global 4:4:4 bit grants no support for either codec.
     {
+        const uint8_t reserved444 = 1 << 2;
         const std::vector<ClientMediaNeed> clients = {
-            {kCodecCapH264 | kCodecCapHevc | kCodecCapChroma444, 0, 0, kMediaCodecAuto, kMediaChromaYuv444},
+            {kCodecCapH264 | kCodecCapHevc | reserved444, 0, 0, kMediaCodecAuto, kMediaChromaYuv444},
             {kCodecCapH264 | kCodecCapHevc | kCodecCapH264Chroma444, 0, 0, kMediaCodecAuto, kMediaChromaAuto},
         };
         const auto res = aggregateMediaNeeds(clients);
         CHECK((res.codecCaps & (kCodecCapH264 | kCodecCapHevc)) == (kCodecCapH264 | kCodecCapHevc));
         CHECK(!res.codecCapsConflict);
-        CHECK(codecCapsSupport444(res.codecCaps, Codec::H264));
+        CHECK(!codecCapsSupport444(res.codecCaps, Codec::H264));
         CHECK(!codecCapsSupport444(res.codecCaps, Codec::Hevc));
+        CHECK(!codecCapsSupport444(reserved444, Codec::H264));
+        CHECK(!codecCapsSupport444(reserved444, Codec::Hevc));
     }
     // Two clients with per-codec claims keep both bits where they agree.
     {
@@ -3197,11 +3231,11 @@ static void testMultiClientMediaAggregation() {
         CHECK(!res.codecCapsConflict);
     }
     // A client without any 4:4:4 claim clears both codec claims even when
-    // another client advertises legacy and per-codec bits.
+    // another client advertises both per-codec bits.
     {
         const std::vector<ClientMediaNeed> clients = {
-            {kCodecCapH264 | kCodecCapHevc | kCodecCapChroma444 | kCodecCapH264Chroma444 | kCodecCapHevcChroma444, 0, 0,
-             kMediaCodecAuto, kMediaChromaYuv444},
+            {kCodecCapH264 | kCodecCapHevc | kCodecCapH264Chroma444 | kCodecCapHevcChroma444, 0, 0, kMediaCodecAuto,
+             kMediaChromaYuv444},
             {kCodecCapH264 | kCodecCapHevc, 0, 0, kMediaCodecAuto, kMediaChromaAuto},
         };
         const auto res = aggregateMediaNeeds(clients);
@@ -3225,9 +3259,9 @@ static void testMultiClientMediaAggregation() {
 static void testCodecCaps444() {
     CHECK(codecCapsSupport444(0, Codec::H264));
     CHECK(codecCapsSupport444(0, Codec::Hevc));
-    const uint8_t legacy = kCodecCapChroma444;
-    CHECK(codecCapsSupport444(legacy, Codec::H264));
-    CHECK(codecCapsSupport444(legacy, Codec::Hevc));
+    const uint8_t reserved = 1 << 2;
+    CHECK(!codecCapsSupport444(reserved, Codec::H264));
+    CHECK(!codecCapsSupport444(reserved, Codec::Hevc));
     CHECK(codecCapsSupport444(kCodecCapH264Chroma444, Codec::H264));
     CHECK(!codecCapsSupport444(kCodecCapH264Chroma444, Codec::Hevc));
     CHECK(!codecCapsSupport444(kCodecCapHevcChroma444, Codec::H264));
@@ -3377,8 +3411,9 @@ static void testSessionGrantWire() {
     bytes[142] = kGrantInput;
     CHECK(!parseSessionGrant(bytes, grant));
     bytes[142] = kGrantView;
-    bytes[4] = kProtocolVersion;
+    bytes[4] = static_cast<uint8_t>(kGrantVersion + 1);
     CHECK(!parseSessionGrant(bytes, grant));
+    CHECK(kGrantVersion == 6 && kManagedProtocolVersion == 7 && kGrantHeader[4] == 6);
 }
 
 static void testGrantRevocation() {
@@ -3813,8 +3848,7 @@ static void testClientCapsAndVerifyOrdering() {
     const uint32_t linux = clientPlatformCaps(false, false);
     CHECK((android & kCapClipPng) != 0);
     CHECK((android & kCapClipHtml) != 0);
-    CHECK((android & kCapFileHash) != 0);
-    CHECK((android & kCapReconnect) != 0);
+    CHECK((android & ((1u << 12) | (1u << 15))) == 0);
     CHECK((android & kCapClipFiles) == 0);
     CHECK((windows & kCapClipPng) != 0 && (windows & kCapClipFiles) != 0 && (windows & kCapClipHtml) != 0);
     CHECK((linux & kCapClipPng) != 0 && (linux & kCapClipFiles) == 0 && (linux & kCapClipHtml) == 0);
@@ -3844,7 +3878,8 @@ static void testClientCapsAndVerifyOrdering() {
     mismatch.hashSent = true;
     CHECK(mismatch.onProgress(true) == UploadVerifyState::Action::Pending);
     CHECK(mismatch.onResult(1) == UploadVerifyState::Action::Fail);
-    // Older/no-hash uploads finish on progress without waiting.
+    // Clipboard staging uploads without a hash finish on progress without
+    // waiting for a verification result.
     UploadVerifyState plain;
     CHECK(plain.onProgress(true) == UploadVerifyState::Action::Finish);
     // Reconnect resets the awaited result but keeps the hash flag.

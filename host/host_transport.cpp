@@ -260,7 +260,12 @@ void HostNetwork::handleEncrypted(HostPath& p, const Endpoint* from, size_t plai
         sendMessage(p, SwitchAckMsg{m.nonce, static_cast<uint8_t>(accepted ? kSwitchAccepted : kSwitchIgnored)});
         break;
     }
-    case ControlType::Bye: dropPath(p, "client bye"); break;
+    case ControlType::Bye: {
+        readBye(r);
+        if (r.ok())
+            dropPath(p, "client bye");
+        break;
+    }
     case ControlType::Feedback: {
         const Feedback f = readFeedback(r);
         if (!r.ok())

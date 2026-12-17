@@ -18,10 +18,10 @@ static_assert(kKemSharedSecretSize == crypto_kem_xwing_SHAREDSECRETBYTES, "KEM s
 
 // Each direction gets its own key off the one KEM secret. The peer derives the
 // mirror image: the client's rx is the host's tx.
-constexpr std::string_view kServerToClient = "remoteflash v5 s2c";
-constexpr std::string_view kClientToServer = "remoteflash v5 c2s";
-constexpr std::string_view kManagedServerToClient = "remoteflash v6 managed s2c";
-constexpr std::string_view kManagedClientToServer = "remoteflash v6 managed c2s";
+constexpr std::string_view kServerToClient = "remoteflash v6 s2c";
+constexpr std::string_view kClientToServer = "remoteflash v6 c2s";
+constexpr std::string_view kManagedServerToClient = "remoteflash v7 managed s2c";
+constexpr std::string_view kManagedClientToServer = "remoteflash v7 managed c2s";
 
 bool deriveDirectional(CryptoKey& out, const CryptoKey& shared, std::string_view label) {
     return crypto_generichash(out.data(), out.size(), reinterpret_cast<const unsigned char*>(label.data()),
@@ -45,7 +45,7 @@ bool mixPassword(SessionKeys& keys, std::string_view password) {
 }
 
 auto grantProofMessage(const SessionGrantBytes& bytes, const SessionOpenMsg& open, const CryptoKey& handshakeHash) {
-    constexpr std::string_view domain = "remoteflash v6 controller proof";
+    constexpr std::string_view domain = "remoteflash v7 controller proof";
     std::array<uint8_t, domain.size() + 2 * kCryptoKeySize + kSessionOpenBodySize> message{};
     ByteWriter w(message);
     w.put(std::span(reinterpret_cast<const uint8_t*>(domain.data()), domain.size()), grantHash(bytes), handshakeHash,

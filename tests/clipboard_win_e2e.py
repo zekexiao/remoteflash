@@ -174,11 +174,10 @@ def main(host_exe, library):
             assert effective(handle) & CLIP_TEXT_BITS == CLIP_TEXT_BITS
             time.sleep(0.4)
             host_lines = log.read_text(errors="replace").splitlines()
-            # SessionOpen carried revision 1; the file-browser bits join once
-            # the host advertises them (revision 2), and no further update is
-            # sent before the user changes a setting.
+            # SessionOpen already carries the full allow, including the
+            # file-browser bits, as revision 1; no initial AllowUpdate is sent.
             revisions = [line for line in host_lines if "client authorization rev " in line]
-            assert len(revisions) == 1 and "client authorization rev 2 allow 0x37f" in revisions[0], revisions
+            assert not revisions, revisions
 
             # Host -> client text and clear receipts.
             clipboard.set_text("host-to-client-1")
@@ -192,11 +191,11 @@ def main(host_exe, library):
                      "client clipboard permission")
             wait_for(lambda: clipboard.get_text() == "client-to-host-1", "host clipboard text")
 
-            # Revoke local clipboard permissions: AllowUpdate revision 3.
+            # Revoke local clipboard permissions: AllowUpdate revision 2.
             enabled(handle, 0)
             wait_for(lambda: (effective(handle) & CLIP_TEXT_BITS) == 0, "clipboard revocation")
-            wait_for(lambda: "client authorization rev 3" in log.read_text(errors="replace"),
-                     "host AllowUpdate revision 3")
+            wait_for(lambda: "client authorization rev 2" in log.read_text(errors="replace"),
+                     "host AllowUpdate revision 2")
             assert post(handle, 1, b"blocked", 7) == 0
             clipboard.set_text("during-revoke")
             deadline = time.monotonic() + 0.8
@@ -204,11 +203,11 @@ def main(host_exe, library):
                 assert receive(handle) is None
                 time.sleep(0.04)
 
-            # Re-enable: revision 4 and clipboard works again in both directions.
+            # Re-enable: revision 3 and clipboard works again in both directions.
             enabled(handle, 1)
             wait_for(lambda: effective(handle) & CLIP_TEXT_BITS == CLIP_TEXT_BITS, "clipboard re-enable")
-            wait_for(lambda: "client authorization rev 4" in log.read_text(errors="replace"),
-                     "host AllowUpdate revision 4")
+            wait_for(lambda: "client authorization rev 3" in log.read_text(errors="replace"),
+                     "host AllowUpdate revision 3")
             clipboard.set_text("after-reenable")
             receive_and_apply(handle, 1, b"after-reenable", "host text after re-enable")
             wait_for(lambda: post(handle, 1, b"client-after-reenable",

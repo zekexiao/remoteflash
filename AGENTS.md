@@ -14,7 +14,7 @@ remoteflash 是远程桌面项目：Windows/Linux（X11）主机 C++20，Windows
 - `Register`/`LookupId` 的认证尾部（`AccessKey` 或 `Account`）长度变化同样要同步这三处。
 - master 和 forwarder 各自发布 UDP/TCP 端口，NAT 探测使用 master 的 UDP 端口加 2；改 [Compose](docker-compose.enterprise.yml)（独立 Forward 见 [docker-compose.forward.yml](docker-compose.forward.yml)）时同时检查对外映射和 forwarder 宣告的端口。
 - `core/` 和 `session/` 的源文件列表在 `cmake/RemoteflashSources.cmake`，Windows 与 Android 构建共用。
-- 文件浏览器用 `ReliableApp` 标签 15–23 和能力位 `kCapFileBrowse`（bit 8）、`kCapFileModify`（bit 9）。客户端在 `SessionOpen` 里不带这两位，激活后确认主机 caps 含它们才递增修订发 `AllowUpdate`，因此旧主机不会判协议错误；`FileMeta` 的尾部目录字段是可选的，旧主机忽略后退回默认接收目录。改动这些标签、位或字段时要同时覆盖主机、会话层、Android FFI、桌面/Android 文件页和固定字节测试。
+- 文件浏览器用 `ReliableApp` 标签 15–23 和能力位 `kCapFileBrowse`（bit 8）、`kCapFileModify`（bit 9）。客户端 `SessionOpen` 按当前模式携带允许的权限位（包括文件浏览与修改位），主机仍按能力交集、策略和授权校验；`FileMeta` 采用单一明确布局，始终编码目录长度（0 表示默认接收目录）、flags 和哈希存在标记，拒绝旧短布局、未知 flags 和多余字节，普通上传始终携带哈希并等待 `FileVerifyResult`，剪贴板暂存保留可选的真实哈希。改动这些标签、位或字段时要同时覆盖主机、会话层、Android FFI、桌面/Android 文件页和固定字节测试。
 
 ## 安全与授权边界
 

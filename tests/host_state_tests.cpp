@@ -825,7 +825,9 @@ void testFileReceiverTargetDir() {
     meta.fileSize = 4;
     meta.name = "note.txt";
     meta.dir = utf8Path(dir);
-    std::vector<uint8_t> msg(1 + kFileMetaHeaderSize + meta.name.size() + meta.dir.size() + 8);
+    meta.hasHash = true;
+    std::vector<uint8_t> msg(1 + kFileMetaHeaderSize + meta.name.size() + meta.dir.size() + kFileMetaTailSize +
+                             kFileHashSize);
     size_t n = buildFileMeta(msg, meta);
     CHECK(n > 0);
 
@@ -840,7 +842,8 @@ void testFileReceiverTargetDir() {
 
     // The target directory belongs to the identity of the upload.
     meta.dir = utf8Path(other);
-    std::vector<uint8_t> otherMsg(1 + kFileMetaHeaderSize + meta.name.size() + meta.dir.size() + 8);
+    std::vector<uint8_t> otherMsg(1 + kFileMetaHeaderSize + meta.name.size() + meta.dir.size() + kFileMetaTailSize +
+                                  kFileHashSize);
     n = buildFileMeta(otherMsg, meta);
     CHECK(n > 0);
     r = handleFileMeta(files, UploadOwner{42, false}, {otherMsg.data(), n});
@@ -850,7 +853,8 @@ void testFileReceiverTargetDir() {
 
     // A directory that does not exist is refused.
     meta.dir = utf8Path(dir / "missing");
-    std::vector<uint8_t> badMsg(1 + kFileMetaHeaderSize + meta.name.size() + meta.dir.size() + 8);
+    std::vector<uint8_t> badMsg(1 + kFileMetaHeaderSize + meta.name.size() + meta.dir.size() + kFileMetaTailSize +
+                                kFileHashSize);
     n = buildFileMeta(badMsg, meta);
     CHECK(n > 0);
     r = handleFileMeta(files, UploadOwner{42, false}, {badMsg.data(), n});
@@ -861,7 +865,8 @@ void testFileReceiverTargetDir() {
     meta.fileId = 2;
     meta.name = unicodeName;
     meta.dir = utf8Path(dir);
-    std::vector<uint8_t> unicodeMsg(1 + kFileMetaHeaderSize + meta.name.size() + meta.dir.size() + 8);
+    std::vector<uint8_t> unicodeMsg(1 + kFileMetaHeaderSize + meta.name.size() + meta.dir.size() + kFileMetaTailSize +
+                                    kFileHashSize);
     n = buildFileMeta(unicodeMsg, meta);
     CHECK(n > 0);
     r = handleFileMeta(files, UploadOwner{42, false}, {unicodeMsg.data(), n});
@@ -885,7 +890,9 @@ void testFileReceiverOwners() {
     meta.fileSize = 4;
     meta.name = "note.txt";
     meta.dir = utf8Path(dir);
-    std::vector<uint8_t> msg(1 + kFileMetaHeaderSize + meta.name.size() + meta.dir.size() + 8);
+    meta.hasHash = true;
+    std::vector<uint8_t> msg(1 + kFileMetaHeaderSize + meta.name.size() + meta.dir.size() + kFileMetaTailSize +
+                             kFileHashSize);
     const size_t n = buildFileMeta(msg, meta);
     CHECK(n > 0);
 
@@ -962,7 +969,9 @@ void testFileAdmissionPreflight() {
     meta.chunkCount = 2;
     meta.name = "admit.bin";
     meta.dir = utf8Path(dir);
-    std::vector<uint8_t> msg(1 + kFileMetaHeaderSize + meta.name.size() + meta.dir.size() + 8);
+    meta.hasHash = true;
+    std::vector<uint8_t> msg(1 + kFileMetaHeaderSize + meta.name.size() + meta.dir.size() + kFileMetaTailSize +
+                             kFileHashSize);
     const size_t n = buildFileMeta(msg, meta);
     CHECK(n > 0);
 
@@ -989,13 +998,15 @@ void testFileAdmissionPreflight() {
     // Invalid metadata and missing targets fail preflight without touching disk state.
     FileMetaMsg bad = meta;
     bad.chunkCount = 1;
-    std::vector<uint8_t> badMsg(1 + kFileMetaHeaderSize + bad.name.size() + bad.dir.size() + 8);
+    std::vector<uint8_t> badMsg(1 + kFileMetaHeaderSize + bad.name.size() + bad.dir.size() + kFileMetaTailSize +
+                                kFileHashSize);
     const size_t bn = buildFileMeta(badMsg, bad);
     CHECK(bn > 0);
     CHECK(!inspectFileMeta(files, UploadOwner{9, false}, {badMsg.data(), bn}).ok);
     FileMetaMsg missing = meta;
     missing.dir = utf8Path(dir / "absent");
-    std::vector<uint8_t> missingMsg(1 + kFileMetaHeaderSize + missing.name.size() + missing.dir.size() + 8);
+    std::vector<uint8_t> missingMsg(1 + kFileMetaHeaderSize + missing.name.size() + missing.dir.size() +
+                                    kFileMetaTailSize + kFileHashSize);
     const size_t mn = buildFileMeta(missingMsg, missing);
     CHECK(mn > 0);
     CHECK(!inspectFileMeta(files, UploadOwner{9, false}, {missingMsg.data(), mn}).ok);
@@ -1024,8 +1035,9 @@ void testFileUploadContractStrict() {
     meta.chunkCount = 2;
     meta.name = "contract.bin";
     meta.dir = utf8Path(dir);
+    meta.hasHash = true;
     auto buildMeta = [](const FileMetaMsg& m, std::vector<uint8_t>& out) {
-        out.resize(1 + kFileMetaHeaderSize + m.name.size() + m.dir.size() + 8);
+        out.resize(1 + kFileMetaHeaderSize + m.name.size() + m.dir.size() + kFileMetaTailSize + kFileHashSize);
         return buildFileMeta(out, m);
     };
     std::vector<uint8_t> msg;
@@ -1516,7 +1528,7 @@ void testUploadHashAndPersistence() {
     meta.hasHash = true;
     meta.hash = digest;
     IncomingFileMap files;
-    std::vector<uint8_t> metaBuf(1 + kFileMetaHeaderSize + meta.name.size() + 2 + 1 + kFileHashSize);
+    std::vector<uint8_t> metaBuf(1 + kFileMetaHeaderSize + meta.name.size() + kFileMetaTailSize + kFileHashSize);
     size_t n = buildFileMeta(metaBuf, meta);
     CHECK(n != 0 && handleFileMetaStrict(files, owner, {metaBuf.data(), n}).status == FileStatus::Accepted);
 
@@ -1588,6 +1600,66 @@ void testUploadHashAndPersistence() {
             break;
     }
     CHECK(done && !matched && !badFile.verified);
+}
+
+void testFileUploadHashRules() {
+    using namespace remoteflash;
+    const auto staging = makeTempDir();
+    const UploadOwner owner{88, false};
+    IncomingFileMap files;
+
+    FileMetaMsg meta;
+    meta.auth = {1, 1};
+    meta.fileId = 1;
+    meta.chunkCount = 1;
+    meta.fileSize = 4;
+    meta.name = "nohash.bin";
+    std::vector<uint8_t> buf(1 + kFileMetaHeaderSize + meta.name.size() + kFileMetaTailSize + kFileHashSize);
+    size_t n = buildFileMeta(buf, meta);  // hasHash = false: valid wire layout, invalid for normal uploads
+    CHECK(n == 1 + kFileMetaHeaderSize + meta.name.size() + kFileMetaTailSize);
+    CHECK(!inspectFileMeta(files, owner, {buf.data(), n}).ok);
+    CHECK(handleFileMeta(files, owner, {buf.data(), n}).status == FileStatus::Rejected);
+    CHECK(files.empty());
+
+    // Clipboard staging accepts FileMeta without a hash (optional real hash).
+    FileMetaMsg clip = meta;
+    clip.fileId = 2;
+    clip.name = "clip.bin";
+    clip.flags = kFileMetaFlagClipboard;
+    n = buildFileMeta(buf, clip);
+    CHECK(n > 0);
+    CHECK(handleFileMetaStaged(files, owner, {buf.data(), n}, staging).status == FileStatus::Accepted);
+    FileChunkMsg chunk;
+    chunk.auth = {1, 1};
+    chunk.fileId = 2;
+    chunk.chunkIndex = 0;
+    const std::string data = "data";
+    chunk.data = {reinterpret_cast<const uint8_t*>(data.data()), data.size()};
+    std::vector<uint8_t> chunkBuf(1 + kFileChunkHeaderSize + data.size());
+    const size_t cn = buildFileChunk(chunkBuf, chunk);
+    CHECK(cn > 0);
+    CHECK(handleFileChunk(files, owner, {chunkBuf.data(), cn}).status == FileStatus::Accepted);
+    const auto plain = files.find(FileKey{owner, 2});
+    CHECK(plain != files.end() && plain->second.flags == kFileMetaFlagClipboard && !plain->second.hasHash &&
+          plain->second.received == 1 && !plain->second.verifying);
+
+    // When clipboard staging carries a real hash, it is verified as usual.
+    clip.fileId = 3;
+    clip.hasHash = true;
+    clip.hash = fileHash(data);
+    n = buildFileMeta(buf, clip);
+    CHECK(n == 1 + kFileMetaHeaderSize + clip.name.size() + kFileMetaTailSize + kFileHashSize);
+    CHECK(handleFileMetaStaged(files, owner, {buf.data(), n}, staging).status == FileStatus::Accepted);
+    chunk.fileId = 3;
+    CHECK(buildFileChunk(chunkBuf, chunk) == cn);
+    CHECK(handleFileChunk(files, owner, {chunkBuf.data(), cn}).status == FileStatus::Accepted);
+    auto hashed = files.find(FileKey{owner, 3});
+    CHECK(hashed != files.end() && hashed->second.hasHash && hashed->second.verifying);
+    bool done = false;
+    bool matched = false;
+    while (!done)
+        CHECK(verifyIncomingFile(hashed->second, 64, done, matched));
+    CHECK(done && matched && hashed->second.verified);
 }
 
 void testClipboardWorkerFiles() {
@@ -1897,7 +1969,7 @@ static void testMediaNegotiation() {
     const media::EncoderCaps full{kCodecCapH264 | kCodecCapHevc, true, true};
     const media::EncoderCaps no444{kCodecCapH264 | kCodecCapHevc, false, true};
     const uint8_t android = kCodecCapH264 | kCodecCapHevc | kCodecCapH264Chroma444;
-    const uint8_t legacy = kCodecCapH264 | kCodecCapHevc | kCodecCapChroma444;
+    const uint8_t reserved444 = kCodecCapH264 | kCodecCapHevc | (1u << 2);
     const uint8_t desktop = kCodecCapH264 | kCodecCapHevc | kCodecCapH264Chroma444 | kCodecCapHevcChroma444;
     const uint8_t no444Caps = kCodecCapH264 | kCodecCapHevc;
     MediaNegotiationPolicy all;
@@ -1944,9 +2016,8 @@ static void testMediaNegotiation() {
     no444Policy.allowChroma444 = false;
     CHECK(!resolve(desktop, kMediaCodecAuto, kMediaChromaAuto, full, no444Policy).has_value());
 
-    // Legacy clients cover both codecs; desktop per-codec bits cover both.
-    req = resolve(legacy, kMediaCodecAuto, kMediaChromaAuto, full, no420);
-    CHECK(req && req->codec == Codec::Hevc && req->chroma == ChromaMode::Yuv444);
+    // Only the per-codec bits grant 4:4:4; the removed global bit grants none.
+    CHECK(!resolve(reserved444, kMediaCodecAuto, kMediaChromaAuto, full, no420).has_value());
     req = resolve(desktop, kMediaCodecAuto, kMediaChromaAuto, full, no420);
     CHECK(req && req->codec == Codec::Hevc && req->chroma == ChromaMode::Yuv444);
     req = resolve(desktop, kMediaCodecAuto, kMediaChromaYuv444, full, all);
@@ -1975,7 +2046,7 @@ static void testMediaNegotiation() {
                                         kMediaChromaAuto, all);
     CHECK(req && req->codec == Codec::Hevc && req->chroma == ChromaMode::Yuv420);
 
-    // Unknown client caps keep the historical permissive 4:4:4 behavior.
+    // Unknown client caps (0) remain unrestricted for 4:4:4.
     req = resolve(0, kMediaCodecAuto, kMediaChromaYuv444, full, all);
     CHECK(req && req->codec == Codec::Hevc && req->chroma == ChromaMode::Yuv444);
 
@@ -2103,7 +2174,7 @@ int main() {
     ResourcePolicy only444;
     only444.flags &= ~(1u << ResourcePolicy::Chroma420);
     const MediaInfoMsg colorful{kCodecCapH264 | kCodecCapHevc, kChromaCapYuv420 | kChromaCapYuv444, 60, 0};
-    CHECK(only444.clientCompatible(colorful, 0, kCodecCapH264 | kCodecCapHevc | kCodecCapChroma444));
+    CHECK(!only444.clientCompatible(colorful, 0, kCodecCapH264 | kCodecCapHevc | (1u << 2)));
     CHECK(only444.clientCompatible(colorful, 0, kCodecCapH264 | kCodecCapHevc | kCodecCapH264Chroma444));
     CHECK(only444.clientCompatible(colorful, 0, kCodecCapH264 | kCodecCapHevc | kCodecCapHevcChroma444));
     CHECK(!only444.clientCompatible(colorful, 0, kCodecCapH264 | kCodecCapHevc));
@@ -2116,7 +2187,7 @@ int main() {
     // Allowing 4:2:0 lets the host fall back for a client with no 4:4:4 claim.
     ResourcePolicy bothChroma;
     CHECK(bothChroma.clientCompatible(colorful, 0, kCodecCapH264 | kCodecCapHevc));
-    // Unknown client caps keep the historical permissive behavior.
+    // Unknown client caps (0) remain unrestricted.
     CHECK(only444.clientCompatible(colorful, 0, 0));
     // Disjoint codecs are still rejected.
     CHECK(!only444.clientCompatible(colorful, 0, kCodecCapH264Chroma444));
@@ -2210,6 +2281,7 @@ int main() {
     testFileUploadContractStrict();
     testFileBrowserInspect();
     testUploadHashAndPersistence();
+    testFileUploadHashRules();
     testClipboardWorkerFiles();
 #ifdef _WIN32
     testWindowsFileClipboard();

@@ -16,8 +16,11 @@
 namespace remoteflash {
 
 namespace {
-// Give a current host time to answer an accepted FileMeta with FileResume
-// before falling back to "resend everything". Older hosts never send it.
+// Give the host time to answer an accepted FileMeta with FileResume before
+// falling back to resending everything. FileResume is a reliable message that
+// can still be lost or delayed; the fallback keeps an upload from stalling
+// indefinitely when it does not arrive, and duplicate chunks are accepted by
+// the host. A late FileResume after the fallback is ignored.
 constexpr uint64_t kFileResumeWaitUs = 300'000;
 // No host write confirmation for this long means the upload is stuck; abort it
 // instead of occupying a transfer slot forever.
@@ -480,8 +483,8 @@ void StreamClient::NetSession::pumpActiveSession(uint64_t now) {
     // everything, then authorization/config, clipboard, files).
     // ------------------------------------------------------------------
 
-    // Recompute only the permissions whose settings changed. In particular,
-    // keep file permissions negotiated at activation across either toggle.
+    // Recompute only the permissions whose settings changed; file permissions
+    // are part of computeAllow and survive either toggle.
     bool clipNow = false;
     uint64_t clipGeneration;
     {
@@ -631,8 +634,9 @@ void StreamClient::NetSession::pumpActiveSession(uint64_t now) {
                     client.clipOut_.pop_front();
                     const bool files = item.mode == static_cast<uint8_t>(ClipMode::Files);
                     if (files && !(c.host.snapshot().caps & kCapClipFiles)) {
-                        // An older host does not understand clipboard files;
-                        // drop this version instead of killing the session.
+                        // A host without clipboard-file support (other
+                        // platforms or a managed host) gets this version
+                        // dropped instead of killing the session.
                     } else {
                         const uint64_t clock = clipClock.publish();
                         client.clipPublishClock_.store(clock);
@@ -1022,11 +1026,12 @@ bool StreamClient::NetSession::openUploadFile(Transfer& t) {
     t.size = end > 0 ? static_cast<uint64_t>(end) : 0;
     if (t.clipboardUpload && t.size != t.clipExpectedSize)
         return false;
-    // Hash the source before its metadata is sent when the host can verify.
-    // Clipboard staging uploads skip it: the host already knows the exact
-    // descriptor and only needs the bytes for a paste stream.
+    // Hash the source before its metadata is sent so the host can verify the
+    // bytes. Clipboard staging uploads skip it: the host already knows the
+    // exact descriptor and only needs the bytes for a paste stream, and
+    // clipboard staging keeps the hash optional.
     t.verify = {};
-    if (!t.clipboardUpload && (client.hostCaps_.load() & kCapFileHash) != 0) {
+    if (!t.clipboardUpload) {
         FileHasher hasher;
         std::array<char, 1024 * 1024> buf{};
         t.in.seekg(0);
@@ -1149,17 +1154,16 @@ void StreamClient::NetSession::pumpUpload(Candidate& c, Transfer& t, uint64_t no
             meta.chunkCount = t.chunkCount;
             meta.fileSize = t.size;
             meta.name = t.name;
-            // An empty target directory is left out of the message: a host
-            // that predates the field keeps its default receive directory.
+            // The directory length is always encoded; an empty target means
+            // the host's default receive directory.
             meta.dir = t.remotePath;
             if (t.clipboardUpload)
                 meta.flags = kFileMetaFlagClipboard;
             meta.hasHash = t.verify.hashSent && !t.clipboardUpload;
             if (meta.hasHash)
                 meta.hash = t.hash;
-            const size_t extra = (meta.dir.empty() ? 0 : 2 + meta.dir.size()) +
-                                 ((meta.flags != 0 || meta.hasHash) ? 1 + (meta.hasHash ? kFileHashSize : 0) : 0);
-            std::vector<uint8_t> m(1 + kFileMetaHeaderSize + t.name.size() + extra);
+            std::vector<uint8_t> m(1 + kFileMetaHeaderSize + t.name.size() + kFileMetaTailSize + meta.dir.size() +
+                                   (meta.hasHash ? kFileHashSize : 0));
             const size_t n = buildFileMeta(m, meta);
             if (!n) {
                 failTransfer(t, "cannot build the file meta", kFileFailOpen);
@@ -1173,9 +1177,10 @@ void StreamClient::NetSession::pumpUpload(Candidate& c, Transfer& t, uint64_t no
         }
         return;
     }
-    // A current host answers the accepted meta with FileResume almost
-    // immediately. An older host never does, so start from zero after a
-    // short grace period; duplicates are accepted by the host.
+    // The host answers an accepted meta with FileResume. If that message is
+    // lost or delayed, start from zero after a short grace period and resend
+    // everything; duplicate chunks are accepted by the host. A late FileResume
+    // after the fallback has started is ignored.
     if (!t.resumeReceived && t.chunkCount > 0 && now >= t.resumeDeadlineUs) {
         t.startWithoutResume();
         t.lastProgressUs = now;

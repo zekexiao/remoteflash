@@ -13,7 +13,8 @@
 
 #include "remoteflash/crypto.h"
 
-// Wire format v5 (managed v6 authorization records in session_grant.h).
+// Wire format v6 for normal sessions and v7 for managed sessions. RFSG
+// authorization records keep their independent v6 format in session_grant.h.
 // All integers are little-endian.
 //
 // UDP datagram = PacketHeader (12 bytes, plaintext; AEAD associated data and
@@ -34,7 +35,7 @@
 namespace remoteflash {
 
 inline constexpr uint16_t kDefaultPort = 47800;
-inline constexpr uint8_t kProtocolVersion = 5;
+inline constexpr uint8_t kProtocolVersion = 6;
 inline constexpr size_t kMaxDatagram = 1200;
 inline constexpr size_t kPacketHeaderSize = 12;
 inline constexpr size_t kVideoHeaderSize = 24;
@@ -66,10 +67,9 @@ enum class ReliableApp : uint8_t {
     FileResume = 12, // host -> client: which chunks of an upload it already holds
     HostInfo = 13,   // host -> client: runtime info (version, capture, encoder, local IP)
     ManagedOpen = 14, // controller -> managed host only
-    // File browser, additive on top of the upload tags above. A peer that does
-    // not know a tag drops it, and the client only offers the matching
-    // permission bits to a host whose SessionOpen reply advertises them, so an
-    // older endpoint never sees an unknown bit or an unknown tag.
+    // File browser, additive on top of the upload tags above. The client
+    // offers the matching permission bits in SessionOpen and the host checks
+    // its caps and policy; a receiver ignores a tag it does not know.
     DirList = 15,       // client -> host: list one directory
     DirListResult = 16, // host -> client: one page of a listing, `last` ends it
     FileGet = 17,       // client -> host: start or resume a download
@@ -87,16 +87,14 @@ enum class ReliableApp : uint8_t {
     MonitorSwitchRequest = 29,  // client -> host: requestId(4), index(1)
     MonitorSwitchResult = 30,   // host -> client: requestId(4), status(1)
     // Short-lived credential a host issues over the encrypted channel for
-    // reconnects after a temporary password rotated. A client that does not
-    // advertise kCapReconnect never receives it; older endpoints ignore it.
+    // reconnects after a temporary password rotated.
     ReconnectCredential = 31,   // host -> client: ttlSec(4 LE), len(1), credential
     // Clipboard file copy. A peer only sends these after both sides advertise
     // kCapClipFiles and the matching directional clipboard permission holds.
     ClipFileGet = 32,           // client -> host: auth, transferId(4), clock(8), index(4)
     ClipFilePull = 33,          // host -> client: auth, fileId(4), clock(8), index(4)
     // Sent by the host after an upload whose FileMeta carried a hash has been
-    // fully received and verified. Older endpoints never see it (gated by
-    // kCapFileHash).
+    // fully received and verified.
     FileVerifyResult = 34,      // host -> client: fileId(4), status(1)
 };
 // clang-format on
@@ -126,10 +124,7 @@ inline constexpr uint32_t kCapVirtualDisplay = 1u << 10;
 // Host capability only: the host can list and switch its existing displays.
 // Never put this bit in Allow; the host gates it on keyboard + pointer control.
 inline constexpr uint32_t kCapMonitorSwitch = 1u << 11;
-// Capability only: the endpoint understands ReconnectCredential. Both sides
-// advertise it so a new host only issues credentials to a client that can use
-// them (and can present them to an old host harmlessly). Never put in Allow.
-inline constexpr uint32_t kCapReconnect = 1u << 12;
+// Bit 12 is reserved and must not be set.
 // Host capability only: the host can inject a Secure Attention Sequence
 // (Ctrl+Alt+Del) through InputOpKind::SecureAttention. Never put in Allow.
 inline constexpr uint32_t kCapSecureAttention = 1u << 13;
@@ -137,18 +132,16 @@ inline constexpr uint32_t kCapSecureAttention = 1u << 13;
 // put this bit in Allow; file transfer stays gated by the directional
 // clipboard permissions (and never grants file-browser keys).
 inline constexpr uint32_t kCapClipFiles = 1u << 14;
-// Capability only: FileMeta carries the optional flags/hash fields and uploads
-// wait for FileVerifyResult.
-inline constexpr uint32_t kCapFileHash = 1u << 15;
+// Bit 15 is reserved and must not be set.
 // Capability only: clipboard HTML mode (Android rich text).
 inline constexpr uint32_t kCapClipHtml = 1u << 16;
 
 // Client endpoint capabilities by platform. Android supports clipboard PNG
 // and rich text but not Windows file-drop clipboard; Windows desktop supports
-// PNG, file clipboard and HTML; other desktops support PNG only. File hashing
-// is shared by every client. Capability bits never enter Allow.
+// PNG, file clipboard and HTML; other desktops support PNG only. Capability
+// bits never enter Allow.
 inline constexpr uint32_t clientPlatformCaps(bool android, bool windows) {
-    uint32_t caps = kCapsDefined | kCapReconnect | kCapFileHash | kCapClipPng;
+    uint32_t caps = kCapsDefined | kCapClipPng;
     if (android)
         caps |= kCapClipHtml;
     else if (windows)
@@ -468,6 +461,12 @@ inline constexpr size_t kPasteResultBodySize = 9;
 // ---------------------------------------------------------------------------
 
 // FileMeta payload: auth fileId(4) chunkCount(4) fileSize(8) nameLen(2) name(utf8)
+//                   dirLen(2) dir(utf8) flags(1) hasHash(1) [hash(32) if hasHash]
+// `dirLen == 0` selects the host's default receive directory. The directory
+// length, flags and hash-presence marker are always present in that order.
+// Unknown flags, a hasHash marker other than 0/1, a truncated tail or extra
+// bytes are rejected. Normal uploads always carry the current hash; clipboard
+// staging may omit it.
 // FileChunk payload: auth fileId(4) chunkIndex(4) data(...)
 // FileResult payload: fileId(4) part(4) status(1); part 0xffffffff answers
 // the meta, otherwise the chunk index. status: 0 accepted/written,
@@ -502,11 +501,9 @@ struct FileResumeMsg {
     std::span<const uint8_t> bitmap;
 };
 
-// Shared FileMeta / FileChunk codec. FileMeta grew an OPTIONAL trailing target
-// directory (dirLen(2) dir) after the name: a host that predates it ignores
-// the trailing bytes and keeps receiving into its default directory, so an
-// upload to an older host degrades instead of failing. An empty `dir` omits
-// the field entirely.
+// Shared FileMeta / FileChunk codec. FileMeta has one canonical layout: the
+// directory length always follows the name (zero means the host's default
+// receive directory), then flags and the explicit hash-presence marker.
 struct FileMetaMsg {
     AllowAuth auth;
     uint32_t fileId = 0;
@@ -514,14 +511,12 @@ struct FileMetaMsg {
     uint64_t fileSize = 0;
     std::string name;
     std::string dir;
-    // Optional trailing fields, only sent when the host advertises kCapFileHash
-    // (or kCapClipFiles for the clipboard staging flag). Older hosts keep the
-    // original layout without these bytes.
     uint8_t flags = 0;
     std::array<uint8_t, 32> hash{};
     bool hasHash = false;
 };
 inline constexpr size_t kFileMetaHeaderSize = kAllowAuthSize + 4 + 4 + 8 + 2;
+inline constexpr size_t kFileMetaTailSize = 2 + 1 + 1;  // dirLen, flags, hasHash
 inline constexpr size_t kFileHashSize = 32;
 // Upload body belongs to a clipboard pull: the host stages it under its
 // private temp directory and never exposes it through the receive folder.
@@ -754,25 +749,17 @@ struct Hello {
 // platform makes the distinction.
 inline constexpr uint8_t kCodecCapH264 = 1 << 0;
 inline constexpr uint8_t kCodecCapHevc = 1 << 1;
-// Legacy 4:4:4 claim: the client can decode 4:4:4 for every codec it lists.
-// Desktop GPUs have no 4:4:4 hardware decoder, so this means the client can
-// fall back to software decoding. Kept for older clients/hosts; new peers
-// should use the per-codec bits below so a platform that can decode only one
-// codec's 4:4:4 profile is not sent the other.
-inline constexpr uint8_t kCodecCapChroma444 = 1 << 2;
-// Per-codec 4:4:4 decode claims. A selected codec supports 4:4:4 when its
-// specific bit (or the legacy bit above) is present. kCodecCapHevcChroma444
-// does not imply H.264 4:4:4 and vice versa.
+// Bit 2 is reserved: the removed global 4:4:4 claim must not be interpreted.
+// Per-codec 4:4:4 decode claims follow; kCodecCapHevcChroma444 does not imply
+// H.264 4:4:4 and vice versa.
 inline constexpr uint8_t kCodecCapH264Chroma444 = 1 << 3;
 inline constexpr uint8_t kCodecCapHevcChroma444 = 1 << 4;
 
 // Whether a client capability mask allows 4:4:4 for the selected codec.
-// Zero means the client did not advertise capabilities (historical behavior
-// keeps 4:4:4 available); the legacy bit covers both codecs.
+// Zero means the client did not advertise codec capabilities and is treated
+// as unrestricted.
 inline constexpr bool codecCapsSupport444(uint8_t caps, Codec codec) {
     if (caps == 0)
-        return true;
-    if (caps & kCodecCapChroma444)
         return true;
     return (caps & (codec == Codec::Hevc ? kCodecCapHevcChroma444 : kCodecCapH264Chroma444)) != 0;
 }
@@ -1378,7 +1365,7 @@ inline size_t keyReplyBodySizeForCount(uint8_t count) {
 }
 
 // Reassembles the two handshake messages. The buffer must cover the larger
-// shape: the signed KeyReply, not the keyed Hello (v5's reply carries the host
+// shape: the signed KeyReply, not the keyed Hello (the reply carries the host
 // identity key on top of the ciphertext).
 inline constexpr size_t kHandshakeAssemblyCapacity =
     kHelloFullSize > kKeyReplySignedBodySize ? kHelloFullSize : kKeyReplySignedBodySize;
@@ -1420,21 +1407,24 @@ inline void buildHandshakeTranscript(uint8_t out[kHandshakeTranscriptSize], cons
     w.put(clientKey, r.ciphertext, r.identityKey, r.version);
 }
 
-// Graceful disconnect. A host-requested disconnect ends the client session
-// instead of letting it automatically reconnect. Legacy Bye has no payload.
+// Graceful disconnect. The body is always one flag byte: 0 ends a normal
+// session (the client may reconnect), 1 requests no automatic reconnect on
+// the client. An empty body or any other length/value is rejected.
 struct Bye {
     bool disconnectedByHost = false;
 };
 
 inline void write(ByteWriter& w, const Bye& m) {
-    w.put(ControlType::Bye);
-    if (m.disconnectedByHost)
-        w.put(uint8_t{1});
+    w.put(ControlType::Bye, static_cast<uint8_t>(m.disconnectedByHost ? 1 : 0));
 }
 
 inline Bye readBye(ByteReader& r) {
-    const auto payload = r.rest();
-    return Bye{payload.size() == 1 && payload[0] == 1};
+    const uint8_t flag = r.get<uint8_t>();
+    if (!r.ok() || !r.rest().empty() || flag > 1) {
+        r.fail();
+        return Bye{};
+    }
+    return Bye{flag == 1};
 }
 
 inline void write(ByteWriter& w, const Ping& m) {
@@ -2097,30 +2087,25 @@ inline size_t buildFileMeta(std::span<uint8_t> out, const FileMetaMsg& m) {
     if (m.name.empty() || m.name.size() > kFileMetaMaxName || m.dir.size() > kFilePathMax ||
         (m.flags & ~kFileMetaFlagClipboard) != 0)
         return 0;
-    const bool extended = m.flags != 0 || m.hasHash;
     ByteWriter w(out);
     w.put(static_cast<uint8_t>(ReliableApp::FileMeta));
     write(w, m.auth);
     w.put(m.fileId, m.chunkCount, m.fileSize, static_cast<uint16_t>(m.name.size()));
     w.putBytes(protocol_detail::textBytes(m.name));
-    if (!m.dir.empty() || extended) {
-        w.put(static_cast<uint16_t>(m.dir.size()));
-        w.putBytes(protocol_detail::textBytes(m.dir));
-    }
-    if (extended) {
-        w.put(m.flags);
-        if (m.hasHash)
-            w.putBytes(m.hash);
-    }
+    w.put(static_cast<uint16_t>(m.dir.size()));
+    w.putBytes(protocol_detail::textBytes(m.dir));
+    w.put(m.flags, static_cast<uint8_t>(m.hasHash ? 1 : 0));
+    if (m.hasHash)
+        w.putBytes(m.hash);
     return w.ok() ? w.size() : 0;
 }
 
-// The trailing directory is optional: a message that ends after the name
-// keeps the original layout, which is what an older host expects. A newer
-// host also accepts the optional flags byte followed by an optional 32-byte
-// file hash.
+// Single canonical layout: name, dirLen(2)+dir, flags(1), hasHash(1), and the
+// 32-byte hash only when hasHash is 1. Short layouts, unknown flags, an
+// invalid presence marker, a truncated hash and extra bytes are rejected.
 inline bool parseFileMeta(std::span<const uint8_t> msg, FileMetaMsg& out) {
-    if (msg.size() < 1 + kFileMetaHeaderSize || msg[0] != static_cast<uint8_t>(ReliableApp::FileMeta))
+    if (msg.size() < 1 + kFileMetaHeaderSize + kFileMetaTailSize ||
+        msg[0] != static_cast<uint8_t>(ReliableApp::FileMeta))
         return false;
     ByteReader r(msg.subspan(1));
     FileMetaMsg parsed;
@@ -2132,35 +2117,24 @@ inline bool parseFileMeta(std::span<const uint8_t> msg, FileMetaMsg& out) {
     parsed.name.assign(reinterpret_cast<const char*>(r.rest().data()), nameLen);
     if (!r.take(nameLen))
         return false;
-    if (r.rest().empty()) {
-        out = std::move(parsed);
-        return true;
-    }
     const uint16_t dirLen = r.get<uint16_t>();
     if (!r.ok() || dirLen > kFilePathMax || r.rest().size() < dirLen)
         return false;
-    const auto dirBytes = r.rest().first(dirLen);
     if (dirLen > 0)
-        parsed.dir.assign(reinterpret_cast<const char*>(dirBytes.data()), dirLen);
+        parsed.dir.assign(reinterpret_cast<const char*>(r.rest().data()), dirLen);
     if (!r.take(dirLen))
         return false;
-    if (r.rest().empty()) {
-        if (dirLen == 0)
-            return false;
-        out = std::move(parsed);
-        return true;
-    }
     const uint8_t flags = r.get<uint8_t>();
-    if (!r.ok() || (flags & ~kFileMetaFlagClipboard) != 0)
+    const uint8_t hasHash = r.get<uint8_t>();
+    if (!r.ok() || (flags & ~kFileMetaFlagClipboard) != 0 || hasHash > 1)
         return false;
     parsed.flags = flags;
-    if (!r.rest().empty()) {
-        if (r.rest().size() != kFileHashSize)
+    if (hasHash) {
+        if (r.rest().size() != kFileHashSize || !r.getBytes(parsed.hash))
             return false;
-        r.getBytes(parsed.hash);
-        parsed.hasHash = r.ok();
+        parsed.hasHash = true;
     }
-    if (!parsed.hasHash && parsed.flags == 0)
+    if (!r.rest().empty())
         return false;
     out = std::move(parsed);
     return true;
