@@ -7,6 +7,9 @@
   <ItemGroup>
     <PackageVersion Include="Avalonia.Headless" Version="$(AvaloniaVersion)" />
     <PackageReference Include="Avalonia.Headless" />
+    <!-- Tests reference the App project directly instead of Avalonia.Desktop,
+         which normally brings the Linux SkiaSharp native library. -->
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />

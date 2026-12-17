@@ -6,6 +6,9 @@ using Xunit;
 
 namespace RemoteFlash.App.Tests;
 
+// These tests override process-wide state environment variables.
+[CollectionDefinition(nameof(IncomingLinkTests), DisableParallelization = true)]
+[Collection(nameof(IncomingLinkTests))]
 public sealed class IncomingLinkTests
 {
     private const string Token = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFG";
