@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 
 #include "remoteflash/clipboard_transfer.h"
 #include "remoteflash/log.h"
@@ -120,6 +121,16 @@ bool StreamClient::start(const std::string& host, uint16_t port, std::string pas
     else
         pinKey_ = idMode_ ? deviceId_ : "ip:" + hostName_ + ":" + std::to_string(hostPort_);
     {
+        const std::string nonceKey = pinKey_ + "|" + password_;
+        if (sessionNonce_ == 0 || nonceKey != sessionNonceKey_) {
+            sessionNonce_ = (static_cast<uint64_t>(cryptoRandomUniform(0x7FFFFFFFu)) << 32) |
+                            cryptoRandomUniform(0xFFFFFFFFu);
+            if (sessionNonce_ == 0)
+                sessionNonce_ = 1;
+            sessionNonceKey_ = nonceKey;
+        }
+    }
+    {
         std::lock_guard lk(credentialMutex_);
         const uint64_t now = nowUs();
         const bool reusable = !reconnectCredential_.empty() && reconnectPinKey_ == pinKey_ &&
@@ -148,6 +159,18 @@ bool StreamClient::start(const std::string& host, uint16_t port, std::string pas
     fileFailReason = kFileFailNone;
     fileBytesDone = 0;
     fileBytesTotal = 0;
+    {
+        std::lock_guard lk(clipMutex_);
+        lastLocalClipFilesData_.clear();
+        lastLocalFileSequence_ = 0;
+    }
+    {
+        std::lock_guard lk(clipFilesMutex_);
+        activeClipFileBridge_.reset();
+        lastIncomingFilesClock_ = 0;
+        lastIncomingFiles_.clear();
+    }
+    clipInGate_->store(true, std::memory_order_relaxed);
     if (deployment_ == Deployment::Enterprise && sessionGrantSnapshot().empty())
         return false;
     run_ = true;
@@ -205,6 +228,14 @@ void StreamClient::stop() {
         std::lock_guard lk(clipMutex_);
         clipIn_.clear();
         clipOut_.clear();
+        lastLocalClipFilesData_.clear();
+    }
+    dropIncomingClipboardFiles();
+    clipFilesSupported_.store(false);
+    {
+        std::lock_guard lk(fileBrowserMutex_);
+        // Clipboard file bridges are per session; drop cached local file
+        // lists too so a later paste cannot read stale files.
     }
     {
         std::lock_guard lk(resultMutex_);
@@ -393,6 +424,8 @@ bool StreamClient::postClipboardText(std::string text) {
     if (!(effectiveAllow_.load() & kCapClipToHost))
         return false;
     const auto mode = static_cast<uint8_t>(ClipMode::Text);
+    lastLocalClipFilesData_.clear();
+    lastLocalFileSequence_ = 0;
     if (clipOut_.empty() || clipOut_.back().mode != mode || clipOut_.back().data != text)
         clipOut_.push_back({0, mode, std::move(text)});
     while (clipOut_.size() > 4)
@@ -412,11 +445,122 @@ int StreamClient::postClipboardPng(std::string png) {
     if (!(effectiveAllow_.load() & kCapClipToHost))
         return 0;
     const auto mode = static_cast<uint8_t>(ClipMode::Png);
+    lastLocalClipFilesData_.clear();
+    lastLocalFileSequence_ = 0;
     std::erase_if(clipOut_, [mode](const auto& item) { return item.mode == mode; });
     clipOut_.push_back({0, mode, std::move(png)});
     while (clipOut_.size() > 4)
         clipOut_.pop_front();
     return 1;
+}
+
+bool StreamClient::postClipboardHtml(std::string payload) {
+    std::string plain;
+    std::string html;
+    if (payload.empty() || payload.size() > kClipTextMaxBytes ||
+        !parseClipHtmlPayload({reinterpret_cast<const uint8_t*>(payload.data()), payload.size()}, plain, html))
+        return false;
+    std::lock_guard cfgLock(cfgMutex_);
+    if (!cfgClipboard_)
+        return false;
+    if (!(effectiveAllow_.load() & kCapClipToHost) || !clipHtmlSupported_.load())
+        return false;
+    std::lock_guard lk(clipMutex_);
+    lastLocalClipFilesData_.clear();
+    lastLocalFileSequence_ = 0;
+    const auto mode = static_cast<uint8_t>(ClipMode::Html);
+    std::erase_if(clipOut_, [mode](const auto& item) { return item.mode == mode; });
+    clipOut_.push_back({0, mode, std::move(payload)});
+    while (clipOut_.size() > 4)
+        clipOut_.pop_front();
+    return true;
+}
+
+int StreamClient::postClipboardFiles(std::vector<ClipFileDesc> files, std::vector<std::string> localPaths,
+                                    uint64_t clipboardSequence) {
+    if (files.empty() || files.size() != localPaths.size())
+        return -1;
+    std::vector<uint8_t> encoded(kClipTextMaxBytes);
+    const size_t n = buildClipFileList(encoded, files);
+    if (!n)
+        return -1;
+    std::string data(reinterpret_cast<const char*>(encoded.data()), n);
+    std::lock_guard cfgLock(cfgMutex_);
+    if (!cfgClipboard_)
+        return 0;
+    if (!(effectiveAllow_.load() & kCapClipToHost) || !clipFilesSupported_.load())
+        return 0;
+    std::lock_guard lk(clipMutex_);
+    if ((clipboardSequence != 0 && lastLocalFileSequence_ == clipboardSequence) ||
+        (lastLocalClipFilesData_ == data && (clipboardSequence == 0 || lastLocalFileSequence_ == 0)))
+        return 1;  // the same local selection is already published
+    // Verify every file still matches its advertised size before publishing;
+    // a vanished or changed source degrades to no queue rather than a stale
+    // descriptor the host could paste with wrong metadata.
+    for (size_t i = 0; i < files.size(); ++i) {
+        if (files[i].isDirectory())
+            continue;
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(pathFromUtf8(localPaths[i]), ec) || ec ||
+            std::filesystem::file_size(pathFromUtf8(localPaths[i]), ec) != files[i].size)
+            return 0;
+    }
+    std::erase_if(clipOut_, [](const IncomingClip& item) {
+        return item.mode == static_cast<uint8_t>(ClipMode::Files);
+    });
+    IncomingClip item;
+    item.mode = static_cast<uint8_t>(ClipMode::Files);
+    item.data = std::move(data);
+    item.files = std::move(files);
+    item.localPaths = std::move(localPaths);
+    lastLocalClipFilesData_ = item.data;
+    lastLocalFileSequence_ = clipboardSequence;
+    clipOut_.push_back(std::move(item));
+    while (clipOut_.size() > 4)
+        clipOut_.pop_front();
+    return 1;
+}
+
+std::shared_ptr<ClipFileBridge> StreamClient::prepareIncomingClipboardFiles(uint64_t clock,
+                                                                           std::span<const uint8_t> data) {
+    if (clock == 0 || !clipInGate_->load(std::memory_order_relaxed) ||
+        !(effectiveAllow_.load() & kCapClipFromHost) || !clipFilesSupported_.load())
+        return nullptr;
+    std::vector<ClipFileDesc> files;
+    if (!parseClipFileList(data, files) || files.empty())
+        return nullptr;
+    std::lock_guard lk(clipFilesMutex_);
+    if (clock != lastIncomingFilesClock_ || files != lastIncomingFiles_)
+        return nullptr;
+    if (activeClipFileBridge_)
+        activeClipFileBridge_->cancelAll();
+    {
+        // Best-effort cleanup of staged downloads from the previous remote
+        // file clipboard; open paste streams keep their handles on Windows.
+        std::error_code ec;
+        const auto dir = std::filesystem::temp_directory_path(ec) / "remoteflash-clipboard-client";
+        if (!ec)
+            std::filesystem::remove_all(dir, ec);
+    }
+    auto bridge = std::make_shared<ClipFileBridge>(clock, clipInGate_, files);
+    activeClipFileBridge_ = bridge;
+    return bridge;
+}
+
+void StreamClient::dropIncomingClipboardFiles() {
+    std::shared_ptr<ClipFileBridge> bridge;
+    {
+        std::lock_guard lk(clipFilesMutex_);
+        bridge = std::exchange(activeClipFileBridge_, nullptr);
+    }
+    if (bridge)
+        bridge->cancelAll();
+    {
+        std::error_code ec;
+        const auto dir = std::filesystem::temp_directory_path(ec) / "remoteflash-clipboard-client";
+        if (!ec)
+            std::filesystem::remove_all(dir, ec);
+    }
 }
 
 std::optional<IncomingClip> StreamClient::fetchClipboardUpdate() {
@@ -504,8 +648,11 @@ void StreamClient::setClipboardSyncEnabled(bool enabled) {
         std::lock_guard clipLock(clipMutex_);
         clipIn_.clear();
         clipOut_.clear();
+        lastLocalClipFilesData_.clear();
+        lastLocalFileSequence_ = 0;
         std::lock_guard resultLock(resultMutex_);
         clipResultOut_.clear();
+        dropIncomingClipboardFiles();
     }
 }
 
@@ -549,7 +696,7 @@ void StreamClient::trimTransferRows() {
 
 uint32_t StreamClient::allocTransferId() {
     uint32_t id = nextTransferId_.fetch_add(1, std::memory_order_relaxed);
-    if (id == 0)  // 0 is reserved for "no transfer"
+    if (id == 0 || id >= 0x80000000u)  // 0 is "no transfer"; high bit is host clipboard pull ids
         id = nextTransferId_.fetch_add(1, std::memory_order_relaxed);
     return id;
 }

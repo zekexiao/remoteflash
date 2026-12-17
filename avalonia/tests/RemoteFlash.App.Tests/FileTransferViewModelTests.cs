@@ -186,6 +186,36 @@ public sealed class FileTransferViewModelTests
     }
 
     [Fact]
+    public void ActiveTransferShowsItsOwnRateAndClearsWhenNotActive()
+    {
+        var session = new FakeFileTransferSession();
+        long now = 0;
+        var vm = new FileTransferViewModel(session, () => true, () => now);
+        static TransferSnapshot Snapshot(TransferState state, ulong done) =>
+            new(9, true, state, 0, "movie.mp4", @"C:\local\movie.mp4", "C:\\Users\\movie.mp4", 10000, done);
+        session.Transfers = [Snapshot(TransferState.Active, 0)];
+
+        vm.Poll();
+        var row = Assert.Single(vm.Transfers);
+        Assert.Equal("", row.RateText);
+
+        now = 1000;
+        session.Transfers = [Snapshot(TransferState.Active, 1024)];
+        vm.Poll();
+        Assert.Equal("1 KB/s", row.RateText);
+
+        now = 2000;
+        session.Transfers = [Snapshot(TransferState.Active, 3072)];
+        vm.Poll();
+        Assert.Contains("/s", row.RateText);
+
+        now = 3000;
+        session.Transfers = [Snapshot(TransferState.Paused, 3072)];
+        vm.Poll();
+        Assert.Equal("", row.RateText);
+    }
+
+    [Fact]
     public void AFinishedTransferStaysUntilItIsCleared()
     {
         var session = new FakeFileTransferSession();

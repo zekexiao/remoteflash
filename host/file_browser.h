@@ -110,6 +110,12 @@ public:
     void onDirList(const remoteflash::DirListMsg& msg, uint64_t sessionId, FileBrowserTransport& tx);
     remoteflash::FileGetStatus onFileGet(const remoteflash::FileGetMsg& msg, uint64_t sessionId,
                                          FileBrowserTransport& tx);
+    // Clipboard file copy (host local files -> client) uses the same download
+    // pump and FileGetMeta/FileData/FileAck messages but the host chose the
+    // path from its clipboard snapshot, so no client path is resolved here.
+    remoteflash::FileGetStatus onClipFileGet(uint64_t sessionId, uint32_t transferId, const std::string& pathUtf8,
+                                             uint64_t expectedSize, const std::string& displayName,
+                                             FileBrowserTransport& tx);
     FileGetInfo inspectFileGet(const remoteflash::FileGetMsg& msg, FileBrowserTransport& tx);
     void onFileAck(const remoteflash::FileAckMsg& msg, uint64_t sessionId);
     void onFileCtl(const remoteflash::FileCtlMsg& msg, uint64_t sessionId);
@@ -133,6 +139,7 @@ public:
 
     // --- introspection ---------------------------------------------------
     bool hasDownload(uint64_t sessionId, uint32_t transferId) const;
+    bool isClipboardDownload(uint64_t sessionId, uint32_t transferId) const;
     size_t downloadCount(uint64_t sessionId) const;
     bool hasListing(uint64_t sessionId) const;
     size_t pendingCount(uint64_t sessionId) const;
@@ -170,6 +177,7 @@ private:
         uint64_t lastTouchedUs = 0;
         bool paused = false;
         bool failed = false;
+        bool clipboard = false;  // content came from the clipboard permission, not file browsing
 
         // Chunks that were sent but not confirmed by the client.
         uint32_t unacked() const {

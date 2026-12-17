@@ -150,10 +150,14 @@ void StreamClient::NetSession::dispatchReliable(Candidate& c, std::vector<uint8_
         if (!parseClipUpdate(msg, clip))
             break;
         const uint32_t eff = client.effectiveAllow_.load();
+        const uint32_t bothCaps = myCaps & c.host.snapshot().caps;
         const bool png = clip.mode == static_cast<uint8_t>(ClipMode::Png);
+        const bool files = clip.mode == static_cast<uint8_t>(ClipMode::Files);
+        const bool html = clip.mode == static_cast<uint8_t>(ClipMode::Html);
         bool apply = true;
         uint8_t status = static_cast<uint8_t>(ClipStatus::Applied);
-        const bool permitted = (eff & kCapClipFromHost) && (!png || (myCaps & c.host.snapshot().caps & kCapClipPng));
+        const bool permitted = (eff & kCapClipFromHost) && (!png || (bothCaps & kCapClipPng)) &&
+                               (!files || (bothCaps & kCapClipFiles)) && (!html || (bothCaps & kCapClipHtml));
         switch (classifyClipAuth(clip.auth, c.host.revision(), localAllowRev, permitted)) {
         case ClipAuthVerdict::Future:
             // The host's AllowUpdate can arrive in a later reliable message:
@@ -196,10 +200,10 @@ void StreamClient::NetSession::dispatchReliable(Candidate& c, std::vector<uint8_
                     break;
                 std::string data;
                 if (png) {
-                    auto complete = c.clipPngRx.accept(clip);
-                    if (!complete)
+                    auto completePng = c.clipPngRx.accept(clip);
+                    if (!completePng)
                         break;
-                    data = std::move(*complete);
+                    data = std::move(*completePng);
                 } else {
                     c.clipPngRx.reset();
                     data.assign(reinterpret_cast<const char*>(clip.data.data()), clip.data.size());
@@ -213,7 +217,27 @@ void StreamClient::NetSession::dispatchReliable(Candidate& c, std::vector<uint8_
                     std::erase_if(client.clipIn_, [](const auto& update) {
                         return update.mode == static_cast<uint8_t>(ClipMode::Png);
                     });
-                client.clipIn_.push_back({clip.clock, clip.mode, std::move(data)});
+                if (files) {
+                    std::lock_guard fileLock(client.clipFilesMutex_);
+                    client.lastIncomingFilesClock_ = clip.clock;
+                    client.lastIncomingFiles_ = clip.files;
+                } else {
+                    std::shared_ptr<ClipFileBridge> oldBridge;
+                    {
+                        std::lock_guard fileLock(client.clipFilesMutex_);
+                        client.lastIncomingFilesClock_ = 0;
+                        client.lastIncomingFiles_.clear();
+                        oldBridge = std::exchange(client.activeClipFileBridge_, nullptr);
+                    }
+                    if (oldBridge)
+                        oldBridge->cancelAll();
+                }
+                IncomingClip incoming;
+                incoming.clock = clip.clock;
+                incoming.mode = clip.mode;
+                incoming.data = std::move(data);
+                incoming.files = std::move(clip.files);
+                client.clipIn_.push_back(std::move(incoming));
                 while (client.clipIn_.size() > 4)
                     client.clipIn_.pop_front();
                 remoteflash::log::info("client: clipboard update clock %llu mode %u (%zu bytes)\n",
@@ -257,7 +281,9 @@ void StreamClient::NetSession::dispatchReliable(Candidate& c, std::vector<uint8_
                 t->metaQueued = false;
                 t->lastProgressUs = nowUs();
                 if (t->uploadFinished()) {
-                    finishTransfer(*t);
+                    const auto action = t->verify.onProgress(true);
+                    if (action == UploadVerifyState::Action::Finish)
+                        finishTransfer(*t);
                     break;
                 }
                 if (!t->resumeReceived)
@@ -275,8 +301,11 @@ void StreamClient::NetSession::dispatchReliable(Candidate& c, std::vector<uint8_
             t->lastProgressUs = nowUs();
             client.setTransferProgress(t->id, t->done, t->size);
         }
-        if (t->uploadFinished())
-            finishTransfer(*t);
+        if (t->uploadFinished()) {
+            const auto action = t->verify.onProgress(true);
+            if (action == UploadVerifyState::Action::Finish)
+                finishTransfer(*t);
+        }
         break;
     }
     case ReliableApp::FileResume: {
@@ -288,13 +317,18 @@ void StreamClient::NetSession::dispatchReliable(Candidate& c, std::vector<uint8_
             break;
         if (t->applyResume(resume, nowUs())) {
             client.setTransferProgress(t->id, t->done, t->size);
-            if (t->uploadFinished())
-                finishTransfer(*t);
+            if (t->uploadFinished()) {
+                const auto action = t->verify.onProgress(true);
+                if (action == UploadVerifyState::Action::Finish)
+                    finishTransfer(*t);
+            }
         }
         break;
     }
     case ReliableApp::FileGetMeta: handleFileGetMeta(msg); break;
     case ReliableApp::FileData: handleFileData(msg); break;
+    case ReliableApp::FileVerifyResult: handleFileVerifyResult(msg); break;
+    case ReliableApp::ClipFilePull: handleClipFilePull(c, msg); break;
     case ReliableApp::DirListResult: handleDirListResult(msg); break;
     case ReliableApp::FileOpResult: handleFileOpResult(msg); break;
     case ReliableApp::VirtualDisplayResult: {
@@ -455,12 +489,30 @@ void StreamClient::NetSession::pumpActiveSession(uint64_t now) {
         clipNow = client.cfgClipboard_;
         clipGeneration = client.cfgClipGeneration_;
     }
-    uint32_t nextAllow = localAllow;
+    constexpr auto clipBits = kCapClipToHost | kCapClipFromHost | kCapPasteVersioned;
+    constexpr auto inputBits = kCapKeyPhysical | kCapTextEdit | kCapPointer;
+    const bool watch = watchModeNow();
+    const bool fileOnly = client.fileTransferOnly_.load();
+    const auto maskAllow = [&](uint32_t allow) {
+        if (fileOnly)
+            allow &= ~clipBits;
+        if (watch)
+            allow &= ~(inputBits | clipBits);
+        return allow;
+    };
+    uint32_t nextAllow = maskAllow(localAllow);
     if (clipGeneration != clipSeenGeneration) {
         clipSeenGeneration = clipGeneration;
         clipboardOn = clipNow;
-        constexpr auto clipBits = kCapClipToHost | kCapClipFromHost | kCapPasteVersioned;
-        nextAllow = (nextAllow & ~clipBits) | (computeAllow() & clipBits);
+        nextAllow = (nextAllow & ~clipBits) | (maskAllow(computeAllow()) & clipBits);
+    }
+    if (watch != watchModeApplied || fileOnly != fileOnlyApplied) {
+        // Watch and file-only modes are native authorization changes, not
+        // just UI suppression: revoke the removed bits in a new revision.
+        nextAllow = (nextAllow & ~(inputBits | clipBits)) |
+                    (maskAllow(computeAllow()) & (inputBits | clipBits));
+        watchModeApplied = watch;
+        fileOnlyApplied = fileOnly;
     }
     const bool displayCapable = (c.host.snapshot().caps & (kCapVirtualDisplay | kCapMonitorSwitch)) != 0;
     if (displayCapable) {
@@ -476,7 +528,7 @@ void StreamClient::NetSession::pumpActiveSession(uint64_t now) {
         if (client.displayWatch_ || client.displayRevoke_) {
             nextAllow &= ~control;
         } else if (!allowPending && !displayAllowTx && displayTx.empty()) {
-            nextAllow |= computeAllow() & control;
+            nextAllow |= maskAllow(computeAllow()) & control;
         }
     }
     if (nextAllow != localAllow) {
@@ -578,19 +630,44 @@ void StreamClient::NetSession::pumpActiveSession(uint64_t now) {
                 if (!client.clipOut_.empty() && c.ch.rtx.inFlight() < 6) {
                     auto item = std::move(client.clipOut_.front());
                     client.clipOut_.pop_front();
-                    const uint64_t clock = clipClock.publish();
-                    client.clipPublishClock_.store(clock);
-                    c.clipPngTx.reset();
-                    if (item.mode == static_cast<uint8_t>(ClipMode::Png)) {
-                        if (c.host.snapshot().caps & kCapClipPng)
-                            c.clipPngTx.begin(clock, auth, std::move(item.data));
+                    const bool files = item.mode == static_cast<uint8_t>(ClipMode::Files);
+                    if (files && !(c.host.snapshot().caps & kCapClipFiles)) {
+                        // An older host does not understand clipboard files;
+                        // drop this version instead of killing the session.
                     } else {
-                        std::vector<uint8_t> m(1 + kAllowAuthSize + 8 + 1 + item.data.size());
-                        const size_t n =
-                            buildClipUpdate(m, auth, clock, static_cast<ClipMode>(item.mode),
-                                            {reinterpret_cast<const uint8_t*>(item.data.data()), item.data.size()});
-                        if (n)
-                            c.ch.rtx.queue({m.data(), n});
+                        const uint64_t clock = clipClock.publish();
+                        client.clipPublishClock_.store(clock);
+                        c.clipPngTx.reset();
+                        if (files) {
+                            if (item.files.size() == item.localPaths.size() && !item.files.empty()) {
+                                publishedClipFilesClock = clock;
+                                publishedClipFiles = std::move(item.files);
+                                publishedClipPaths = std::move(item.localPaths);
+                                publishedClipFilesValid = true;
+                                std::vector<uint8_t> m(1 + kAllowAuthSize + 8 + 1 + item.data.size());
+                                const size_t n = buildClipUpdate(
+                                    m, auth, clock, ClipMode::Files,
+                                    {reinterpret_cast<const uint8_t*>(item.data.data()), item.data.size()});
+                                if (n)
+                                    c.ch.rtx.queue({m.data(), n});
+                            }
+                        } else {
+                            publishedClipFilesValid = false;
+                            publishedClipFilesClock = 0;
+                            publishedClipFiles.clear();
+                            publishedClipPaths.clear();
+                            if (item.mode == static_cast<uint8_t>(ClipMode::Png)) {
+                                if (c.host.snapshot().caps & kCapClipPng)
+                                    c.clipPngTx.begin(clock, auth, std::move(item.data));
+                            } else {
+                                std::vector<uint8_t> m(1 + kAllowAuthSize + 8 + 1 + item.data.size());
+                                const size_t n = buildClipUpdate(
+                                    m, auth, clock, static_cast<ClipMode>(item.mode),
+                                    {reinterpret_cast<const uint8_t*>(item.data.data()), item.data.size()});
+                                if (n)
+                                    c.ch.rtx.queue({m.data(), n});
+                            }
+                        }
                     }
                 }
             }
@@ -764,6 +841,8 @@ void StreamClient::NetSession::finishTransfer(Transfer& t) {
             }
             t.partPath.clear();
         }
+        if (t.clipboardGet && t.clipBridge)
+            t.clipBridge->complete(t.clipIndex, t.localPath);
     }
     t.finished = true;
     t.done = t.download ? t.fileSize : t.size;
@@ -797,9 +876,12 @@ void StreamClient::NetSession::failTransfer(Transfer& t, const char* why, int fa
             std::filesystem::remove(pathFromUtf8(t.partPath), ec);
             t.partPath.clear();
         }
+        if (t.clipboardGet && t.clipBridge)
+            t.clipBridge->fail(t.clipIndex);
     } else {
         t.in.close();
-        client.fileFailReason.store(fail);
+        if (!t.clipboardUpload)
+            client.fileFailReason.store(fail);
     }
     publishTransferState(t);
 }
@@ -823,6 +905,8 @@ void StreamClient::NetSession::cancelTransferNow(Transfer& t) {
             std::filesystem::remove(pathFromUtf8(t.partPath), ec);
             t.partPath.clear();
         }
+        if (t.clipboardGet && t.clipBridge)
+            t.clipBridge->fail(t.clipIndex);
     } else {
         t.in.close();
     }
@@ -937,6 +1021,31 @@ bool StreamClient::NetSession::openUploadFile(Transfer& t) {
     t.in = std::move(in);
     const std::streamoff end = t.in.tellg();
     t.size = end > 0 ? static_cast<uint64_t>(end) : 0;
+    if (t.clipboardUpload && t.size != t.clipExpectedSize)
+        return false;
+    // Hash the source before its metadata is sent when the host can verify.
+    // Clipboard staging uploads skip it: the host already knows the exact
+    // descriptor and only needs the bytes for a paste stream.
+    t.verify = {};
+    if (!t.clipboardUpload && (client.hostCaps_.load() & kCapFileHash) != 0) {
+        FileHasher hasher;
+        std::array<char, 1024 * 1024> buf{};
+        t.in.seekg(0);
+        while (t.in) {
+            t.in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+            const auto got = t.in.gcount();
+            if (got > 0)
+                hasher.update({reinterpret_cast<const uint8_t*>(buf.data()), static_cast<size_t>(got)});
+        }
+        if (!t.in.eof()) {
+            t.in.clear();
+            return false;
+        }
+        const CryptoKey digest = hasher.finish();
+        std::copy_n(digest.begin(), t.hash.size(), t.hash.begin());
+        t.verify.hashSent = true;
+    }
+    t.in.clear();
     t.in.seekg(0);
     t.chunkCount = t.size == 0 ? 0 : static_cast<uint32_t>((t.size + kFileChunkSize - 1) / kFileChunkSize);
     if (t.name.empty())
@@ -966,6 +1075,12 @@ bool StreamClient::NetSession::openDownloadFile(Transfer& t) {
     const std::filesystem::path partPath = pathFromUtf8(t.partPath);
     if (partPath.empty())
         return false;
+    if (t.clipboardGet) {
+        std::error_code ec;
+        std::filesystem::create_directories(partPath.parent_path(), ec);
+        if (ec)
+            return false;
+    }
     {
         std::ofstream create(partPath, std::ios::binary | std::ios::trunc);
         if (!create)
@@ -994,8 +1109,10 @@ void StreamClient::NetSession::promoteTransfers(Candidate& c, uint64_t now, uint
             continue;
         // Without the permission bit the host would refuse the request
         // anyway: answer locally instead of leaving the UI waiting for a
-        // reply that never comes.
-        const uint32_t need = t.download ? kCapFileBrowse : kCapFileUpload;
+        // reply that never comes. Clipboard transfers are gated by the
+        // corresponding clipboard permission instead of file browsing.
+        const uint32_t need = t.download ? (t.clipboardGet ? kCapClipFromHost : kCapFileBrowse)
+                                         : (t.clipboardUpload ? kCapClipToHost : kCapFileUpload);
         if ((perms & need) == 0) {
             failTransfer(t, "the host does not allow this transfer", kFileFailRejected);
             continue;
@@ -1010,7 +1127,7 @@ void StreamClient::NetSession::promoteTransfers(Candidate& c, uint64_t now, uint
         t.lastProgressUs = now;
         ++activeCount;
         publishTransferState(t);
-        if (!t.download) {
+        if (!t.download && !t.clipboardUpload) {
             // The legacy atomics follow the first active upload.
             client.fileFailReason.store(kFileFailNone);
             client.fileBytesDone.store(0);
@@ -1036,7 +1153,14 @@ void StreamClient::NetSession::pumpUpload(Candidate& c, Transfer& t, uint64_t no
             // An empty target directory is left out of the message: a host
             // that predates the field keeps its default receive directory.
             meta.dir = t.remotePath;
-            std::vector<uint8_t> m(1 + kFileMetaHeaderSize + t.name.size() + 2 + t.remotePath.size());
+            if (t.clipboardUpload)
+                meta.flags = kFileMetaFlagClipboard;
+            meta.hasHash = t.verify.hashSent && !t.clipboardUpload;
+            if (meta.hasHash)
+                meta.hash = t.hash;
+            const size_t extra = (meta.dir.empty() ? 0 : 2 + meta.dir.size()) +
+                                 ((meta.flags != 0 || meta.hasHash) ? 1 + (meta.hasHash ? kFileHashSize : 0) : 0);
+            std::vector<uint8_t> m(1 + kFileMetaHeaderSize + t.name.size() + extra);
             const size_t n = buildFileMeta(m, meta);
             if (!n) {
                 failTransfer(t, "cannot build the file meta", kFileFailOpen);
@@ -1111,6 +1235,24 @@ void StreamClient::NetSession::pumpUpload(Candidate& c, Transfer& t, uint64_t no
 void StreamClient::NetSession::pumpDownload(Candidate& c, Transfer& t, uint64_t now) {
     if (t.paused || t.getSent)
         return;
+    if (t.clipboardGet) {
+        ClipFileGetMsg get;
+        get.auth = {localAllowRev, c.host.revision()};
+        get.transferId = t.id;
+        get.clock = t.clipClock;
+        get.index = t.clipIndex;
+        uint8_t buf[1 + kClipFileRequestBodySize];
+        const size_t n = buildClipFileGet(buf, get);
+        if (!n) {
+            failTransfer(t, "cannot build the clipboard file request", kFileFailOpen);
+            return;
+        }
+        if (c.ch.rtx.queue({buf, n})) {
+            t.getSent = true;
+            t.lastProgressUs = now;
+        }
+        return;
+    }
     FileGetMsg get;
     get.auth = {localAllowRev, c.host.revision()};
     get.transferId = t.id;
@@ -1160,11 +1302,14 @@ void StreamClient::NetSession::pumpTransfers(uint64_t now) {
         // disconnected peer within seconds, even during this rate wait.
         constexpr uint64_t managedRateWaitUs =
             uint64_t(kFileChunkSize) * 8000 * StreamClient::kMaxParallelTransfers * 2;
-        const uint64_t timeout = kFileProgressTimeoutUs + (managed() ? managedRateWaitUs : 0);
+        constexpr uint64_t verifyWaitUs = 5ull * 60 * 1000 * 1000;
+        const uint64_t timeout = kFileProgressTimeoutUs + (managed() ? managedRateWaitUs : 0) +
+                                 (t.verify.awaiting ? verifyWaitUs : 0);
         if (now - t.lastProgressUs > timeout)
             failTransfer(t, "no progress", kFileFailTimeout);
     }
 
+    pumpClipboardFileGets(c, now);
     promoteTransfers(c, now, perms);
 
     // Round-robin over the active transfers: each of them gets a turn, so
@@ -1193,7 +1338,7 @@ void StreamClient::NetSession::publishUploadProgress() {
     // shows the last file after it finished.
     for (const auto& up : transfers_) {
         const Transfer& t = *up;
-        if (t.download || !t.activeSlot || t.finished)
+        if (t.download || t.clipboardUpload || !t.activeSlot || t.finished)
             continue;
         client.fileBytesDone.store(std::min<uint64_t>(t.done, t.size));
         client.fileBytesTotal.store(t.size);
@@ -1208,7 +1353,7 @@ void StreamClient::NetSession::publishUploadProgress() {
     }
     for (const auto& up : transfers_) {
         const Transfer& t = *up;
-        if (!t.download && !t.activeSlot && !t.finished)
+        if (!t.download && !t.clipboardUpload && !t.activeSlot && !t.finished)
             ++queued;
     }
     client.fileQueueCount.store(static_cast<uint32_t>(queued));
@@ -1256,6 +1401,135 @@ void StreamClient::NetSession::onReliableAck(uint32_t messageId, uint64_t now) {
             t.onChunkAcked(messageId, now);
             return;
         }
+    }
+}
+
+void StreamClient::NetSession::handleFileVerifyResult(std::vector<uint8_t>& msg) {
+    FileVerifyResultMsg result;
+    if (!parseFileVerifyResult(msg, result))
+        return;
+    Transfer* t = findTransfer(result.fileId);
+    if (!t || t->download || t->finished)
+        return;
+    const auto action = t->verify.onResult(result.status);
+    if (action == UploadVerifyState::Action::Finish) {
+        t->lastProgressUs = nowUs();
+        finishTransfer(*t);
+    } else if (action == UploadVerifyState::Action::Fail) {
+        failTransfer(*t, result.status == static_cast<uint8_t>(FileVerifyStatus::Mismatch)
+                              ? "host reported a hash mismatch"
+                              : "host could not verify the file",
+                     kFileFailWrite);
+    } else {
+        // The result arrived before all chunk FileResults (or before the
+        // meta was accepted). Keep it until progress completes; do not fail
+        // the upload's progress timeout while this verified state waits.
+        t->lastProgressUs = nowUs();
+    }
+}
+
+void StreamClient::NetSession::handleClipFilePull(Candidate& c, std::vector<uint8_t>& msg) {
+    ClipFilePullMsg req;
+    if (!parseClipFilePull(msg, req))
+        return;
+    const bool permitted = (client.effectiveAllow_.load() & kCapClipToHost) &&
+                           (myCaps & c.host.snapshot().caps & kCapClipFiles) &&
+                           publishedClipFilesValid && req.clock == publishedClipFilesClock &&
+                           req.index < publishedClipPaths.size() &&
+                           req.index < publishedClipFiles.size() &&
+                           !publishedClipFiles[req.index].isDirectory();
+    switch (classifyClipAuth(req.auth, c.host.revision(), localAllowRev, permitted)) {
+    case ClipAuthVerdict::Future: stageApp(c, msg); return;
+    case ClipAuthVerdict::Apply: break;
+    default: return;  // stale or denied: the host times the pull out
+    }
+    if ((req.transferId & 0x80000000u) == 0 || findTransfer(req.transferId))
+        return;
+    const ClipFileDesc& desc = publishedClipFiles[req.index];
+    const std::string& path = publishedClipPaths[req.index];
+    std::error_code ec;
+    if (path.empty() || !std::filesystem::is_regular_file(pathFromUtf8(path), ec) || ec ||
+        std::filesystem::file_size(pathFromUtf8(path), ec) != desc.size || ec)
+        return;
+    auto t = std::make_unique<Transfer>();
+    t->id = req.transferId;
+    t->download = false;
+    t->clipboardUpload = true;
+    t->clipIndex = req.index;
+    t->clipClock = req.clock;
+    t->clipExpectedSize = desc.size;
+    t->localPath = path;
+    t->name = desc.name;
+    if (const size_t slash = t->name.find_last_of('/'); slash != std::string::npos)
+        t->name = t->name.substr(slash + 1);
+    if (t->name.size() > kFileMetaMaxName)
+        t->name.resize(kFileMetaMaxName);
+    t->lastProgressUs = nowUs();
+    transfers_.push_back(std::move(t));
+}
+
+void StreamClient::NetSession::pumpClipboardFileGets(Candidate& c, uint64_t now) {
+    (void)c;
+    std::shared_ptr<ClipFileBridge> bridge;
+    {
+        std::lock_guard lk(client.clipFilesMutex_);
+        bridge = client.activeClipFileBridge_;
+    }
+    for (auto& up : transfers_) {
+        Transfer& t = *up;
+        if (!t.clipboardGet || t.finished || t.cancelled)
+            continue;
+        if (!bridge || t.clipBridge != bridge || !bridge->authorized()) {
+            failTransfer(t, "clipboard file revoked", kFileFailRejected);
+        }
+    }
+    if (!bridge || !bridge->authorized())
+        return;
+    size_t activeCount = 0;
+    for (const auto& up : transfers_) {
+        if (up->clipboardGet && up->clipBridge == bridge && !up->finished)
+            ++activeCount;
+    }
+    while (activeCount < 2) {
+        uint32_t index = 0;
+        if (!bridge->nextPending(index))
+            break;
+        if (index >= bridge->descriptors().size() || bridge->descriptors()[index].isDirectory()) {
+            bridge->fail(index);
+            continue;
+        }
+        const uint32_t id = client.allocTransferId();
+        if (id == 0 || findTransfer(id)) {
+            bridge->fail(index);
+            continue;
+        }
+        const ClipFileDesc& desc = bridge->descriptors()[index];
+        std::string base = desc.name;
+        if (const size_t slash = base.find_last_of('/'); slash != std::string::npos)
+            base = base.substr(slash + 1);
+        if (base.size() > kFileMetaMaxName)
+            base.resize(kFileMetaMaxName);
+        auto t = std::make_unique<Transfer>();
+        t->id = id;
+        t->download = true;
+        t->clipboardGet = true;
+        t->clipIndex = index;
+        t->clipClock = bridge->clock();
+        t->clipBridge = bridge;
+        t->clipExpectedSize = desc.size;
+        t->name = std::move(base);
+        std::error_code ec;
+        const auto stagingDir = std::filesystem::temp_directory_path(ec) / "remoteflash-clipboard-client";
+        if (ec) {
+            bridge->fail(index);
+            continue;
+        }
+        t->localPath = pathToUtf8(stagingDir / (std::to_string(t->clipClock) + "-" + std::to_string(index) + "-" +
+                                                std::to_string(id) + ".bin"));
+        t->lastProgressUs = now;
+        bridge->markActive(index, id);
+        transfers_.push_back(std::move(t));
+        ++activeCount;
     }
 }
 

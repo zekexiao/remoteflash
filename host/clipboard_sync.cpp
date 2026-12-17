@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "remoteflash/clipboard_transfer.h"
+#include "remoteflash/win_file_clipboard.h"
 #include "remoteflash/log.h"
 #include "shared_state.h"
 #include "utf8_conv.h"
@@ -21,6 +22,7 @@ using Microsoft::WRL::ComPtr;
 class WindowsClipboard {
 public:
     ~WindowsClipboard() {
+        winClipboardReleaseOwnedFiles();
         if (window_)
             DestroyWindow(window_);
         factory_.Reset();
@@ -37,7 +39,33 @@ public:
         return window_ != nullptr;
     }
 
-    bool write(uint8_t mode, const std::string& data) {
+    bool write(uint8_t mode, const std::string& data,
+               const std::shared_ptr<ClipFileContentSource>& source = {}) {
+        if (mode == static_cast<uint8_t>(ClipMode::Files)) {
+            std::vector<ClipFileDesc> descriptors;
+            if (!source || !parseClipFileList(
+                               {reinterpret_cast<const uint8_t*>(data.data()), data.size()}, descriptors))
+                return false;
+            std::string error;
+            if (!winClipboardPublishFiles(descriptors, source, error)) {
+                log::warn("clipboard: cannot publish files (%s)\n", error.c_str());
+                return false;
+            }
+            return true;
+        }
+        winClipboardReleaseOwnedFiles();
+        if (mode == static_cast<uint8_t>(ClipMode::Html)) {
+            std::string plain;
+            std::string html;
+            if (!parseClipHtmlPayload({reinterpret_cast<const uint8_t*>(data.data()), data.size()}, plain, html))
+                return false;
+            std::string error;
+            if (!winClipboardWriteHtml(plain, html, error)) {
+                log::warn("clipboard: cannot write HTML (%s)\n", error.c_str());
+                return false;
+            }
+            return true;
+        }
         if (mode == static_cast<uint8_t>(ClipMode::Text)) {
             const auto wide = utf8ToWide(data);
             if (!openClipboard())
@@ -62,12 +90,15 @@ public:
     }
 
     bool clear() {
+        winClipboardReleaseOwnedFiles();
         if (!openClipboard())
             return false;
         const bool ok = EmptyClipboard() != FALSE;
         CloseClipboard();
         return ok;
     }
+
+    void clearRemoteFiles() { winClipboardClearFilesIfOwned(); }
 
     void remoteHandled() { lastSeq_ = GetClipboardSequenceNumber(); }
 
@@ -76,6 +107,30 @@ public:
         if (seq == lastSeq_ || !openClipboard())
             return std::nullopt;
         lastSeq_ = seq;
+        // An Explorer file/folder copy has CF_HDROP. It takes priority over
+        // text/image formats some shell extensions attach alongside it.
+        if (HANDLE drop = IsClipboardFormatAvailable(CF_HDROP) ? GetClipboardData(CF_HDROP) : nullptr) {
+            WinClipboardFileSnapshot snapshot;
+            std::string error;
+            const bool ok = winClipboardParseFileDrop(drop, snapshot, error);
+            CloseClipboard();
+            if (!ok) {
+                log::warn("clipboard: file copy unsupported (%s)\n", error.c_str());
+                return LocalClip{};
+            }
+            std::vector<uint8_t> encoded(kClipTextMaxBytes);
+            const size_t n = buildClipFileList(encoded, snapshot.descriptors);
+            if (!n) {
+                log::warn("clipboard: file copy exceeds the clipboard list limits\n");
+                return LocalClip{};
+            }
+            LocalClip out;
+            out.mode = static_cast<uint8_t>(ClipMode::Files);
+            out.data.assign(reinterpret_cast<const char*>(encoded.data()), n);
+            out.files = std::move(snapshot.descriptors);
+            out.filePaths = std::move(snapshot.paths);
+            return out;
+        }
         auto text = copy(CF_UNICODETEXT, kClipTextMaxBytes * sizeof(wchar_t));
         const bool unreadableText = text.empty() && IsClipboardFormatAvailable(CF_UNICODETEXT);
         auto png = text.empty() && png_ ? copy(png_, kClipPngMaxBytes) : std::string();
@@ -92,8 +147,21 @@ public:
             std::wstring wide(text.size() / sizeof(wchar_t), L'\0');
             std::memcpy(wide.data(), text.data(), text.size());
             wide.back() = L'\0';
-            if (!wide.empty() && wide.front())
-                return LocalClip{static_cast<uint8_t>(ClipMode::Text), wideToUtf8(wide.c_str())};
+            if (!wide.empty() && wide.front()) {
+                LocalClip out;
+                out.mode = static_cast<uint8_t>(ClipMode::Text);
+                out.data = wideToUtf8(wide.c_str());
+                std::string htmlPlain;
+                std::string html;
+                if (winClipboardReadLocalHtml(htmlPlain, html) && !html.empty()) {
+                    // Prefer the clipboard's Unicode text as fallback so both
+                    // parts agree on the plain representation.
+                    if (!htmlPlain.empty() && htmlPlain != out.data)
+                        out.data = std::move(htmlPlain);
+                    out.html = std::move(html);
+                }
+                return out;
+            }
         }
         if (!dib.empty())
             png = encodeDib(dib);

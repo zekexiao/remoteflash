@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <string_view>
 
@@ -86,6 +87,35 @@ bool identitySign(uint8_t sig[kIdentitySignatureSize], std::span<const uint8_t> 
                   const uint8_t sk[kIdentitySecretKeySize]);
 bool identityVerify(const uint8_t sig[kIdentitySignatureSize], std::span<const uint8_t> msg,
                     const uint8_t pk[kIdentityPublicKeySize]);
+
+// Streaming 256-bit file digest (BLAKE2b-256 via libsodium). Used by uploads
+// to verify the assembled file end to end without buffering it in memory.
+class FileHasher {
+public:
+    FileHasher();
+    ~FileHasher();
+    FileHasher(FileHasher&&) noexcept;
+    FileHasher& operator=(FileHasher&&) noexcept;
+    FileHasher(const FileHasher&) = delete;
+    FileHasher& operator=(const FileHasher&) = delete;
+
+    void update(std::span<const uint8_t> data);
+    void update(std::string_view text);
+    CryptoKey finish();
+
+private:
+    struct State;
+    std::unique_ptr<State> state_;
+};
+
+inline CryptoKey fileHash(std::span<const uint8_t> data) {
+    FileHasher hasher;
+    hasher.update(data);
+    return hasher.finish();
+}
+inline CryptoKey fileHash(std::string_view text) {
+    return fileHash({reinterpret_cast<const uint8_t*>(text.data()), text.size()});
+}
 
 // Encrypts/decrypts a whole datagram. The 12-byte packet header stays
 // plaintext, is the AEAD associated data, and is also the nonce. Including

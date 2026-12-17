@@ -174,6 +174,36 @@ size_t decryptDatagram(std::span<uint8_t> out, std::span<const uint8_t> encrypte
     return kPacketHeaderSize + static_cast<size_t>(plainLen);
 }
 
+struct FileHasher::State {
+    crypto_generichash_state hash{};
+};
+
+FileHasher::FileHasher() : state_(std::make_unique<State>()) {
+    if (cryptoInit())
+        crypto_generichash_init(&state_->hash, nullptr, 0, kCryptoKeySize);
+}
+
+FileHasher::~FileHasher() = default;
+FileHasher::FileHasher(FileHasher&&) noexcept = default;
+FileHasher& FileHasher::operator=(FileHasher&&) noexcept = default;
+
+void FileHasher::update(std::span<const uint8_t> data) {
+    if (!state_ || data.empty())
+        return;
+    crypto_generichash_update(&state_->hash, data.data(), static_cast<unsigned long long>(data.size()));
+}
+
+void FileHasher::update(std::string_view text) {
+    update({reinterpret_cast<const uint8_t*>(text.data()), text.size()});
+}
+
+CryptoKey FileHasher::finish() {
+    CryptoKey out{};
+    if (state_)
+        crypto_generichash_final(&state_->hash, out.data(), out.size());
+    return out;
+}
+
 bool generateIdentityKeyPair(uint8_t pk[kIdentityPublicKeySize], uint8_t sk[kIdentitySecretKeySize]) {
     if (!cryptoInit())
         return false;

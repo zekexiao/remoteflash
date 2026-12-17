@@ -33,6 +33,20 @@ std::string knownHostsPath(const std::string& stateDir) {
 
 }  // namespace detail
 
+bool StreamClient::NetSession::watchModeNow() const {
+    std::lock_guard lk(client.displayMutex_);
+    return client.displayWatch_;
+}
+
+uint32_t StreamClient::NetSession::modeMaskedAllow(uint32_t allow) const {
+    constexpr uint32_t clipBits = kCapClipToHost | kCapClipFromHost | kCapPasteVersioned;
+    if (client.fileTransferOnly_.load())
+        allow &= ~clipBits;
+    if (watchModeNow())
+        allow &= ~(kCapKeyPhysical | kCapTextEdit | kCapPointer | clipBits);
+    return allow;
+}
+
 uint32_t StreamClient::NetSession::computeAllow() {
     // The file browser bits are deliberately missing: they go into the
     // SessionOpen of a host that does not know them, and such a host calls
@@ -64,14 +78,26 @@ void StreamClient::NetSession::updateEffective() {
         client.hostCaps_.store(0);
         client.setDisplayAllowed(false);
         client.setMonitorAllowed(false);
+        client.clipFilesSupported_.store(false);
+        client.clipHtmlSupported_.store(false);
+        client.clipInGate_->store(false, std::memory_order_relaxed);
+        client.dropIncomingClipboardFiles();
         publish(0);
         client.clipPngSupported_.store(false);
         return;
     }
     client.hostCaps_.store(active->host.snapshot().caps);
     const AuthzSnapshot local{myCaps, localAllow, localAllowRev};
-    client.clipPngSupported_.store((myCaps & active->host.snapshot().caps & kCapClipPng) != 0);
+    const bool png = (myCaps & active->host.snapshot().caps & kCapClipPng) != 0;
+    client.clipPngSupported_.store(png);
+    const bool clipFiles = (myCaps & active->host.snapshot().caps & kCapClipFiles) != 0;
+    client.clipFilesSupported_.store(clipFiles);
+    client.clipHtmlSupported_.store((myCaps & active->host.snapshot().caps & kCapClipHtml) != 0);
     const auto effective = remoteflash::effectiveAllow(local, active->host.snapshot());
+    const bool clipFilesFrom = clipFiles && (effective & kCapClipFromHost) != 0;
+    client.clipInGate_->store(clipFilesFrom, std::memory_order_relaxed);
+    if (!clipFilesFrom)
+        client.dropIncomingClipboardFiles();
     constexpr auto required = kCapKeyPhysical | kCapPointer;
     client.setDisplayAllowed((active->host.snapshot().caps & kCapVirtualDisplay) && (effective & required) == required);
     client.setMonitorAllowed((active->host.snapshot().caps & kCapMonitorSwitch) && (effective & required) == required);
@@ -132,9 +158,21 @@ void StreamClient::NetSession::resetSessionEpoch() {
     appliedClock = 0;
     appliedPending = false;
     clipClock.reset();
+    publishedClipFilesClock = 0;
+    publishedClipFiles.clear();
+    publishedClipPaths.clear();
+    publishedClipFilesValid = false;
+    client.dropIncomingClipboardFiles();
     {
         std::lock_guard lk(client.clipMutex_);
         client.clipIn_.clear();
+        client.lastLocalClipFilesData_.clear();
+        client.lastLocalFileSequence_ = 0;
+    }
+    {
+        std::lock_guard lk(client.clipFilesMutex_);
+        client.lastIncomingFilesClock_ = 0;
+        client.lastIncomingFiles_.clear();
     }
     {
         std::lock_guard lk(client.resultMutex_);
@@ -282,11 +320,10 @@ void StreamClient::NetSession::activateSession(Candidate& c) {
     // understands them. The revision grows with them, which is why every
     // session epoch repeats this step.
     const auto initialAllow = localAllow;
-    if (c.host.snapshot().caps & (kCapVirtualDisplay | kCapMonitorSwitch)) {
-        std::lock_guard lk(client.displayMutex_);
-        if (client.displayWatch_)
-            localAllow &= ~(kCapKeyPhysical | kCapPointer);
-    }
+    watchModeNow();
+    watchModeApplied = watchModeNow();
+    fileOnlyApplied = client.fileTransferOnly_.load();
+    localAllow = modeMaskedAllow(localAllow);
     const uint32_t hostFileCaps = c.host.snapshot().caps & (kCapFileBrowse | kCapFileModify);
     if (hostFileCaps != 0 && (localAllow & hostFileCaps) != hostFileCaps) {
         localAllow |= hostFileCaps;
@@ -765,8 +802,9 @@ void StreamClient::NetSession::run() {
         c->udp = hostEp;
         c->direct = true;
     }
-    // Session identity across re-activations and path switches.
-    sessionNonce = (static_cast<uint64_t>(cryptoRandomUniform(0x7FFFFFFFu)) << 32) | cryptoRandomUniform(0xFFFFFFFFu);
+    // Session identity across re-activations, path switches and host restarts
+    // (the host keeps upload records keyed by this nonce).
+    sessionNonce = client.sessionNonce_;
     if (sessionNonce == 0)
         sessionNonce = 1;
     nextTcpStandbyUs = nowUs() + 5'000'000;

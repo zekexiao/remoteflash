@@ -8,6 +8,7 @@
 
 #include "clipboard_sync.h"
 #include "desktop.h"
+#include "file_access.h"
 #include "file_receiver.h"
 #include "input_backend.h"
 #include "input_inject.h"
@@ -16,6 +17,17 @@
 #include "shared_state.h"
 #include "common/state_dir.h"
 #include "remoteflash/relay_auth.h"
+
+namespace {
+std::filesystem::path clipboardStageDir() {
+    std::string base = remoteflash::state::file("clipboard-stage");
+    if (base.empty()) {
+        std::error_code ec;
+        return std::filesystem::temp_directory_path(ec) / "remoteflash-clipboard";
+    }
+    return nativePath(base);
+}
+}  // namespace
 
 HostNetwork::HostNetwork(UvSocket& sock, uint16_t hostPort, ClientState& state, SendStore& store, uint16_t session,
                          remoteflash::media::DisplayBounds monRect, Passwords& passwords,
@@ -38,6 +50,11 @@ HostNetwork::HostNetwork(UvSocket& sock, uint16_t hostPort, ClientState& state, 
             std::move(accountCert), passwords) {
     if (input_backend::secureAttentionAvailable())
         hostCaps |= kCapSecureAttention;
+    uploadStatePath = remoteflash::state::file("uploads.state");
+    if (!loadIncomingFiles(files, uploadStatePath, nowUs()))
+        remoteflash::log::warn("file transfer: cannot load persisted upload state\n");
+    std::error_code ec;
+    std::filesystem::remove_all(clipboardStageDir(), ec);
 }
 
 bool HostNetwork::policyAllows(const HostSession& s, uint64_t now) const {
@@ -107,6 +124,7 @@ bool HostNetwork::configurePolicy(HostSession& s, const ResourcePolicy* previous
             cancelFileAdmissions(s.id, 0, owner);
             closeUploadBatches(owner, 3);
             closeIncomingFiles(files, owner);
+            uploadStateDirty = true;
         }
     }
     if (!s.slot.reply().empty()) {
@@ -341,7 +359,9 @@ void HostNetwork::endSession(HostSession& s, const char* why, bool announce, boo
             closeIncomingFiles(files, owner);
         else
             retireIncomingFiles(files, owner, nowUs());
+        uploadStateDirty = true;
     }
+    revokeClipboardFilesForSession(sid, false);
     // Downloads and directory listings do not survive the session: the
     // handles belong to the path that is going away.
     cancelFileAdmissions(sid, 0);
@@ -608,6 +628,14 @@ void HostNetwork::housekeeping() {
     }
 
     pumpClipboard();
+    pumpFileVerifications(now);
+    pumpFileVerifyResults();
+    if (uploadStateDirty && !uploadStatePath.empty() && now >= nextUploadSaveUs) {
+        uploadStateDirty = false;
+        nextUploadSaveUs = now + 1'000'000;
+        if (!saveIncomingFiles(files, uploadStatePath))
+            remoteflash::log::warn("file transfer: cannot persist upload state\n");
+    }
 
     // The file browser advances its listings and downloads here: the work
     // per tick is bounded, so the network loop keeps its latency.
@@ -660,16 +688,27 @@ void HostNetwork::housekeeping() {
                     budgetWaiting = true;
             if (budgetWaiting && !it->second.retiredAtUs)
                 it->second.lastTouchedUs = now;
-            if (!budgetWaiting && now - it->second.lastTouchedUs > ttl) {
+            const bool clipStaging = (it->second.flags & kFileMetaFlagClipboard) != 0;
+            const bool incomplete = it->second.received != it->second.chunkCount;
+            // Incomplete nonce-keyed uploads keep their persisted metadata
+            // (and partial file) until resumed or explicitly cancelled, so a
+            // longer host outage does not discard resumable state. Completed
+            // upload records and clipboard staging metadata still expire.
+            if (!budgetWaiting && !clipStaging && !incomplete && now - it->second.lastTouchedUs > ttl) {
                 closeUploadBatch(it->first, 3);
-                if (it->second.received == it->second.chunkCount)
-                    remoteflash::log::debug("file transfer: %s completion record expired\n",
-                                            it->second.displayName.c_str());
-                else
-                    remoteflash::log::warn(
-                        "file transfer: %s incomplete, resume window expired - keeping partial file\n",
-                        it->second.displayName.c_str());
+                remoteflash::log::debug("file transfer: %s completion record expired\n",
+                                        it->second.displayName.c_str());
                 it->second.out.close();
+                it = files.erase(it);
+                uploadStateDirty = true;
+            } else if (!budgetWaiting && clipStaging && now - it->second.lastTouchedUs > ttl) {
+                closeUploadBatch(it->first, 3);
+                it->second.out.close();
+                if (auto pull = clipPulls.find(it->first); pull != clipPulls.end()) {
+                    if (pull->second.bridge)
+                        pull->second.bridge->fail(pull->second.index);
+                    clipPulls.erase(pull);
+                }
                 it = files.erase(it);
             } else {
                 ++it;

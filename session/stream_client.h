@@ -12,9 +12,11 @@
 #include <thread>
 #include <vector>
 
+#include "remoteflash/clipboard_file_bridge.h"
 #include "remoteflash/hid_keyboard.h"
 #include "remoteflash/host_status_state.h"
 #include "remoteflash/protocol.h"
+#include "remoteflash/upload_verify.h"
 #include "remoteflash/reassembler.h"
 #include "remoteflash/handshake.h"
 #include "remoteflash/uv_socket.h"
@@ -110,6 +112,10 @@ struct IncomingClip {
     uint64_t clock = 0;
     uint8_t mode = 0;
     std::string data;
+    // Parsed clipboard file descriptors for ClipMode::Files.
+    std::vector<ClipFileDesc> files;
+    // Local source paths for an outgoing Files clipboard (never on the wire).
+    std::vector<std::string> localPaths;
 };
 
 struct IncomingPaste {
@@ -252,8 +258,19 @@ public:
     // version awaiting UI application; reportClipboardResult answers it.
     bool postClipboardText(std::string text);
     int postClipboardPng(std::string png);
+    bool postClipboardHtml(std::string payload);
+    // Local clipboard files (Windows Explorer copy): descriptors are sent on
+    // the wire, localPaths stay in memory and are served only to a matching
+    // host ClipFilePull for the published clock.
+    int postClipboardFiles(std::vector<ClipFileDesc> files, std::vector<std::string> localPaths,
+                           uint64_t clipboardSequence = 0);
     std::optional<IncomingClip> fetchClipboardUpdate();
     void reportClipboardResult(uint64_t clock, ClipStatus status);
+    // Incoming clipboard file list prepared for local OLE publishing. The
+    // returned bridge is handed to winClipboardPublishFiles; the network
+    // thread starts ClipFileGet downloads when the shell asks for a stream.
+    std::shared_ptr<ClipFileBridge> prepareIncomingClipboardFiles(uint64_t clock, std::span<const uint8_t> data);
+    void dropIncomingClipboardFiles();
     // Paste results (per InputOp seq) for UI feedback.
     std::optional<IncomingPaste> fetchPasteResult();
     // Execution result for a clipboard version this client published.
@@ -364,6 +381,9 @@ public:
     // Local clipboard authorization: toggling publishes an AllowUpdate.
     // Stored and interpreted locally (bits 3/4/5).
     void setClipboardSyncEnabled(bool enabled);
+    // File-transfer-only mode: keeps file permissions but never advertises
+    // or consumes clipboard capabilities (including clipboard files).
+    void setFileTransferOnlyMode(bool enabled) { fileTransferOnly_.store(enabled); }
     // Local read-only view of the negotiated allow bits (UI hints).
     uint32_t effectiveAllow() const { return effectiveAllow_.load(); }
     bool canManageVirtualDisplay() const;
@@ -450,6 +470,8 @@ private:
     std::string reconnectBasePassword_;
     std::string reconnectPinKey_;
     uint64_t reconnectExpiresUs_ = 0;
+    uint64_t sessionNonce_ = 0;  // stable across restarts of the same target/profile handle
+    std::string sessionNonceKey_;
     std::string currentSessionCredential() const;
     void noteReconnectCredential(std::string token, uint32_t ttlSec);
     IdentityKey managedController_;
@@ -480,6 +502,16 @@ private:
     std::deque<IncomingClip> clipIn_;  // written by the net thread
     std::deque<IncomingClip> clipOut_;  // written by the UI thread, clock assigned on publish
     std::atomic<bool> clipPngSupported_{false};
+    std::atomic<bool> clipFilesSupported_{false};
+    std::atomic<bool> clipHtmlSupported_{false};
+    std::atomic<bool> fileTransferOnly_{false};
+    mutable std::mutex clipFilesMutex_;
+    std::shared_ptr<ClipFileBridge> activeClipFileBridge_;  // incoming Files being served locally
+    std::shared_ptr<std::atomic<bool>> clipInGate_ = std::make_shared<std::atomic<bool>>(true);
+    uint64_t lastIncomingFilesClock_ = 0;
+    std::vector<ClipFileDesc> lastIncomingFiles_;
+    std::string lastLocalClipFilesData_;  // guarded by clipMutex_
+    uint64_t lastLocalFileSequence_ = 0;  // guarded by clipMutex_
     std::mutex resultMutex_;
     std::deque<IncomingPaste> pasteIn_;  // written by the net thread
     std::deque<ClipResultMsg> clipResults_;  // results for versions we published

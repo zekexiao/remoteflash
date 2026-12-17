@@ -50,22 +50,24 @@ public sealed partial class FileTransferRow : ObservableObject
     [ObservableProperty] private bool _isDownload;
     [ObservableProperty] private string _name = "";
     [ObservableProperty] private string _stateText = "";
+    [ObservableProperty] private string _rateText = "";
     [ObservableProperty] private string _progressText = "";
     [ObservableProperty] private double _progress;
     [ObservableProperty] private bool _canPause;
     [ObservableProperty] private bool _canResume;
     [ObservableProperty] private bool _canCancel;
 
-    public FileTransferRow(TransferSnapshot snapshot) => Apply(snapshot);
+    public FileTransferRow(TransferSnapshot snapshot, string rateText = "") => Apply(snapshot, rateText);
 
     public string DirectionText => IsDownload ? Strings.FileTransferDownload : Strings.FileTransferUpload;
 
-    public void Apply(TransferSnapshot snapshot)
+    public void Apply(TransferSnapshot snapshot, string rateText = "")
     {
         Id = snapshot.Id;
         IsDownload = snapshot.Download;
         Name = snapshot.Name;
         StateText = Describe(snapshot.State);
+        RateText = rateText;
         var percent = snapshot.Size > 0 ? snapshot.Done * 100.0 / snapshot.Size : 0;
         Progress = Math.Clamp(percent / 100.0, 0, 1);
         ProgressText = Strings.Format(Strings.FileTransferProgress,
@@ -112,8 +114,10 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
     internal bool BrowseAllowed => _owner?.CanBrowseFiles != false;
     internal bool ModifyAllowed => _owner?.CanModifyFiles != false;
     private readonly Func<bool>? _sessionAlive;
+    private readonly Func<long> _clockMs;
     private readonly DispatcherTimer _timer;
     private readonly Dictionary<uint, FileTransferRow> _rows = new();
+    private readonly Dictionary<uint, (ulong Done, long Ms, double BytesPerSecond)> _rateSamples = new();
     private readonly HashSet<uint> _operations = new();
     // The staging paths of the downloads this page started, so a finished
     // download can be moved to a place the user can see afterwards.
@@ -132,12 +136,14 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         _lastPermissions = owner.EffectivePermissions;
     }
 
-    internal FileTransferViewModel(IFileTransferSession session, Func<bool>? sessionAlive = null)
+    internal FileTransferViewModel(IFileTransferSession session, Func<bool>? sessionAlive = null,
+        Func<long>? clockMs = null)
     {
         _session = session;
         Local = new(this, true);
         Remote = new(this, false);
         _sessionAlive = sessionAlive;
+        _clockMs = clockMs ?? (() => Environment.TickCount64);
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _timer.Tick += (_, _) => Poll();
     }
@@ -744,13 +750,14 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         foreach (var snapshot in snapshots)
         {
             seen.Add(snapshot.Id);
+            var rate = UpdateRate(snapshot);
             if (_rows.TryGetValue(snapshot.Id, out var row))
             {
-                row.Apply(snapshot);
+                row.Apply(snapshot, rate);
             }
             else
             {
-                row = new FileTransferRow(snapshot);
+                row = new FileTransferRow(snapshot, rate);
                 _rows[snapshot.Id] = row;
                 Transfers.Add(row);
             }
@@ -775,8 +782,38 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         {
             Transfers.Remove(_rows[id]);
             _rows.Remove(id);
+            _rateSamples.Remove(id);
         }
     }
+
+    // Per-transfer smoothed speed from consecutive polls. Only active
+    // transfers show one; paused/queued/finished rows clear it and restart
+    // their sample when they become active again.
+    private string UpdateRate(TransferSnapshot snapshot)
+    {
+        if (snapshot.State != TransferState.Active)
+        {
+            _rateSamples.Remove(snapshot.Id);
+            return "";
+        }
+        var now = _clockMs();
+        if (!_rateSamples.TryGetValue(snapshot.Id, out var sample))
+        {
+            _rateSamples[snapshot.Id] = (snapshot.Done, now, 0);
+            return "";
+        }
+        var elapsedMs = now - sample.Ms;
+        if (elapsedMs < 50)
+            return sample.BytesPerSecond > 0 ? FormatRate(sample.BytesPerSecond) : "";
+        var delta = snapshot.Done >= sample.Done ? snapshot.Done - sample.Done : 0;
+        var instant = delta * 1000.0 / elapsedMs;
+        var smoothed = sample.BytesPerSecond > 0 ? sample.BytesPerSecond * 0.5 + instant * 0.5 : instant;
+        _rateSamples[snapshot.Id] = (snapshot.Done, now, smoothed);
+        return FormatRate(smoothed);
+    }
+
+    private static string FormatRate(double bytesPerSecond) =>
+        bytesPerSecond <= 0 ? "" : $"{FileTransferFormat.Size((ulong)Math.Round(bytesPerSecond))}/s";
 
     private static void CleanupDownload(string staged)
     {

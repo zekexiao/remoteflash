@@ -37,14 +37,17 @@
 #include "system_status.h"
 #include "remoteflash/host_status_delivery.h"
 #include "remoteflash/auth_limiter.h"
+#include "remoteflash/clipboard_file_bridge.h"
 #include "remoteflash/clipboard_transfer.h"
 #include "remoteflash/packetizer.h"
+#include "remoteflash/upload_verify.h"
 #include "remoteflash/protocol.h"
 #include "remoteflash/relay_auth.h"
 #include "remoteflash/session_state.h"
 #include "remoteflash/uv_socket.h"
 
 struct ClipboardState;
+struct LocalClip;
 
 // A reliable application message that arrived before the authorization
 // snapshot it was written against. Kept in order until the AllowUpdate that
@@ -74,10 +77,12 @@ constexpr uint64_t kPrincipalSwapIntervalUs = 10'000'000;
 // client's local switch still has to be on for its own bits.
 constexpr uint32_t kHostAllow = remoteflash::kCapsDefined;
 #ifdef _WIN32
-constexpr uint32_t kHostCaps =
-    kHostAllow | remoteflash::kCapClipPng | remoteflash::kCapVirtualDisplay | remoteflash::kCapMonitorSwitch;
+constexpr uint32_t kHostCaps = kHostAllow | remoteflash::kCapClipPng | remoteflash::kCapVirtualDisplay |
+                               remoteflash::kCapMonitorSwitch | remoteflash::kCapClipFiles |
+                               remoteflash::kCapFileHash | remoteflash::kCapClipHtml;
 #else
-constexpr uint32_t kHostCaps = kHostAllow | remoteflash::kCapClipPng | remoteflash::kCapMonitorSwitch;
+constexpr uint32_t kHostCaps = kHostAllow | remoteflash::kCapClipPng | remoteflash::kCapMonitorSwitch |
+                               remoteflash::kCapFileHash;
 #endif
 
 // Per-client session state. Multiple clients may be active concurrently; each
@@ -132,6 +137,14 @@ struct HostSession {
     std::shared_ptr<std::atomic<bool>> clipAuthToken = std::make_shared<std::atomic<bool>>(true);
     ClipPngRx clipPngRx;
     ClipPngTx clipPngTx;
+    // Clipboard files copied on the host and published to this session. The
+    // client pastes them through ClipFileGet; paths stay host-private.
+    uint64_t clipFileClock = 0;
+    std::vector<remoteflash::ClipFileDesc> clipFileDescriptors;
+    std::vector<std::string> clipFilePaths;
+    // Bridge for a client-sourced file clipboard applied on the host; reset
+    // when a newer clipboard version replaces it or the session ends.
+    std::shared_ptr<remoteflash::ClipFileBridge> clipFileBridge;
 
     bool cursorSent = false;
     uint64_t sentHostInfoRev = 0;
@@ -141,6 +154,9 @@ struct HostSession {
     // temporary password rotates. Empty when the client cannot accept one.
     std::string reconnectToken;
     uint64_t nextReconnectRefreshUs = 0;
+    // FileVerifyResult messages that could not enter the reliable window yet;
+    // retried by housekeeping and coalesced per file id.
+    remoteflash::VerifyResultQueue pendingVerifyResults;
 };
 
 class HostNetwork;
@@ -330,8 +346,37 @@ private:
     void handleClipUpdate(HostSession& s, std::vector<uint8_t>& msg);
     void invalidateClipAuth(HostSession& s);
     void queueClipResult(HostSession& s, uint64_t clock, ClipStatus status);
-    void publishClipToSession(HostSession& s, uint8_t mode, const std::string& utf8);
+    void publishClipToSession(HostSession& s, uint8_t mode, const std::string& utf8,
+                              const std::vector<std::string>* paths = nullptr, const std::string& html = {});
     void pumpClipboard();
+    void publishClipFiles(const LocalClip& item);
+    void handleClipFileGet(HostSession& s, std::vector<uint8_t>& msg);
+    void pumpClipboardFiles(uint64_t now);
+    void pumpFileVerifications(uint64_t now);
+    void pumpFileVerifyResults();
+    void sendFileVerifyResult(HostSession& s, uint32_t fileId, FileVerifyStatus status);
+    void completeClipPull(const FileKey& key, const IncomingFile& file);
+    void failClipPull(const FileKey& key);
+    void removeClipPull(const FileKey& key);
+    void cleanupClipboardStaging();
+    std::shared_ptr<remoteflash::ClipFileBridge> lastPumpedClipBridge;
+    void revokeClipboardFilesForSession(uint64_t sessionId, bool revokeAuth);
+    bool validClipFilePermission(const HostSession& s, uint8_t mode) const;
+    std::string uploadStatePath;
+    uint64_t nextUploadSaveUs = 0;
+    bool uploadStateDirty = false;
+    uint32_t nextClipPullId = 0x80000001u;
+
+    struct ClipPull {
+        uint64_t sessionId = 0;
+        uint64_t clock = 0;
+        uint32_t index = 0;
+        std::shared_ptr<remoteflash::ClipFileBridge> bridge;
+        std::string displayName;
+        uint64_t fileSize = 0;
+        uint64_t startedUs = 0;
+    };
+    std::unordered_map<FileKey, ClipPull, FileKeyHash> clipPulls;
 
     // --- Ordered input pipeline (host_input.cpp) ---------------------------
     void onInputAuthorizationChanged(HostSession& s);

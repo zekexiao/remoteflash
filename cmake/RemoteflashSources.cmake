@@ -12,10 +12,13 @@ set(REMOTEFLASH_CORE_PORTABLE_SOURCES
 )
 
 # Desktop only: the legacy winsock transport and the spdlog-backed logger.
-# Android provides its own logcat logger and networks through UvSocket only.
+# Windows also builds the OLE file-clipboard bridge here (the file is empty on
+# other platforms); Android provides its own logcat logger and networks
+# through UvSocket only.
 set(REMOTEFLASH_CORE_DESKTOP_SOURCES
   core/src/udp_socket.cpp
   core/src/log.cpp
+  core/src/win_file_clipboard.cpp
 )
 
 set(REMOTEFLASH_SESSION_SOURCES

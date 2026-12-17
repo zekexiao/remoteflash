@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using RemoteFlash.App.ViewModels;
+using RemoteFlash.Native;
 
 namespace RemoteFlash.App.Services;
 
@@ -20,6 +21,11 @@ public static class PlatformFeatures
     // Android opens its document picker for a QR image; desktop falls back to
     // Avalonia's StorageProvider when this hook is null.
     public static Func<Task<byte[]?>>? PickQrImage { get; set; }
+
+    // Android supplies image/rich-text clipboard access here; both hooks are
+    // only invoked from explicit user actions (Android never polls).
+    public static Func<Task<ClipboardUpdate?>>? ReadClipboard { get; set; }
+    public static Func<ClipboardUpdate, Task<bool>>? ApplyClipboard { get; set; }
 
     // The Windows desktop head hosts the remote pointer in a separate
     // click-through window: Avalonia controls cannot be drawn above the native

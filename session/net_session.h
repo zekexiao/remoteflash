@@ -279,12 +279,19 @@ private:
     // Local authorization / sequencing state
     // ------------------------------------------------------------------
 #ifdef __ANDROID__
-    const uint32_t myCaps = kCapsDefined | kCapReconnect;
+    const uint32_t myCaps = clientPlatformCaps(true, false);
+#elif defined(_WIN32)
+    const uint32_t myCaps = clientPlatformCaps(false, true);
 #else
-    const uint32_t myCaps = kCapsDefined | kCapClipPng | kCapReconnect;
+    const uint32_t myCaps = clientPlatformCaps(false, false);
 #endif
+    static_assert((clientPlatformCaps(true, false) & kCapClipPng) != 0, "Android clipboard PNG capability required");
     bool clipboardOn = true;
     uint64_t clipSeenGeneration = 0;
+    bool watchModeApplied = false;
+    bool fileOnlyApplied = false;
+    bool watchModeNow() const;
+    uint32_t modeMaskedAllow(uint32_t allow) const;
     uint64_t localAllowRev = 1;
     uint32_t localAllow = 0;
     ClipClock clipClock{ClipOrigin::Client};
@@ -329,6 +336,17 @@ private:
         bool cancelled = false;
         int fail = kFileFailNone;
         uint64_t lastProgressUs = 0;
+        // Clipboard file transfers are internal: no UI row, and their source
+        // or destination is driven by the clipboard bridge instead of the
+        // file browser permissions.
+        bool clipboardGet = false;     // download of a host clipboard file
+        bool clipboardUpload = false;  // upload requested by a host paste
+        uint64_t clipClock = 0;
+        uint32_t clipIndex = 0;
+        std::shared_ptr<ClipFileBridge> clipBridge;
+        UploadVerifyState verify;
+        std::array<uint8_t, kFileHashSize> hash{};
+        uint64_t clipExpectedSize = 0;
 
         // --- upload ---
         std::ifstream in;
@@ -433,6 +451,7 @@ private:
         }
         void onSessionLost(uint64_t now) {
             if (!download) {
+                verify.resetResult();
                 // The host may have kept the partial file, but only its resume
                 // bitmap is authoritative after a reconnect.
                 metaQueued = false;
@@ -487,6 +506,12 @@ private:
         bool applyResume(const FileResumeMsg& resume, uint64_t now);
     };
     std::vector<std::unique_ptr<Transfer>> transfers_;
+    // Latest clipboard file list this client published to the host, served on
+    // host ClipFilePull only while the clock and local files still match.
+    uint64_t publishedClipFilesClock = 0;
+    std::vector<ClipFileDesc> publishedClipFiles;
+    std::vector<std::string> publishedClipPaths;
+    bool publishedClipFilesValid = false;
     size_t transferCursor_ = 0;  // round-robin position over the active transfers
     std::vector<uint8_t> chunkBuf_;  // reusable read buffer for one chunk
     // The directory listing in flight: one request, its pages accumulate here.
@@ -617,6 +642,9 @@ private:
     void handleFileGetMeta(std::vector<uint8_t>& msg);
     void handleFileData(std::vector<uint8_t>& msg);
     void handleFileOpResult(std::vector<uint8_t>& msg);
+    void handleClipFilePull(Candidate& c, std::vector<uint8_t>& msg);
+    void handleFileVerifyResult(std::vector<uint8_t>& msg);
+    void pumpClipboardFileGets(Candidate& c, uint64_t now);
     bool markDownloadChunk(Transfer& t, uint32_t idx, size_t len);
 
     // --- Ordered input and the pointer slot (net_input.cpp) ----------------

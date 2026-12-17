@@ -37,6 +37,7 @@
 #include "remoteflash/system_cpu_counter.h"
 #include "remoteflash/host_status_delivery.h"
 #include "remoteflash/host_status_state.h"
+#include "remoteflash/upload_verify.h"
 #include "remoteflash/udp_socket.h"
 #include "remoteflash/utf8_path.h"
 #include "remoteflash/uv_socket.h"
@@ -1602,8 +1603,8 @@ static void testTfr3Wire() {
 // ---------------------------------------------------------------------------
 
 static void testV3AppMessages() {
-    // Fixed byte vectors from the implementation doc.
-    uint8_t msg[32];
+    // Large enough for any reliable application message these cases build.
+    uint8_t msg[1024];
     size_t n = buildSessionOpen(msg, 1, 0, 0x1122334455667788ull);
     const uint8_t expectOpen[] = {0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
                                   0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11};
@@ -2093,6 +2094,90 @@ static void testV3AppMessages() {
     auto hugeBuf = std::vector<uint8_t>(1 + 16 + 8 + 1 + huge.size());
     CHECK(buildClipUpdate(hugeBuf, auth, 6, ClipMode::Text, huge) == 0);
 
+    // Clipboard file list: bounded, UTF-8 relative names, fixed bytes.
+    const ClipFileDesc fileA{0, 5, "a.txt"};
+    const ClipFileDesc dirB{static_cast<uint8_t>(kClipFileFlagDirectory), 0, "sub"};
+    const ClipFileDesc fileC{0, 0x0102030405060708ull, "sub/b.bin"};
+    const ClipFileDesc fileList[] = {fileA, dirB, fileC};
+    std::vector<uint8_t> listBuf(kClipTextMaxBytes);
+    const size_t listLen = buildClipFileList(listBuf, fileList);
+    const std::vector<uint8_t> listWire = {
+        3,    0,                                        // count
+        0,    5, 0, 0, 0, 0, 0, 0, 0,   5, 0, 'a', '.', 't', 'x', 't',  // file a.txt
+        1,    0, 0, 0, 0, 0, 0, 0, 0,   3, 0, 's', 'u', 'b',             // dir sub
+        0,    8, 7, 6, 5, 4, 3, 2, 1,   9, 0, 's', 'u', 'b', '/', 'b', '.', 'b', 'i', 'n',
+    };
+    CHECK(listLen == listWire.size() && std::memcmp(listBuf.data(), listWire.data(), listLen) == 0);
+    std::vector<ClipFileDesc> parsedFiles;
+    CHECK(parseClipFileList({listBuf.data(), listLen}, parsedFiles) && parsedFiles.size() == 3 &&
+          parsedFiles[1] == dirB && parsedFiles[2].size == 0x0102030405060708ull && parsedFiles[2].name == "sub/b.bin");
+    ClipUpdateMsg filesClip;
+    n = buildClipUpdate(msg, auth, 9, ClipMode::Files, {listBuf.data(), listLen});
+    CHECK(n == 1 + 16 + 8 + 1 + listLen && parseClipUpdate({msg, n}, filesClip) &&
+          filesClip.mode == static_cast<uint8_t>(ClipMode::Files) && filesClip.files == parsedFiles);
+    // Duplicate names, traversal, separators and directories with size are rejected.
+    const ClipFileDesc duplicateList[] = {fileA, fileA};
+    CHECK(buildClipFileList(listBuf, duplicateList) == 0);
+    const ClipFileDesc traversal{0, 1, "../x"};
+    CHECK(buildClipFileList(listBuf, std::span<const ClipFileDesc>(&traversal, 1)) == 0);
+    const ClipFileDesc backslash{0, 1, "a\\b"};
+    CHECK(buildClipFileList(listBuf, std::span<const ClipFileDesc>(&backslash, 1)) == 0);
+    const ClipFileDesc badDir{static_cast<uint8_t>(kClipFileFlagDirectory), 3, "dir"};
+    CHECK(buildClipFileList(listBuf, std::span<const ClipFileDesc>(&badDir, 1)) == 0);
+    ClipFileDesc tooMany[kClipFilesMaxEntries + 1];
+    for (size_t i = 0; i < kClipFilesMaxEntries + 1; ++i)
+        tooMany[i] = {0, 1, "f" + std::to_string(i)};
+    CHECK(buildClipFileList(listBuf, tooMany) == 0);
+
+    // HTML clipboard payload: plainLen(u16 LE) + plain + html.
+    std::vector<uint8_t> htmlBuf(kClipTextMaxBytes);
+    const size_t htmlLen = buildClipHtmlPayload(htmlBuf, "hi", "<b>hi</b>");
+    const std::vector<uint8_t> htmlWire = {2, 0, 'h', 'i', '<', 'b', '>', 'h', 'i', '<', '/', 'b', '>'};
+    CHECK(htmlLen == htmlWire.size() && std::memcmp(htmlBuf.data(), htmlWire.data(), htmlLen) == 0);
+    std::string htmlPlain, htmlText;
+    CHECK(parseClipHtmlPayload({htmlBuf.data(), htmlLen}, htmlPlain, htmlText) && htmlPlain == "hi" &&
+          htmlText == "<b>hi</b>");
+    CHECK(parseClipUpdate({msg, n = buildClipUpdate(msg, auth, 10, ClipMode::Html, {htmlBuf.data(), htmlLen})},
+                          filesClip) &&
+          filesClip.mode == static_cast<uint8_t>(ClipMode::Html));
+    CHECK(buildClipHtmlPayload(htmlBuf, "", "") == 0);
+    const auto bigHtml = std::string(kClipTextMaxBytes, 'x');
+    CHECK(buildClipHtmlPayload(htmlBuf, "a", bigHtml) == 0);
+    CHECK(parseClipUpdate({msg, n = buildClipUpdate(msg, auth, 10, ClipMode::Html, hello)}, filesClip) == false);
+
+    // Clipboard file request/pull messages and upload verification result.
+    ClipFileGetMsg get;
+    get.auth = {11, 12};
+    get.transferId = 0x01020304u;
+    get.clock = 0x0102030405060708ull;
+    get.index = 0x0A0B0C0Du;
+    uint8_t fileReq[64];
+    n = buildClipFileGet(fileReq, get);
+    const uint8_t expectedGet[] = {
+        static_cast<uint8_t>(ReliableApp::ClipFileGet), 11, 0, 0, 0, 0, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0,
+        4, 3, 2, 1, 8, 7, 6, 5, 4, 3, 2, 1, 13, 12, 11, 10};
+    CHECK(n == sizeof(expectedGet) && std::memcmp(fileReq, expectedGet, n) == 0);
+    ClipFileGetMsg parsedGet;
+    CHECK(parseClipFileGet({fileReq, n}, parsedGet) && parsedGet.transferId == 0x01020304u &&
+          parsedGet.clock == 0x0102030405060708ull && parsedGet.index == 0x0A0B0C0Du);
+    get.transferId = 0;
+    CHECK(buildClipFileGet(fileReq, get) == 0);
+    get.transferId = 5;
+    n = buildClipFilePull(fileReq, get);
+    CHECK(n == sizeof(expectedGet) && fileReq[0] == static_cast<uint8_t>(ReliableApp::ClipFilePull));
+    CHECK(parseClipFilePull({fileReq, n}, parsedGet) && parsedGet.transferId == 5);
+    n = buildFileVerifyResult(fileReq, 7, FileVerifyStatus::Mismatch);
+    FileVerifyResultMsg verify;
+    CHECK(n == 1 + kFileVerifyResultBodySize && fileReq[0] == static_cast<uint8_t>(ReliableApp::FileVerifyResult) &&
+          fileReq[1] == 7 && fileReq[5] == 1 && parseFileVerifyResult({fileReq, n}, verify) &&
+          verify.fileId == 7 && verify.status == 1);
+    fileReq[5] = 9;
+    CHECK(!parseFileVerifyResult({fileReq, n}, verify));
+    // New capability bits stay capability-only and never enter Allow.
+    CHECK(!allowWithinCaps(kCapsDefined, kCapClipFiles));
+    CHECK(!allowWithinCaps(kCapsDefined, kCapFileHash | kCapClipHtml));
+    CHECK(allowWithinCaps(kCapsDefined | kCapClipFiles | kCapFileHash | kCapClipHtml, kCapsDefined));
+
     n = buildClipResult(msg, 4, ClipStatus::Applied);
     CHECK(n == 10);
     ClipResultMsg cr;
@@ -2159,7 +2244,33 @@ static void testFileBrowserProtocol() {
     FileMetaMsg parsed;
     CHECK(parseFileMeta({buf.data(), n}, parsed) && parsed.dir.empty() && parsed.name == "ab" &&
           parsed.fileId == 0x01020304u && parsed.chunkCount == 2 && parsed.fileSize == kFileChunkSize + 5 &&
-          parsed.auth.senderAllowRev == 3 && parsed.auth.receiverAllowRev == 4);
+          parsed.auth.senderAllowRev == 3 && parsed.auth.receiverAllowRev == 4 && !parsed.hasHash && parsed.flags == 0);
+
+    // Optional trailing flags + hash (new host only, gated by kCapFileHash /
+    // kCapClipFiles). Layout: name, dirLen=0, flags, 32-byte hash.
+    FileMetaMsg extended = meta;
+    meta.dir.clear();
+    extended = meta;
+    extended.flags = kFileMetaFlagClipboard;
+    extended.hasHash = true;
+    for (size_t i = 0; i < extended.hash.size(); ++i)
+        extended.hash[i] = static_cast<uint8_t>(i + 1);
+    n = buildFileMeta(buf, extended);
+    CHECK(n == 1 + kFileMetaHeaderSize + 2 + 2 + 1 + kFileHashSize);
+    CHECK(buf[37] == 0 && buf[38] == 0 && buf[39] == 1 && buf[40] == 1 &&
+          buf[1 + kFileMetaHeaderSize + 2 + 2 + 1 + kFileHashSize - 1] == 32);
+    CHECK(parseFileMeta({buf.data(), n}, parsed) && parsed.flags == kFileMetaFlagClipboard && parsed.hasHash &&
+          parsed.hash == extended.hash && parsed.dir.empty());
+    CHECK(!parseFileMeta({buf.data(), n - 1}, parsed));
+    FileMetaMsg badFlags = extended;
+    badFlags.flags = 2;
+    CHECK(buildFileMeta(buf, badFlags) == 0);
+    // Old layout without trailing fields stays unchanged.
+    meta.dir.clear();
+    meta.flags = 0;
+    meta.hasHash = false;
+    n = buildFileMeta(buf, meta);
+    CHECK(n == 1 + kFileMetaHeaderSize + 2);
 
     // With a directory: trailing dirLen(2) + dir after the name.
     meta.dir = "C:\\Users\\me\\Downloads";
@@ -3665,7 +3776,66 @@ static void testHostStatusSoftwareRegression() {
     }
 }
 
+static void testClientCapsAndVerifyOrdering() {
+    using namespace remoteflash;
+    const uint32_t android = clientPlatformCaps(true, false);
+    const uint32_t windows = clientPlatformCaps(false, true);
+    const uint32_t linux = clientPlatformCaps(false, false);
+    CHECK((android & kCapClipPng) != 0);
+    CHECK((android & kCapClipHtml) != 0);
+    CHECK((android & kCapFileHash) != 0);
+    CHECK((android & kCapReconnect) != 0);
+    CHECK((android & kCapClipFiles) == 0);
+    CHECK((windows & kCapClipPng) != 0 && (windows & kCapClipFiles) != 0 && (windows & kCapClipHtml) != 0);
+    CHECK((linux & kCapClipPng) != 0 && (linux & kCapClipFiles) == 0 && (linux & kCapClipHtml) == 0);
+    CHECK(allowWithinCaps(android, kCapsDefined));
+    CHECK(allowWithinCaps(windows, kCapsDefined));
+    CHECK(allowWithinCaps(linux, kCapsDefined));
+
+    // FileVerifyResult can arrive before the last chunk progress: remember
+    // success independently and finish only when progress is also complete.
+    UploadVerifyState verifiedEarly;
+    verifiedEarly.hashSent = true;
+    CHECK(verifiedEarly.onProgress(false) == UploadVerifyState::Action::None);
+    CHECK(verifiedEarly.onResult(0) == UploadVerifyState::Action::None);
+    CHECK(verifiedEarly.verifiedOk);
+    CHECK(verifiedEarly.onProgress(true) == UploadVerifyState::Action::Finish);
+    CHECK(!verifiedEarly.awaiting);
+
+    // Normal order: chunks complete first, then the verification result.
+    UploadVerifyState progressFirst;
+    progressFirst.hashSent = true;
+    CHECK(progressFirst.onProgress(true) == UploadVerifyState::Action::None);
+    CHECK(progressFirst.awaiting);
+    CHECK(progressFirst.onResult(0) == UploadVerifyState::Action::Finish);
+    CHECK(!progressFirst.awaiting);
+    // Mismatch fails regardless of order.
+    UploadVerifyState mismatch;
+    mismatch.hashSent = true;
+    CHECK(mismatch.onProgress(true) == UploadVerifyState::Action::None);
+    CHECK(mismatch.onResult(1) == UploadVerifyState::Action::Fail);
+    // Older/no-hash uploads finish on progress without waiting.
+    UploadVerifyState plain;
+    CHECK(plain.onProgress(true) == UploadVerifyState::Action::Finish);
+    // Reconnect resets the awaited result but keeps the hash flag.
+    verifiedEarly.resetResult();
+    CHECK(verifiedEarly.hashSent && !verifiedEarly.verifiedOk && !verifiedEarly.finished);
+
+    // Host retry queue is bounded and coalesces repeated file results.
+    VerifyResultQueue queue;
+    for (uint32_t i = 0; i < 40; ++i)
+        queue.push(i, 0);
+    CHECK(queue.size() == VerifyResultQueue::kMax);
+    CHECK(queue.front().fileId == 8);
+    queue.push(8, 1);
+    CHECK(queue.size() == VerifyResultQueue::kMax && queue.front().fileId == 8);
+    CHECK(queue.front().status == 1);
+    queue.pop_front();
+    CHECK(queue.front().fileId == 9);
+}
+
 int main() {
+    testClientCapsAndVerifyOrdering();
     testHeaderRoundTrip();
     testPacketizeSizes();
     testInOrder();

@@ -670,7 +670,12 @@ public partial class SessionView : UserControl
                 var applied = false;
                 try
                 {
-                    if (vm.CanReadClipboard)
+                    if (vm.CanReadClipboard && remote.Mode == ClipboardMode.Files)
+                    {
+                        applied = vm.ApplyRemoteClipboardFiles(remote);
+                        _clipboardEcho.Reset();
+                    }
+                    else if (vm.CanReadClipboard)
                     {
                         if (await _clipboardEcho.NeedsRemoteApplyAsync(ClipboardFingerprint(remote), async () =>
                             await ReadClipboardAsync(clipboard, () => vm.CanReadClipboard) is { } current
@@ -678,7 +683,7 @@ public partial class SessionView : UserControl
                         {
                             if (vm.CanReadClipboard)
                             {
-                                _clipboardEcho.Remember(await ApplyClipboardAsync(clipboard, remote));
+                                _clipboardEcho.Remember(await ApplyClipboardAsync(clipboard, remote, vm));
                                 applied = true;
                             }
                         }
@@ -692,8 +697,19 @@ public partial class SessionView : UserControl
                 }
             }
 
-            // Local -> host, excluding the version we just applied.
-            if (vm.CanWriteClipboard && await ReadClipboardAsync(clipboard, () => vm.CanWriteClipboard) is { } local)
+            // Local -> host, excluding the version we just applied. Explorer
+            // file copies are checked first on Windows so shell formats that
+            // accompany CF_HDROP never downgrade them to plain text.
+            var localFiles = false;
+            if (vm.CanWriteClipboard && OperatingSystem.IsWindows())
+            {
+                var posted = vm.SendLocalClipboardFiles();
+                if (posted < 0)
+                    Trace.TraceWarning("Clipboard file list exceeds the transfer limits.");
+                localFiles = posted > 0;
+            }
+            if (!localFiles && vm.CanWriteClipboard &&
+                await ReadClipboardAsync(clipboard, () => vm.CanWriteClipboard) is { } local)
             {
                 var fingerprint = ClipboardFingerprint(local);
                 if (_clipboardEcho.IsNew(fingerprint))
@@ -745,6 +761,8 @@ public partial class SessionView : UserControl
 
     private static async Task<ClipboardUpdate?> ReadClipboardAsync(IClipboard clipboard, Func<bool> enabled)
     {
+        if (PlatformFeatures.ReadClipboard is { } platformRead)
+            return await platformRead();
         var text = await clipboard.TryGetTextAsync();
         if (!string.IsNullOrEmpty(text))
             return new(ClipboardMode.Text, Encoding.UTF8.GetBytes(text));
@@ -754,8 +772,14 @@ public partial class SessionView : UserControl
     }
 
     private static async Task<(ClipboardMode Mode, string Hash)> ApplyClipboardAsync(IClipboard clipboard,
-        ClipboardUpdate update)
+        ClipboardUpdate update, SessionViewModel? vm = null)
     {
+        if (PlatformFeatures.ApplyClipboard is { } platformApply)
+        {
+            if (!await platformApply(update))
+                throw new NotSupportedException();
+            return ClipboardFingerprint(update);
+        }
         switch (update.Mode)
         {
             case ClipboardMode.Clear:
@@ -772,10 +796,30 @@ public partial class SessionView : UserControl
                     await clipboard.SetBitmapAsync(bitmap);
                     return fingerprint;
                 }
+            case ClipboardMode.Html when OperatingSystem.IsWindows() && vm is not null:
+                if (vm.Session.ApplyClipboardHtml(update.Data) != 1)
+                    throw new NotSupportedException();
+                // Avalonia reads the plain-text mirror that the native writer
+                // also placed on the clipboard; remember that fingerprint so
+                // the next poll does not echo the rich clipboard back as text.
+                if (DecodeHtmlPlain(update.Data) is { } plainHtmlText)
+                    return (ClipboardMode.Text,
+                        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(plainHtmlText))));
+                break;
             default:
                 throw new NotSupportedException();
         }
         return ClipboardFingerprint(update);
+    }
+
+    private static string? DecodeHtmlPlain(byte[] payload)
+    {
+        if (payload.Length < 3)
+            return null;
+        var length = payload[0] | (payload[1] << 8);
+        if (length > payload.Length - 2 || 2 + length >= payload.Length)
+            return null;
+        return Encoding.UTF8.GetString(payload, 2, length);
     }
 
     private void VideoArea_GotFocus(object? sender, FocusChangedEventArgs e) => UpdateKeyboardCapture();
@@ -1843,8 +1887,17 @@ public partial class SessionView : UserControl
         var applied = false;
         try
         {
-            await ApplyClipboardAsync(clipboard, update);
-            applied = true;
+            if (update.Mode == ClipboardMode.Files)
+            {
+                applied = vm.ApplyRemoteClipboardFiles(update);
+                if (!applied)
+                    throw new NotSupportedException();
+            }
+            else
+            {
+                await ApplyClipboardAsync(clipboard, update, vm);
+                applied = true;
+            }
             vm.ReportStatus(update.Mode == ClipboardMode.Clear ? Strings.ClipboardClearedFromRemote : Strings.CopiedRemoteClipboard);
         }
         catch (Exception)
@@ -1871,7 +1924,10 @@ public partial class SessionView : UserControl
         var update = await ReadClipboardAsync(clipboard, () => vm.CanWriteClipboard);
         if (update is null)
         {
-            vm.ReportStatus(Strings.NoTextOnTheLocalClipboard);
+            if (OperatingSystem.IsWindows() && vm.SendLocalClipboardFiles() > 0)
+                vm.ReportStatus(Strings.TextAddedToTheSendQueue);
+            else
+                vm.ReportStatus(Strings.NoTextOnTheLocalClipboard);
             return;
         }
         vm.ReportStatus(vm.SendClipboard(update) switch

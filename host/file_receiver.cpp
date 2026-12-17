@@ -16,7 +16,9 @@
 
 #include "file_access.h"
 #include "remoteflash/clock.h"
+#include "remoteflash/crypto.h"
 #include "remoteflash/log.h"
+#include "common/state_dir.h"
 
 using namespace remoteflash;
 
@@ -154,6 +156,8 @@ FileUploadPlan inspectFileMeta(const IncomingFileMap& files, UploadOwner owner, 
     FileMetaMsg meta;
     if (!parseFileMeta(p, meta))
         return plan;
+    if (meta.flags & kFileMetaFlagClipboard)
+        return plan;  // clipboard pulls use the staged path, not the receive folder
     plan.fileId = meta.fileId;
     plan.fileSize = meta.fileSize;
     const uint32_t chunkCount = meta.chunkCount;
@@ -181,11 +185,15 @@ FileUploadPlan inspectFileMeta(const IncomingFileMap& files, UploadOwner owner, 
     plan.declared = fileSize;
     plan.name = name;
     plan.targetDir = targetDirKey;
+    plan.flags = meta.flags;
+    plan.hasHash = meta.hasHash;
+    plan.hash = meta.hash;
     const auto existing = files.find(FileKey{owner, plan.fileId});
     if (existing != files.end()) {
         const IncomingFile& f = existing->second;
         const bool same = f.chunkCount == chunkCount && f.fileSize == fileSize && f.displayName == name &&
-                          f.targetDir == targetDirKey;
+                          f.targetDir == targetDirKey && f.flags == meta.flags && f.hasHash == meta.hasHash &&
+                          (!meta.hasHash || f.hash == meta.hash);
         bool usable = false;
         if (same && f.owner == owner) {
             std::error_code ec;
@@ -207,11 +215,30 @@ FileUploadPlan inspectFileMeta(const IncomingFileMap& files, UploadOwner owner, 
 
 bool matchesFileUploadContract(const IncomingFile& file, const FileUploadPlan& plan) {
     return file.fileSize == plan.fileSize && file.chunkCount == plan.chunkCount && file.displayName == plan.name &&
-           file.targetDir == plan.targetDir;
+           file.targetDir == plan.targetDir && file.flags == plan.flags && file.hasHash == plan.hasHash &&
+           (!plan.hasHash || file.hash == plan.hash);
+}
+
+static void finishIncomingFile(IncomingFileMap& files, const FileKey& key, IncomingFile& f) {
+    f.out.close();
+    if (f.received == f.chunkCount) {
+        if (f.hasHash && !f.verified) {
+            f.verifying = true;
+            f.verifyOffset = 0;
+            f.hasher.emplace();
+            f.hasher->update(std::span<const uint8_t>{});  // initialize the hash state
+            f.verifyIn.close();
+        } else {
+            remoteflash::log::info("file transfer: %s complete (%llu bytes)\n", f.displayName.c_str(),
+                                   static_cast<unsigned long long>(f.fileSize));
+        }
+    }
+    (void)files;
+    (void)key;
 }
 
 static FileOpResult handleFileMetaImpl(IncomingFileMap& files, UploadOwner owner, std::span<const uint8_t> p,
-                                       bool strictContract) {
+                                       bool strictContract, const std::filesystem::path* stagingDir = nullptr) {
     // The whole message, tag included: the shared parser reads the auth
     // prefix, the ids, the name and the optional target directory.
     FileOpResult result;
@@ -221,6 +248,9 @@ static FileOpResult handleFileMetaImpl(IncomingFileMap& files, UploadOwner owner
     if (!parseFileMeta(p, meta))
         return result;
     result.fileId = meta.fileId;
+    const bool staged = (meta.flags & kFileMetaFlagClipboard) != 0;
+    if (staged != (stagingDir != nullptr) || (staged && !meta.dir.empty()))
+        return result;
     const uint32_t chunkCount = meta.chunkCount;
     const uint64_t fileSize = meta.fileSize;
     if (fileSize > 64ull * 1024 * 1024 * 1024)
@@ -234,10 +264,18 @@ static FileOpResult handleFileMetaImpl(IncomingFileMap& files, UploadOwner owner
     // receive directory or in a directory the client picked. The directory
     // has to exist and has to be a directory, and it is resolved as the
     // session user so that a SYSTEM host cannot be pointed at a path the
-    // console user may not reach.
+    // console user may not reach. Clipboard staging is host-chosen private
+    // storage and never follows client-supplied paths.
     std::filesystem::path targetDir;
     std::string targetDirKey;
-    if (!meta.dir.empty()) {
+    if (staged) {
+        targetDir = *stagingDir;
+        targetDirKey = "@clipboard:" + utf8Path(targetDir);
+        std::error_code ec;
+        std::filesystem::create_directories(targetDir, ec);
+        if (ec || !std::filesystem::is_directory(targetDir, ec) || ec)
+            return result;
+    } else if (!meta.dir.empty()) {
         const FilePathResult resolved = resolveHostPath(meta.dir);
         if (resolved.status != FilePathStatus::Ok)
             return result;
@@ -257,7 +295,8 @@ static FileOpResult handleFileMetaImpl(IncomingFileMap& files, UploadOwner owner
         // The target directory belongs to the identity of the upload: the
         // same file id in another directory is a different file.
         const bool same = f.chunkCount == chunkCount && f.fileSize == fileSize && f.displayName == name &&
-                          f.targetDir == targetDirKey;
+                          f.targetDir == targetDirKey && f.flags == meta.flags && f.hasHash == meta.hasHash &&
+                          (!meta.hasHash || f.hash == meta.hash);
         const bool owned = f.owner == owner;
         if (strictContract && (!same || !owned)) {
             // A conflicting declaration for an existing owner/fileId must not
@@ -293,13 +332,24 @@ static FileOpResult handleFileMetaImpl(IncomingFileMap& files, UploadOwner owner
     f.bitmap.resize((chunkCount + 63) / 64, 0);
     f.displayName = name;
     f.targetDir = targetDirKey;
+    f.flags = meta.flags;
+    f.hasHash = meta.hasHash;
+    f.hash = meta.hash;
     f.lastTouchedUs = nowUs();
-    // The directory lookup, dedupe probing and open all happen as the session
-    // user; the later chunk writes go through the already-open handle.
-    UserImpersonation imp;
-    const std::filesystem::path path = dedupePath(targetDir.empty() ? receiveDir(imp.token()) : targetDir, name);
+    std::filesystem::path path;
+    if (staged) {
+        path = targetDir / ("clip-" + std::to_string(result.fileId) + ".bin");
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        f.out.open(path, std::ios::binary | std::ios::out | std::ios::trunc);
+    } else {
+        // The directory lookup, dedupe probing and open all happen as the session
+        // user; the later chunk writes go through the already-open handle.
+        UserImpersonation imp;
+        path = dedupePath(targetDir.empty() ? receiveDir(imp.token()) : targetDir, name);
+        f.out.open(path, std::ios::binary | std::ios::out | std::ios::trunc);
+    }
     f.path = path;
-    f.out.open(path, std::ios::binary | std::ios::out | std::ios::trunc);
     if (!f.out)
         return result;
     if (fileSize > 0) {
@@ -311,8 +361,17 @@ static FileOpResult handleFileMetaImpl(IncomingFileMap& files, UploadOwner owner
                            reinterpret_cast<const char*>(path.filename().u8string().c_str()));
     files[key] = std::move(f);
     if (chunkCount == 0) {
-        files[key].out.close();
-        remoteflash::log::info("file transfer: %s complete (empty file)\n", name.c_str());
+        IncomingFile& created = files[key];
+        if (created.hasHash && !created.verified) {
+            created.out.close();
+            created.verifying = true;
+            created.verifyOffset = 0;
+            created.hasher.emplace();
+            created.hasher->update(std::span<const uint8_t>{});
+        } else {
+            created.out.close();
+            remoteflash::log::info("file transfer: %s complete (empty file)\n", name.c_str());
+        }
     }
     result.status = FileStatus::Accepted;
     return result;
@@ -324,6 +383,11 @@ FileOpResult handleFileMeta(IncomingFileMap& files, UploadOwner owner, std::span
 
 FileOpResult handleFileMetaStrict(IncomingFileMap& files, UploadOwner owner, std::span<const uint8_t> p) {
     return handleFileMetaImpl(files, owner, p, true);
+}
+
+FileOpResult handleFileMetaStaged(IncomingFileMap& files, UploadOwner owner, std::span<const uint8_t> p,
+                                  const std::filesystem::path& stagingDir) {
+    return handleFileMetaImpl(files, owner, p, true, &stagingDir);
 }
 
 FileOpResult handleFileChunk(IncomingFileMap& files, UploadOwner owner, std::span<const uint8_t> p) {
@@ -374,12 +438,210 @@ FileOpResult handleFileChunk(IncomingFileMap& files, UploadOwner owner, std::spa
     ++f.received;
     f.lastTouchedUs = nowUs();
     if (f.received == f.chunkCount) {
-        f.out.close();
-        remoteflash::log::info("file transfer: %s complete (%llu bytes)\n", f.displayName.c_str(),
-                               static_cast<unsigned long long>(f.fileSize));
+        const FileKey key{owner, result.fileId};
+        finishIncomingFile(files, key, f);
     }
     result.status = FileStatus::Accepted;
     return result;
+}
+
+bool verifyIncomingFile(IncomingFile& file, size_t budget, bool& done, bool& matched) {
+    done = false;
+    matched = false;
+    if (!file.verifying)
+        return false;
+    if (!file.verifyIn.is_open()) {
+        if (file.flags & kFileMetaFlagClipboard) {
+            file.verifyIn.open(file.path, std::ios::binary);
+        } else {
+            UserImpersonation imp;
+            if (!imp.ok()) {
+                file.verifying = false;
+                done = true;
+                matched = false;
+                return true;
+            }
+            file.verifyIn.open(file.path, std::ios::binary);
+        }
+        if (!file.verifyIn) {
+            file.verifying = false;
+            done = true;
+            matched = false;
+            return true;
+        }
+    }
+    if (!file.hasher)
+        file.hasher.emplace();
+    std::vector<uint8_t> buffer(std::min<size_t>(budget, 256 * 1024));
+    size_t left = budget;
+    while (left > 0) {
+        const size_t want = std::min(left, buffer.size());
+        file.verifyIn.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(want));
+        const size_t got = static_cast<size_t>(file.verifyIn.gcount());
+        if (got > 0) {
+            file.hasher->update({buffer.data(), got});
+            file.verifyOffset += got;
+            left -= got;
+        }
+        if (got < want) {
+            break;
+        }
+    }
+    if (file.verifyIn.eof() || file.verifyOffset >= file.fileSize) {
+        file.verifyIn.close();
+        file.verifying = false;
+        done = true;
+        matched = file.verifyOffset == file.fileSize && file.hasher->finish() == file.hash;
+        file.verified = matched;
+    }
+    return true;
+}
+
+bool saveIncomingFiles(const IncomingFileMap& files, const std::string& path) {
+    if (path.empty())
+        return false;
+    const std::string temp = path + ".tmp";
+    std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+    if (!out)
+        return false;
+    const char magic[8] = {'R', 'F', 'U', 'P', '0', '0', '0', '1'};
+    out.write(magic, sizeof(magic));
+    uint32_t count = 0;
+    for (const auto& [key, f] : files) {
+        if (key.owner.bySession || (f.flags & kFileMetaFlagClipboard))
+            continue;
+        ++count;
+    }
+    out.write(reinterpret_cast<const char*>(&count), sizeof(count));
+    auto writeString = [&](const std::string& s) {
+        const uint32_t len = static_cast<uint32_t>(s.size());
+        out.write(reinterpret_cast<const char*>(&len), sizeof(len));
+        out.write(s.data(), static_cast<std::streamsize>(s.size()));
+    };
+    for (const auto& [key, f] : files) {
+        if (key.owner.bySession || (f.flags & kFileMetaFlagClipboard))
+            continue;
+        const uint64_t ownerId = key.owner.id;
+        out.write(reinterpret_cast<const char*>(&ownerId), sizeof(ownerId));
+        out.write(reinterpret_cast<const char*>(&key.fileId), sizeof(key.fileId));
+        out.write(reinterpret_cast<const char*>(&f.chunkCount), sizeof(f.chunkCount));
+        out.write(reinterpret_cast<const char*>(&f.fileSize), sizeof(f.fileSize));
+        out.write(reinterpret_cast<const char*>(&f.received), sizeof(f.received));
+        out.write(reinterpret_cast<const char*>(&f.flags), sizeof(f.flags));
+        const uint8_t hasHash = f.hasHash ? 1 : 0;
+        out.write(reinterpret_cast<const char*>(&hasHash), sizeof(hasHash));
+        if (f.hasHash)
+            out.write(reinterpret_cast<const char*>(f.hash.data()), f.hash.size());
+        writeString(f.displayName);
+        writeString(f.targetDir);
+        writeString(utf8Path(f.path));
+        const uint32_t bitmapBytes = static_cast<uint32_t>(f.bitmap.size() * sizeof(uint64_t));
+        out.write(reinterpret_cast<const char*>(&bitmapBytes), sizeof(bitmapBytes));
+        if (!f.bitmap.empty())
+            out.write(reinterpret_cast<const char*>(f.bitmap.data()),
+                      static_cast<std::streamsize>(f.bitmap.size() * sizeof(uint64_t)));
+    }
+    out.flush();
+    if (!out.good()) {
+        out.close();
+        std::error_code ec;
+        std::filesystem::remove(temp, ec);
+        return false;
+    }
+    out.close();
+    std::error_code ec;
+    std::filesystem::rename(temp, path, ec);
+    if (ec) {
+        std::error_code copyEc;
+        std::filesystem::copy_file(temp, path, std::filesystem::copy_options::overwrite_existing, copyEc);
+        std::filesystem::remove(temp, ec);
+        if (copyEc)
+            return false;
+    }
+    return true;
+}
+
+bool loadIncomingFiles(IncomingFileMap& files, const std::string& path, uint64_t nowUs) {
+    if (path.empty())
+        return false;
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        return true;  // no persisted state yet
+    char magic[8]{};
+    in.read(magic, sizeof(magic));
+    if (!in || std::memcmp(magic, "RFUP0001", 8) != 0)
+        return false;
+    uint32_t count = 0;
+    in.read(reinterpret_cast<char*>(&count), sizeof(count));
+    if (!in || count > 4096)
+        return false;
+    auto readString = [&](std::string& s) {
+        uint32_t len = 0;
+        in.read(reinterpret_cast<char*>(&len), sizeof(len));
+        if (!in || len > 1024 * 1024)
+            return false;
+        s.resize(len);
+        if (len)
+            in.read(s.data(), static_cast<std::streamsize>(len));
+        return in.good();
+    };
+    for (uint32_t i = 0; i < count; ++i) {
+        uint64_t ownerId = 0;
+        uint32_t fileId = 0;
+        IncomingFile f;
+        f.owner.bySession = false;
+        in.read(reinterpret_cast<char*>(&ownerId), sizeof(ownerId));
+        in.read(reinterpret_cast<char*>(&fileId), sizeof(fileId));
+        in.read(reinterpret_cast<char*>(&f.chunkCount), sizeof(f.chunkCount));
+        in.read(reinterpret_cast<char*>(&f.fileSize), sizeof(f.fileSize));
+        in.read(reinterpret_cast<char*>(&f.received), sizeof(f.received));
+        in.read(reinterpret_cast<char*>(&f.flags), sizeof(f.flags));
+        uint8_t hasHash = 0;
+        in.read(reinterpret_cast<char*>(&hasHash), sizeof(hasHash));
+        if (!in)
+            return false;
+        f.hasHash = hasHash != 0;
+        if (f.hasHash)
+            in.read(reinterpret_cast<char*>(f.hash.data()), f.hash.size());
+        std::string pathUtf8;
+        if (!readString(f.displayName) || !readString(f.targetDir) || !readString(pathUtf8) || !in)
+            return false;
+        uint32_t bitmapBytes = 0;
+        in.read(reinterpret_cast<char*>(&bitmapBytes), sizeof(bitmapBytes));
+        if (!in || bitmapBytes > 1u << 24 || bitmapBytes % sizeof(uint64_t) != 0)
+            return false;
+        f.bitmap.resize(bitmapBytes / sizeof(uint64_t));
+        if (bitmapBytes)
+            in.read(reinterpret_cast<char*>(f.bitmap.data()), static_cast<std::streamsize>(bitmapBytes));
+        if (!in || f.chunkCount > 0xffffffffu || f.received > f.chunkCount ||
+            (f.flags & kFileMetaFlagClipboard) || f.bitmap.size() != (f.chunkCount + 63) / 64)
+            continue;
+        const auto native = validatedHostNativePath(pathUtf8);
+        if (!native || pathUtf8.size() > kFilePathMax)
+            continue;
+        UserImpersonation imp;
+        if (!imp.ok())
+            continue;
+        std::error_code ec;
+        if (!std::filesystem::exists(*native, ec) || ec)
+            continue;
+        if (f.fileSize > 0 && std::filesystem::file_size(*native, ec) != f.fileSize)
+            continue;
+        f.owner.id = ownerId;
+        f.path = *native;
+        f.lastTouchedUs = nowUs;
+        f.retiredAtUs = nowUs;
+        if (f.received == f.chunkCount)
+            f.retiredAtUs = 0;
+        if (f.hasHash && !f.verified && f.received == f.chunkCount) {
+            f.verifying = true;
+            f.verifyOffset = 0;
+            f.hasher.emplace();
+            f.hasher->update(std::span<const uint8_t>{});
+        }
+        files[FileKey{f.owner, fileId}] = std::move(f);
+    }
+    return true;
 }
 
 void cancelIncomingFile(IncomingFileMap& files, UploadOwner owner, uint32_t fileId) {

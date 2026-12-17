@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Threading;
@@ -278,6 +279,13 @@ public sealed partial class SessionViewModel : ObservableObject
 
     internal DeviceConnectMode PendingConnectMode => _pendingConnectMode;
 
+    // Files-mode sessions keep file permissions but never advertise or use
+    // clipboard capabilities, so file browsing and clipboard auth stay
+    // isolated. Mirrors the native fileTransferOnly flag.
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(CanReadClipboard), nameof(CanWriteClipboard),
+        nameof(RestrictionText))]
+    private bool _fileOnlyMode;
+
     // Closing a tab that is still before rf_start: let ConnectAsync stop at its
     // next await instead of starting a session nobody is looking at.
     internal void CancelPendingConnect()
@@ -519,7 +527,10 @@ public sealed partial class SessionViewModel : ObservableObject
         OnPropertyChanged(nameof(RestrictionText));
         Session.SetVirtualDisplayWatchMode(value);
         if (value)
+        {
             CanSendSecureAttention = false;
+            Session.ClearClipboardFiles();
+        }
         if (!value)
         {
             CanSendSecureAttention = SessionConnected && Session.CanSendSecureAttention;
@@ -612,8 +623,8 @@ public sealed partial class SessionViewModel : ObservableObject
     public bool CanUseKeyboard => (EffectivePermissions & 1) != 0;
     public bool CanUseIme => (EffectivePermissions & 2) != 0;
     public bool CanUsePointer => (EffectivePermissions & 4) != 0;
-    public bool CanWriteClipboard => SyncClipboard && (EffectivePermissions & 8) != 0;
-    public bool CanReadClipboard => SyncClipboard && (EffectivePermissions & 16) != 0;
+    public bool CanWriteClipboard => SyncClipboard && !FileOnlyMode && (EffectivePermissions & 8) != 0;
+    public bool CanReadClipboard => SyncClipboard && !FileOnlyMode && (EffectivePermissions & 16) != 0;
     public bool CanSendFiles => (EffectivePermissions & 64) != 0;
     public bool CanBrowseFiles => (EffectivePermissions & 256) != 0;
     public bool CanModifyFiles => (EffectivePermissions & 512) != 0;
@@ -695,6 +706,8 @@ public sealed partial class SessionViewModel : ObservableObject
         OnPropertyChanged(nameof(CanReadClipboard));
         OnPropertyChanged(nameof(CanWriteClipboard));
         Session.SetClipboardSyncEnabled(value);
+        if (!value)
+            Session.ClearClipboardFiles();
         SaveSessionOptions();
     }
 
@@ -880,6 +893,10 @@ public sealed partial class SessionViewModel : ObservableObject
         var mode = _pendingConnectMode;
         _pendingConnectMode = DeviceConnectMode.Control;
         _pendingFileTransfer = mode == DeviceConnectMode.Files;
+        FileOnlyMode = mode == DeviceConnectMode.Files;
+        Session.SetFileTransferOnlyMode(FileOnlyMode);
+        if (FileOnlyMode)
+            Session.ClearClipboardFiles();
 
         var profile = new ConnectionProfile
         {
@@ -1430,8 +1447,23 @@ public sealed partial class SessionViewModel : ObservableObject
 
     public ClipboardUpdate? TakeRemoteClipboard() => CanReadClipboard ? Session.FetchClipboard() : null;
 
-    public int SendClipboard(ClipboardUpdate update) =>
-        CanWriteClipboard ? Session.PostClipboard(update.Mode, update.Data) : 0;
+    public int SendClipboard(ClipboardUpdate update)
+    {
+        if (!CanWriteClipboard)
+            return 0;
+        var result = Session.PostClipboard(update.Mode, update.Data);
+        if (result == 0 && update.Mode == ClipboardMode.Html && !string.IsNullOrEmpty(update.FallbackText))
+            result = Session.PostClipboard(ClipboardMode.Text, Encoding.UTF8.GetBytes(update.FallbackText));
+        return result;
+    }
+
+    public int SendLocalClipboardFiles() => CanWriteClipboard ? Session.PostLocalClipboardFiles() : 0;
+
+    public bool ApplyRemoteClipboardFiles(ClipboardUpdate update) =>
+        CanReadClipboard && OperatingSystem.IsWindows() && update.Mode == ClipboardMode.Files &&
+        Session.ApplyClipboardFiles(update.Clock, update.Data) == 1;
+
+    public void ClearClipboardFiles() => Session.ClearClipboardFiles();
 
     public void ReportClipboardResult(ClipboardUpdate update, bool applied) =>
         Session.ReportClipboardResult(update.Clock, applied);

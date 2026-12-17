@@ -6,8 +6,10 @@
 #include <cstring>
 
 #include "clipboard_sync.h"
+#include "file_access.h"
 #include "file_receiver.h"
 #include "host_network_impl.h"
+#include "common/state_dir.h"
 #include "media/media_backend.h"
 #include "monitor_list.h"
 #ifdef _WIN32
@@ -56,6 +58,24 @@ size_t SessionFileTransport::inFlight() const {
 namespace {
 constexpr uint64_t kFileAdmissionRetryUs = 300'000;
 constexpr uint64_t kFileAdmissionTimeoutUs = 5'000'000;
+constexpr uint32_t kClipPullIdHighBit = 0x80000000u;
+
+std::filesystem::path clipboardStagingDir() {
+    std::string base = remoteflash::state::file("clipboard-stage");
+    if (base.empty()) {
+        std::error_code ec;
+        return std::filesystem::temp_directory_path(ec) / "remoteflash-clipboard";
+    }
+    return nativePath(base);
+}
+
+std::string baseNameOf(const std::string& relative) {
+    const size_t slash = relative.find_last_of('/');
+    std::string name = slash == std::string::npos ? relative : relative.substr(slash + 1);
+    if (name.size() > kFileMetaMaxName)
+        name.resize(kFileMetaMaxName);
+    return name;
+}
 
 FileMetaContract uploadContract(const FileUploadPlan& plan) {
     FileMetaContract contract;
@@ -401,6 +421,8 @@ void HostNetwork::commitFileAdmission(const FileAdmission& admission) {
             return;
         }
         const FileOpResult result = handleFileMetaStrict(files, admission.owner, admission.request);
+        if (result.status == FileStatus::Accepted)
+            uploadStateDirty = true;
         if (result.status != FileStatus::Accepted) {
             sendUploadFeedback(*s, admission.transferId,
                                result.status == FileStatus::Failed ? FileStatus::Failed : FileStatus::Rejected);
@@ -932,7 +954,11 @@ void HostNetwork::handleSessionOpen(HostPath& p, std::vector<uint8_t>& msg) {
         }
     }
     uint8_t reply[24];
-    const size_t n = buildSessionOpen(reply, hostCaps, s->hostAllow, request.nonce);
+    // Clipboard file transfer is not admitted through the managed file
+    // admission/quota path, so a managed host does not advertise it at all;
+    // text/PNG/HTML clipboard and ordinary file transfers are unchanged.
+    const uint32_t sessionHostCaps = managed ? (hostCaps & ~kCapClipFiles) : hostCaps;
+    const size_t n = buildSessionOpen(reply, sessionHostCaps, s->hostAllow, request.nonce);
     if (!n) {
         dropPath(p, "cannot build SessionOpen reply");
         return;
@@ -1029,6 +1055,7 @@ void HostNetwork::handleAllowUpdate(HostPath& p, std::vector<uint8_t>& msg) {
             cancelFileAdmissions(s->id, 0, uploads);
             closeUploadBatches(uploads, 3);
             closeIncomingFiles(files, uploads);
+            uploadStateDirty = true;
         }
         // Losing the browse permission closes the download handles and drops
         // the running listing of this session.
@@ -1132,6 +1159,7 @@ void HostNetwork::dispatchApp(HostPath& p, std::vector<uint8_t>& msg) {
         return;
     }
     case ReliableApp::ClipUpdate: handleClipUpdate(*s, msg); return;
+    case ReliableApp::ClipFileGet: handleClipFileGet(*s, msg); return;
     case ReliableApp::FileMeta: handleFileMessage(*s, msg, true); return;
     case ReliableApp::FileChunk: handleFileMessage(*s, msg, false); return;
     case ReliableApp::DirList: handleDirListMessage(*s, msg); return;
@@ -1192,22 +1220,69 @@ void HostNetwork::handleFileMessage(HostSession& s, std::vector<uint8_t>& msg, b
     }
     if (auth.senderAllowRev < s.clientAuthz.revision() || auth.receiverAllowRev < s.hostAllowRev) {
         r.status = FileStatus::Rejected;
-    } else if (!(effective(s) & kCapFileUpload)) {
-        r.status = FileStatus::Rejected;
     } else {
         const auto owner = uploadOwner(s.nonce, s.id);
-        const auto it = files.find(FileKey{owner, r.fileId});
+        const FileKey key{owner, r.fileId};
+        const auto it = files.find(key);
+        const bool known = it != files.end();
         FileMetaMsg header;
         FileChunkMsg chunk;
-        const bool known = it != files.end();
-        const auto maximum = policy.limits[ResourcePolicy::FileBytes];
+        bool isClip = false;
         if (meta) {
+            if (parseFileMeta(msg, header))
+                isClip = (header.flags & kFileMetaFlagClipboard) != 0;
+        } else {
+            if (known)
+                isClip = (it->second.flags & kFileMetaFlagClipboard) != 0;
+            else if (clipPulls.find(key) != clipPulls.end())
+                isClip = true;
+        }
+        const bool clipPermitted = !managed && (hostCaps & kCapClipFiles) &&
+                                   (s.clientAuthz.snapshot().caps & kCapClipFiles) &&
+                                   (effective(s) & kCapClipToHost);
+        const bool permitted = isClip ? clipPermitted : (effective(s) & kCapFileUpload) != 0;
+        const auto maximum = policy.limits[ResourcePolicy::FileBytes];
+        if (!permitted) {
+            r.status = FileStatus::Rejected;
+        } else if (isClip) {
+            if (meta) {
+                const auto pull = clipPulls.find(key);
+                const uint64_t expectedChunks =
+                    header.fileSize == 0 ? 0 : (header.fileSize + kFileChunkSize - 1) / kFileChunkSize;
+                if (!parseFileMeta(msg, header) || !(header.flags & kFileMetaFlagClipboard) || !header.dir.empty() ||
+                    pull == clipPulls.end() || header.fileSize != pull->second.fileSize ||
+                    header.chunkCount != expectedChunks || header.fileSize > maximum ||
+                    !fileBudget.permits(policy, s.batchBytes, known ? 0 : header.fileSize)) {
+                    r.status = FileStatus::Rejected;
+                } else {
+                    r = handleFileMetaStaged(files, owner, msg, clipboardStagingDir());
+                    if (r.status == FileStatus::Accepted) {
+                        pull->second.startedUs = nowUs();
+                        uploadStateDirty = true;
+                        const auto fit = files.find(key);
+                        if (fit != files.end() && fit->second.chunkCount == 0 && !fit->second.verifying)
+                            completeClipPull(key, fit->second);
+                    }
+                }
+            } else {
+                r = handleFileChunk(files, owner, msg);
+                if (r.status == FileStatus::Accepted) {
+                    uploadStateDirty = true;
+                    const auto fit = files.find(key);
+                    if (fit != files.end() && fit->second.received == fit->second.chunkCount &&
+                        (!fit->second.hasHash || fit->second.verified))
+                        completeClipPull(key, fit->second);
+                }
+            }
+        } else if (meta) {
             if (!managed) {
                 if (parseFileMeta(msg, header) && header.fileSize <= maximum &&
-                    fileBudget.permits(policy, s.batchBytes, known ? 0 : header.fileSize))
+                    fileBudget.permits(policy, s.batchBytes, known ? 0 : header.fileSize)) {
                     r = handleFileMeta(files, owner, msg);
+                    if (r.status == FileStatus::Accepted)
+                        uploadStateDirty = true;
+                }
             } else {
-                const FileKey key{owner, r.fileId};
                 const FileUploadPlan plan = inspectFileMeta(files, owner, msg);
                 const FileMetaContract contract = uploadContract(plan);
                 if (!plan.ok || plan.fileSize > maximum) {
@@ -1228,6 +1303,8 @@ void HostNetwork::handleFileMessage(HostSession& s, std::vector<uint8_t>& msg, b
                         r = handleFileMetaStrict(files, owner, msg);
                         if (r.status != FileStatus::Accepted)
                             closeUploadBatch(key, 4);
+                        else
+                            uploadStateDirty = true;
                     }
                 } else if (FileAdmission* pending = findFileAdmission(0, s.id, owner, r.fileId)) {
                     if (pending->contract != contract || pending->declared != plan.declared ||
@@ -1246,8 +1323,9 @@ void HostNetwork::handleFileMessage(HostSession& s, std::vector<uint8_t>& msg, b
             }
         } else if (!managed) {
             r = handleFileChunk(files, owner, msg);
+            if (r.status == FileStatus::Accepted)
+                uploadStateDirty = true;
         } else {
-            const FileKey key{owner, r.fileId};
             const auto batch = uploadBatches.find(key);
             if (!known || batch == uploadBatches.end() || it->second.retiredAtUs != 0 ||
                 !matchesUploadContract(it->second, batch->second.contract) || it->second.fileSize > maximum ||
@@ -1277,9 +1355,12 @@ void HostNetwork::handleFileMessage(HostSession& s, std::vector<uint8_t>& msg, b
                     }
                     r = handleFileChunk(files, owner, msg);
                     if (r.status == FileStatus::Accepted && !duplicate) {
+                        uploadStateDirty = true;
                         const auto fit = files.find(key);
                         const bool complete = fit != files.end() && fit->second.received == fit->second.chunkCount;
                         progressUploadBatch(key, chunk.data.size(), complete);
+                        if (fit != files.end() && complete && fit->second.hasHash && fit->second.verified)
+                            sendFileVerifyResult(s, key.fileId, FileVerifyStatus::Ok);
                     } else if (r.status == FileStatus::Failed) {
                         closeUploadBatch(key, 4);
                     }
@@ -1293,8 +1374,13 @@ void HostNetwork::handleFileMessage(HostSession& s, std::vector<uint8_t>& msg, b
     const size_t n = buildFileResult(out, r.fileId, r.part, r.status);
     if (n)
         s.activePath->ch.rtx.queue({out, n});
-    if (meta && r.status == FileStatus::Accepted)
+    if (meta && r.status == FileStatus::Accepted) {
         queueFileResume(s, r.fileId);
+        const auto fit = files.find(FileKey{uploadOwner(s.nonce, s.id), r.fileId});
+        if (fit != files.end() && fit->second.received == fit->second.chunkCount && fit->second.hasHash &&
+            fit->second.verified && !(fit->second.flags & kFileMetaFlagClipboard))
+            sendFileVerifyResult(s, r.fileId, FileVerifyStatus::Ok);
+    }
 }
 
 // Tells the client which chunks are already on disk. Older clients ignore it
@@ -1423,7 +1509,8 @@ void HostNetwork::handleFileCtlMessage(HostSession& s, std::vector<uint8_t>& msg
         cancelFileAdmission(1, s.id, UploadOwner{}, ctl.transferId))
         return;
     if (browser.hasDownload(s.id, ctl.transferId)) {
-        if (!(effective(s) & kCapFileBrowse))
+        const uint32_t need = browser.isClipboardDownload(s.id, ctl.transferId) ? kCapClipFromHost : kCapFileBrowse;
+        if (!(effective(s) & need))
             return;
         if (ctl.action == static_cast<uint8_t>(FileCtlAction::Cancel))
             closeDownloadBatch(s.id, ctl.transferId, 3);
@@ -1432,12 +1519,20 @@ void HostNetwork::handleFileCtlMessage(HostSession& s, std::vector<uint8_t>& msg
     }
     if (ctl.action != static_cast<uint8_t>(FileCtlAction::Cancel))
         return;  // uploads only support a cancel
-    if (!(effective(s) & kCapFileUpload))
-        return;
     const UploadOwner owner = uploadOwner(s.nonce, s.id);
+    const auto fit = files.find(FileKey{owner, ctl.transferId});
+    const bool clipStaging = fit != files.end() && (fit->second.flags & kFileMetaFlagClipboard) != 0;
+    if (!(effective(s) & (clipStaging ? kCapClipToHost : kCapFileUpload)))
+        return;
+    if (auto ctx = clipPulls.find(FileKey{owner, ctl.transferId}); ctx != clipPulls.end()) {
+        if (ctx->second.bridge)
+            ctx->second.bridge->fail(ctx->second.index);
+        clipPulls.erase(ctx);
+    }
     cancelFileAdmission(0, s.id, owner, ctl.transferId);
     closeUploadBatch({owner, ctl.transferId}, 3);
     cancelIncomingFile(files, owner, ctl.transferId);
+    uploadStateDirty = true;
 }
 
 void HostNetwork::handleFileOpMessage(HostSession& s, std::vector<uint8_t>& msg) {
@@ -1463,6 +1558,51 @@ void HostNetwork::invalidateClipAuth(HostSession& s) {
     if (s.clipAuthToken)
         s.clipAuthToken->store(false, std::memory_order_relaxed);
     s.clipAuthToken = std::make_shared<std::atomic<bool>>(true);
+    revokeClipboardFilesForSession(s.id, true);
+}
+
+bool HostNetwork::validClipFilePermission(const HostSession& s, uint8_t mode) const {
+    if (mode == static_cast<uint8_t>(ClipMode::Png))
+        return (s.clientAuthz.snapshot().caps & kCapClipPng) != 0;
+    if (mode == static_cast<uint8_t>(ClipMode::Files))
+        return !managed && (hostCaps & kCapClipFiles) && (s.clientAuthz.snapshot().caps & kCapClipFiles);
+    if (mode == static_cast<uint8_t>(ClipMode::Html))
+        return (hostCaps & kCapClipHtml) && (s.clientAuthz.snapshot().caps & kCapClipHtml);
+    return true;
+}
+
+void HostNetwork::revokeClipboardFilesForSession(uint64_t sessionId, bool revokeAuth) {
+    (void)revokeAuth;
+    if (HostSession* s = sessionById(sessionId); s && s->clipFileBridge) {
+        s->clipFileBridge->cancelAll();
+        s->clipFileBridge.reset();
+    }
+    std::string staging;
+    for (auto it = clipPulls.begin(); it != clipPulls.end();) {
+        if (it->second.sessionId == sessionId) {
+            if (it->second.bridge)
+                it->second.bridge->fail(it->second.index);
+            if (staging.empty())
+                staging = utf8Path(clipboardStagingDir());
+            it = clipPulls.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    {
+        std::lock_guard lk(clip.m);
+        if (clip.activeFileBridge && clip.activeFileSessionId == sessionId) {
+            clip.activeFileBridge->cancelAll();
+            clip.activeFileBridge.reset();
+            clip.activeFileSessionId = 0;
+            clip.appliedSourceSessionId = 0;
+            clip.appliedMode = static_cast<uint8_t>(ClipMode::Clear);
+            clip.clearRemoteFiles = true;
+        } else if (clip.appliedMode == static_cast<uint8_t>(ClipMode::Files) &&
+                   clip.appliedSourceSessionId == sessionId) {
+            clip.clearRemoteFiles = true;
+        }
+    }
 }
 
 void HostNetwork::handleClipUpdate(HostSession& s, std::vector<uint8_t>& msg) {
@@ -1472,7 +1612,8 @@ void HostNetwork::handleClipUpdate(HostSession& s, std::vector<uint8_t>& msg) {
     ClipStatus status = ClipStatus::Applied;
     bool apply = true;
     const bool png = update.mode == static_cast<uint8_t>(ClipMode::Png);
-    const bool permitted = (effective(s) & kCapClipToHost) && (!png || (s.clientAuthz.snapshot().caps & kCapClipPng));
+    const bool filesMode = update.mode == static_cast<uint8_t>(ClipMode::Files);
+    const bool permitted = (effective(s) & kCapClipToHost) && validClipFilePermission(s, update.mode);
     switch (classifyClipAuth(update.auth, s.clientAuthz.revision(), s.hostAllowRev, permitted)) {
     case ClipAuthVerdict::Future: stashFuture(s, msg, nowUs()); return;
     case ClipAuthVerdict::Stale:
@@ -1516,13 +1657,25 @@ void HostNetwork::handleClipUpdate(HostSession& s, std::vector<uint8_t>& msg) {
             s.clipPngRx.reset();
             data.assign(reinterpret_cast<const char*>(update.data.data()), update.data.size());
         }
+        std::shared_ptr<ClipFileBridge> bridge;
+        if (filesMode) {
+            if (update.files.empty())
+                return;
+            if (s.clipFileBridge)
+                s.clipFileBridge->cancelAll();
+            bridge = std::make_shared<ClipFileBridge>(update.clock, s.clipAuthToken, update.files);
+            s.clipFileBridge = bridge;
+        } else if (s.clipFileBridge) {
+            s.clipFileBridge->cancelAll();
+            s.clipFileBridge.reset();
+        }
         s.clipClock.observeRemote(update.clock);
         s.currentClipClock = update.clock;
         s.currentClipOrigin = ClipOrigin::Client;
         s.currentClipStatus = static_cast<uint8_t>(ClipStatus::Applied);
         s.currentClipPending = true;
         std::lock_guard lk(clip.m);
-        clip.incoming.push_back({s.id, update.clock, update.mode, std::move(data), s.clipAuthToken});
+        clip.incoming.push_back({s.id, update.clock, update.mode, std::move(data), s.clipAuthToken, bridge});
         while (clip.incoming.size() > 8)
             clip.incoming.pop_front();
         remoteflash::log::info("clipboard: received from session %llu clock %llu mode %u (%zu bytes)\n",
@@ -1542,28 +1695,77 @@ void HostNetwork::queueClipResult(HostSession& s, uint64_t clock, ClipStatus sta
         s.activePath->ch.rtx.queue({m, n});
 }
 
-void HostNetwork::publishClipToSession(HostSession& s, uint8_t mode, const std::string& data) {
+void HostNetwork::publishClipToSession(HostSession& s, uint8_t mode, const std::string& data,
+                                       const std::vector<std::string>* filePaths, const std::string& html) {
     if (!s.activePath || !(effective(s) & kCapClipFromHost))
         return;
-    const bool png = mode == static_cast<uint8_t>(ClipMode::Png);
+    const bool peerHtml = (hostCaps & kCapClipHtml) && (s.clientAuthz.snapshot().caps & kCapClipHtml);
+    uint8_t outMode = mode;
+    std::string outData = data;
+    if (mode == static_cast<uint8_t>(ClipMode::Text) && !html.empty() && peerHtml) {
+        std::vector<uint8_t> encoded(kClipTextMaxBytes);
+        const size_t len = buildClipHtmlPayload(encoded, data, html);
+        if (len) {
+            outMode = static_cast<uint8_t>(ClipMode::Html);
+            outData.assign(reinterpret_cast<const char*>(encoded.data()), len);
+        }
+    } else if (mode == static_cast<uint8_t>(ClipMode::Html)) {
+        std::string plainText;
+        std::string richHtml;
+        if (!parseClipHtmlPayload({reinterpret_cast<const uint8_t*>(data.data()), data.size()}, plainText, richHtml))
+            return;
+        if (!peerHtml) {
+            // An older client keeps receiving the plain text instead of an
+            // unknown clipboard mode.
+            outMode = static_cast<uint8_t>(ClipMode::Text);
+            outData = plainText;
+        }
+    }
+    const bool png = outMode == static_cast<uint8_t>(ClipMode::Png);
+    const bool sendFiles = outMode == static_cast<uint8_t>(ClipMode::Files);
     if (png &&
-        (!(s.clientAuthz.snapshot().caps & kCapClipPng) || data.size() > kClipPngMaxBytes || !isClipboardPng(data)))
+        (!(s.clientAuthz.snapshot().caps & kCapClipPng) || outData.size() > kClipPngMaxBytes || !isClipboardPng(outData)))
         return;
+    if (sendFiles) {
+        if (managed || !(hostCaps & kCapClipFiles) || !(s.clientAuthz.snapshot().caps & kCapClipFiles) ||
+            !filePaths)
+            return;
+        std::vector<ClipFileDesc> descriptors;
+        if (!parseClipFileList({reinterpret_cast<const uint8_t*>(outData.data()), outData.size()}, descriptors) ||
+            descriptors.size() != filePaths->size())
+            return;
+        s.clipFileDescriptors = std::move(descriptors);
+        s.clipFilePaths = *filePaths;
+    } else {
+        s.clipFileClock = 0;
+        s.clipFileDescriptors.clear();
+        s.clipFilePaths.clear();
+    }
     const uint64_t clock = s.clipClock.publish();
+    if (sendFiles)
+        s.clipFileClock = clock;
     s.currentClipClock = clock;
     s.currentClipOrigin = ClipOrigin::Host;
     s.currentClipStatus = static_cast<uint8_t>(ClipStatus::Applied);
     const AllowAuth auth{s.hostAllowRev, s.clientAuthz.revision()};
     s.clipPngTx.reset();
     if (png) {
-        s.clipPngTx.begin(clock, auth, data);
+        s.clipPngTx.begin(clock, auth, outData);
         return;
     }
-    std::vector<uint8_t> m(1 + kAllowAuthSize + 8 + 1 + data.size());
-    const size_t n = buildClipUpdate(m, auth, clock, static_cast<ClipMode>(mode),
-                                     {reinterpret_cast<const uint8_t*>(data.data()), data.size()});
+    std::vector<uint8_t> m(1 + kAllowAuthSize + 8 + 1 + outData.size());
+    const size_t n = buildClipUpdate(m, auth, clock, static_cast<ClipMode>(outMode),
+                                     {reinterpret_cast<const uint8_t*>(outData.data()), outData.size()});
     if (n)
         s.activePath->ch.rtx.queue(std::span<const uint8_t>(m.data(), n));
+}
+
+void HostNetwork::publishClipFiles(const LocalClip& item) {
+    if (item.mode != static_cast<uint8_t>(ClipMode::Files) || item.files.empty() ||
+        item.filePaths.size() != item.files.size())
+        return;
+    for (auto& s : sessions)
+        publishClipToSession(*s, item.mode, item.data, &item.filePaths);
 }
 
 void HostNetwork::pumpClipboard() {
@@ -1578,8 +1780,12 @@ void HostNetwork::pumpClipboard() {
             item = std::move(clip.outgoing.front());
             clip.outgoing.pop_front();
         }
-        for (auto& s : sessions)
-            publishClipToSession(*s, item.mode, item.data);
+        if (item.mode == static_cast<uint8_t>(ClipMode::Files))
+            publishClipFiles(item);
+        else {
+            for (auto& s : sessions)
+                publishClipToSession(*s, item.mode, item.data, nullptr, item.html);
+        }
     }
     for (;;) {
         ClipApplyResult result;
@@ -1596,8 +1802,15 @@ void HostNetwork::pumpClipboard() {
                 origin->currentClipStatus = result.status;
             }
             queueClipResult(*origin, result.clock, static_cast<ClipStatus>(result.status));
+            if (result.mode == static_cast<uint8_t>(ClipMode::Files) &&
+                result.status != static_cast<uint8_t>(ClipStatus::Applied) && origin->clipFileBridge &&
+                origin->clipFileBridge->clock() == result.clock) {
+                origin->clipFileBridge->cancelAll();
+                origin->clipFileBridge.reset();
+            }
         }
-        if (result.status == static_cast<uint8_t>(ClipStatus::Applied)) {
+        if (result.status == static_cast<uint8_t>(ClipStatus::Applied) &&
+            result.mode != static_cast<uint8_t>(ClipMode::Files)) {
             for (auto& other : sessions) {
                 if (other->id != result.sessionId)
                     publishClipToSession(*other, result.mode, result.data);
@@ -1607,5 +1820,244 @@ void HostNetwork::pumpClipboard() {
     for (auto& s : sessions) {
         if (s->activePath && (effective(*s) & kCapClipFromHost))
             s->clipPngTx.pump(s->activePath->ch.rtx, {s->hostAllowRev, s->clientAuthz.revision()});
+    }
+    pumpClipboardFiles(nowUs());
+}
+
+void HostNetwork::handleClipFileGet(HostSession& s, std::vector<uint8_t>& msg) {
+    ClipFileGetMsg req;
+    if (!parseClipFileGet(msg, req))
+        return;
+    if (req.auth.senderAllowRev > s.clientAuthz.revision()) {
+        stashFuture(s, msg, nowUs());
+        return;
+    }
+    if (!s.activePath)
+        return;
+    SessionFileTransport tx(s, policy, fileBudget, *this);
+    const bool permitted = (effective(s) & kCapClipFromHost) &&
+                           validClipFilePermission(s, static_cast<uint8_t>(ClipMode::Files)) &&
+                           req.auth.senderAllowRev == s.clientAuthz.revision() &&
+                           req.auth.receiverAllowRev == s.hostAllowRev;
+    if (!permitted || req.clock == 0 || req.clock != s.clipFileClock ||
+        req.index >= s.clipFileDescriptors.size() || req.index >= s.clipFilePaths.size() ||
+        s.clipFileDescriptors[req.index].isDirectory()) {
+        browser.denyFileGet(s.id, req.transferId, tx);
+        return;
+    }
+    const ClipFileDesc& desc = s.clipFileDescriptors[req.index];
+    browser.onClipFileGet(s.id, req.transferId, s.clipFilePaths[req.index], desc.size,
+                          baseNameOf(desc.name), tx);
+}
+
+void HostNetwork::cleanupClipboardStaging() {
+    std::error_code ec;
+    std::filesystem::remove_all(clipboardStagingDir(), ec);
+    for (auto& [key, pull] : clipPulls) {
+        if (pull.bridge)
+            pull.bridge->fail(pull.index);
+    }
+    clipPulls.clear();
+    for (auto it = files.begin(); it != files.end();) {
+        if ((it->second.flags & kFileMetaFlagClipboard) != 0) {
+            if (it->second.out.is_open())
+                it->second.out.close();
+            it = files.erase(it);
+            uploadStateDirty = true;
+        } else {
+            ++it;
+        }
+    }
+}
+
+void HostNetwork::pumpClipboardFiles(uint64_t now) {
+    std::shared_ptr<ClipFileBridge> bridge;
+    uint64_t sid = 0;
+    {
+        std::lock_guard lk(clip.m);
+        bridge = clip.activeFileBridge;
+        sid = clip.activeFileSessionId;
+        if (bridge && !bridge->authorized()) {
+            clip.clearRemoteFiles = true;
+            clip.activeFileBridge.reset();
+            clip.activeFileSessionId = 0;
+            bridge->cancelAll();
+            bridge.reset();
+        }
+    }
+    if (bridge != lastPumpedClipBridge) {
+        // The previous remote clipboard file set is gone (local copy, new
+        // clipboard version, or session end): drop its staged files.
+        lastPumpedClipBridge = bridge;
+        cleanupClipboardStaging();
+    }
+    HostSession* s = sessionById(sid);
+    const bool allowed = !managed && s && s->activePath && (effective(*s) & kCapClipToHost) &&
+                         (s->clientAuthz.snapshot().caps & kCapClipFiles) && (hostCaps & kCapClipFiles);
+    if (bridge && allowed) {
+        size_t active = 0;
+        for (const auto& [key, pull] : clipPulls)
+            if (pull.sessionId == sid)
+                ++active;
+        while (active < 2) {
+            uint32_t index = 0;
+            if (!bridge->nextPending(index))
+                break;
+            if (index >= bridge->descriptors().size() || bridge->descriptors()[index].isDirectory() ||
+                bridge->descriptors()[index].size > policy.limits[ResourcePolicy::FileBytes] ||
+                !fileBudget.permits(policy, s->batchBytes, bridge->descriptors()[index].size)) {
+                bridge->fail(index);
+                continue;
+            }
+            uint32_t pullId = nextClipPullId++;
+            if (pullId < kClipPullIdHighBit || pullId == 0xffffffffu)
+                pullId = nextClipPullId = kClipPullIdHighBit + 1;
+            ClipFilePullMsg req;
+            req.auth = {s->hostAllowRev, s->clientAuthz.revision()};
+            req.transferId = pullId;
+            req.clock = bridge->clock();
+            req.index = index;
+            uint8_t buf[1 + kClipFileRequestBodySize];
+            const size_t n = buildClipFilePull(buf, req);
+            if (!n || !s->activePath->ch.rtx.queue({buf, n}))
+                break;
+            bridge->markActive(index, pullId);
+            ClipPull pull;
+            pull.sessionId = sid;
+            pull.clock = bridge->clock();
+            pull.index = index;
+            pull.bridge = bridge;
+            pull.displayName = baseNameOf(bridge->descriptors()[index].name);
+            pull.fileSize = bridge->descriptors()[index].size;
+            pull.startedUs = now;
+            clipPulls.emplace(FileKey{uploadOwner(s->nonce, s->id), pullId}, std::move(pull));
+            ++active;
+        }
+    } else if (bridge) {
+        uint32_t index = 0;
+        while (bridge->nextPending(index))
+            bridge->fail(index);
+    }
+    for (auto it = clipPulls.begin(); it != clipPulls.end();) {
+        const auto fit = files.find(it->first);
+        const bool timedOut =
+            fit == files.end() ? now - it->second.startedUs > 30'000'000
+                               : now - fit->second.lastTouchedUs > 30'000'000;
+        if (timedOut) {
+            if (it->second.bridge)
+                it->second.bridge->fail(it->second.index);
+            cancelIncomingFile(files, it->first.owner, it->first.fileId);
+            it = clipPulls.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+void HostNetwork::sendFileVerifyResult(HostSession& s, uint32_t fileId, FileVerifyStatus status) {
+    if (!s.activePath) {
+        s.pendingVerifyResults.push(fileId, static_cast<uint8_t>(status));
+        return;
+    }
+    uint8_t out[16];
+    const size_t n = buildFileVerifyResult(out, fileId, status);
+    if (n && s.pendingVerifyResults.empty() && s.activePath->ch.rtx.queue({out, n}))
+        return;
+    s.pendingVerifyResults.push(fileId, static_cast<uint8_t>(status));
+}
+
+void HostNetwork::pumpFileVerifyResults() {
+    for (auto& s : sessions) {
+        if (!s->activePath || s->activePath->drop || s->pendingVerifyResults.empty())
+            continue;
+        while (!s->pendingVerifyResults.empty()) {
+            const auto item = s->pendingVerifyResults.front();
+            uint8_t out[16];
+            const size_t n = buildFileVerifyResult(out, item.fileId, static_cast<FileVerifyStatus>(item.status));
+            if (!n || !s->activePath->ch.rtx.queue({out, n}))
+                break;
+            s->pendingVerifyResults.pop_front();
+        }
+    }
+}
+
+void HostNetwork::completeClipPull(const FileKey& key, const IncomingFile& file) {
+    auto it = clipPulls.find(key);
+    if (it == clipPulls.end())
+        return;
+    if (it->second.bridge)
+        it->second.bridge->complete(it->second.index, utf8Path(file.path));
+    clipPulls.erase(it);
+}
+
+void HostNetwork::failClipPull(const FileKey& key) {
+    auto it = clipPulls.find(key);
+    if (it == clipPulls.end())
+        return;
+    if (it->second.bridge)
+        it->second.bridge->fail(it->second.index);
+    cancelIncomingFile(files, key.owner, key.fileId);
+    clipPulls.erase(it);
+}
+
+void HostNetwork::removeClipPull(const FileKey& key) {
+    clipPulls.erase(key);
+}
+
+void HostNetwork::pumpFileVerifications(uint64_t now) {
+    (void)now;
+    size_t seen = 0;
+    for (auto it = files.begin(); it != files.end();) {
+        if (!it->second.verifying) {
+            ++it;
+            continue;
+        }
+        if (seen >= 2)  // bound work per tick
+            break;
+        ++seen;
+        IncomingFile& f = it->second;
+        bool done = false;
+        bool matched = false;
+        verifyIncomingFile(f, 256 * 1024, done, matched);
+        if (!done) {
+            ++it;
+            continue;
+        }
+        HostSession* ownerSession = nullptr;
+        for (auto& s : sessions) {
+            if ((it->first.owner.bySession && s->id == it->first.owner.id) ||
+                (!it->first.owner.bySession && s->nonce == it->first.owner.id)) {
+                ownerSession = s.get();
+                break;
+            }
+        }
+        const FileKey key = it->first;
+        if (matched) {
+            remoteflash::log::info("file transfer: %s verified (%llu bytes)\n", f.displayName.c_str(),
+                                   static_cast<unsigned long long>(f.fileSize));
+            uploadStateDirty = true;
+            if (f.flags & kFileMetaFlagClipboard) {
+                completeClipPull(key, f);
+            } else if (ownerSession) {
+                sendFileVerifyResult(*ownerSession, key.fileId, FileVerifyStatus::Ok);
+            }
+            ++it;
+        } else {
+            remoteflash::log::warn("file transfer: %s failed hash verification\n", f.displayName.c_str());
+            if (f.flags & kFileMetaFlagClipboard) {
+                failClipPull(key);
+                it = files.begin();  // erase invalidated our iterator
+            } else {
+                if (ownerSession)
+                    sendFileVerifyResult(*ownerSession, key.fileId, FileVerifyStatus::Mismatch);
+                UserImpersonation imp;
+                if (imp.ok()) {
+                    std::error_code ec;
+                    std::filesystem::remove(f.path, ec);
+                }
+                it = files.erase(it);
+                uploadStateDirty = true;
+            }
+        }
     }
 }

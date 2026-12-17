@@ -103,6 +103,9 @@ internal static class NativeMethods
     internal static extern void rf_set_clipboard_sync_enabled(IntPtr handle, int enabled);
 
     [DllImport(Library)]
+    internal static extern void rf_set_file_transfer_only_mode(IntPtr handle, int enabled);
+
+    [DllImport(Library)]
     internal static extern int rf_fill_media_info_v2(IntPtr handle, [Out] long[] info, int count);
 
     [DllImport(Library)]
@@ -232,6 +235,18 @@ internal static class NativeMethods
 
     [DllImport(Library)]
     internal static extern void rf_report_clipboard_result(IntPtr handle, ulong clock, int applied);
+
+    [DllImport(Library)]
+    internal static extern int rf_post_local_clipboard_files(IntPtr handle);
+
+    [DllImport(Library)]
+    internal static extern int rf_apply_clipboard_html(IntPtr handle, byte[] data, int size);
+
+    [DllImport(Library)]
+    internal static extern int rf_apply_clipboard_files(IntPtr handle, ulong clock, byte[] data, int size);
+
+    [DllImport(Library)]
+    internal static extern void rf_clear_clipboard_files(IntPtr handle);
 
     [DllImport(Library)]
     internal static extern void rf_free_string(IntPtr text);

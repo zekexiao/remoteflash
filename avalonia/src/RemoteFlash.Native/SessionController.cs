@@ -328,6 +328,9 @@ public sealed class SessionController : IDisposable
     public void SetClipboardSyncEnabled(bool enabled) =>
         Guard(h => NativeMethods.rf_set_clipboard_sync_enabled(h, enabled ? 1 : 0));
 
+    public void SetFileTransferOnlyMode(bool enabled) =>
+        Guard(h => NativeMethods.rf_set_file_transfer_only_mode(h, enabled ? 1 : 0));
+
     public uint EffectiveAllow => _disposed || _handle == IntPtr.Zero ? 0 : NativeMethods.rf_effective_allow(_handle);
 
     // Host encoder/capture ceilings from MediaInfo. False until the host has
@@ -670,6 +673,30 @@ public sealed class SessionController : IDisposable
 
     public void ReportClipboardResult(ulong clock, bool applied) =>
         Guard(h => NativeMethods.rf_report_clipboard_result(h, clock, applied ? 1 : 0));
+
+    public int PostLocalClipboardFiles()
+    {
+        var handle = _handle;
+        return handle == IntPtr.Zero || _disposed ? 0 : NativeMethods.rf_post_local_clipboard_files(handle);
+    }
+
+    public int ApplyClipboardFiles(ulong clock, byte[] data)
+    {
+        var handle = _handle;
+        if (handle == IntPtr.Zero || _disposed || data.Length == 0)
+            return -1;
+        return NativeMethods.rf_apply_clipboard_files(handle, clock, data, data.Length);
+    }
+
+    public void ClearClipboardFiles() => Guard(NativeMethods.rf_clear_clipboard_files);
+
+    public int ApplyClipboardHtml(byte[] payload)
+    {
+        var handle = _handle;
+        return handle == IntPtr.Zero || _disposed || payload.Length == 0
+            ? -1
+            : NativeMethods.rf_apply_clipboard_html(handle, payload, payload.Length);
+    }
 
     private void Guard(Action<IntPtr> action)
     {

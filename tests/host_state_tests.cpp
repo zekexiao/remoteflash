@@ -25,6 +25,14 @@
 #include "state_dir.h"
 #include "video_send_queue.h"
 
+#ifdef _WIN32
+#include <objidl.h>
+#include <ole2.h>
+#include <shellapi.h>
+#include <shlobj.h>
+#include "remoteflash/win_file_clipboard.h"
+#endif
+
 using namespace remoteflash;
 
 namespace {
@@ -154,9 +162,13 @@ struct Clipboard {
     std::optional<LocalClip> local;
     std::string contents;
 
-    bool write(uint8_t mode, const std::string& text) {
-        if ((mode != static_cast<uint8_t>(ClipMode::Text) && mode != static_cast<uint8_t>(ClipMode::Png)) ||
+    bool write(uint8_t mode, const std::string& text,
+               const std::shared_ptr<remoteflash::ClipFileContentSource>& source = {}) {
+        if ((mode != static_cast<uint8_t>(ClipMode::Text) && mode != static_cast<uint8_t>(ClipMode::Png) &&
+             mode != static_cast<uint8_t>(ClipMode::Files)) ||
             text == "unavailable")
+            return false;
+        if (mode == static_cast<uint8_t>(ClipMode::Files) && !source)
             return false;
         contents = text;
         return true;
@@ -166,6 +178,7 @@ struct Clipboard {
         return true;
     }
     void remoteHandled() {}
+    void clearRemoteFiles() { contents.clear(); }
     std::optional<LocalClip> pollLocalChange() { return std::exchange(local, {}); }
     void finishPoll() { run = false; }
 };
@@ -204,7 +217,7 @@ void testClipboard() {
 
     const auto png = static_cast<uint8_t>(ClipMode::Png);
     const std::string binary("PNG\0data", 8);
-    clip.incoming = {{6, 11, png, binary}};
+    clip.incoming = {{6, 11, png, binary, nullptr}};
     board.local = LocalClip{png, binary};
     board.run = true;
     runClipboardWorker(clip, board, board.run, 2);
@@ -221,7 +234,7 @@ void testClipboard() {
     board.contents = "keep";
     auto revoked = std::make_shared<std::atomic<bool>>(true);
     revoked->store(false);
-    clip.incoming = {{6, 12, text, "must not land", revoked}};
+    clip.incoming = {{6, 12, text, "must not land", revoked, nullptr}};
     board.run = true;
     runClipboardWorker(clip, board, board.run, 2);
     CHECK(board.contents == "keep");
@@ -1488,6 +1501,314 @@ void testFileBrowserHeldBack() {
     CHECK(res.requestId == 21 && res.last && res.entries.size() == 1);
 }
 
+void testUploadHashAndPersistence() {
+    using namespace remoteflash;
+    const auto dir = makeTempDir();
+    const UploadOwner owner{42, false};
+    const std::string content(kFileChunkSize + 17, 'z');
+    const CryptoKey digest = fileHash(content);
+    FileMetaMsg meta;
+    meta.auth = {1, 1};
+    meta.fileId = 9;
+    meta.chunkCount = 2;
+    meta.fileSize = content.size();
+    meta.name = "persist.bin";
+    meta.hasHash = true;
+    meta.hash = digest;
+    IncomingFileMap files;
+    std::vector<uint8_t> metaBuf(1 + kFileMetaHeaderSize + meta.name.size() + 2 + 1 + kFileHashSize);
+    size_t n = buildFileMeta(metaBuf, meta);
+    CHECK(n != 0 && handleFileMetaStrict(files, owner, {metaBuf.data(), n}).status == FileStatus::Accepted);
+
+    auto sendChunk = [&](IncomingFileMap& map, uint32_t index, const std::string& data) {
+        FileChunkMsg chunk;
+        chunk.auth = {1, 1};
+        chunk.fileId = 9;
+        chunk.chunkIndex = index;
+        chunk.data = {reinterpret_cast<const uint8_t*>(data.data()), data.size()};
+        std::vector<uint8_t> buf(1 + kFileChunkHeaderSize + data.size());
+        const size_t len = buildFileChunk(buf, chunk);
+        CHECK(len != 0);
+        return handleFileChunk(map, owner, {buf.data(), len});
+    };
+    CHECK(sendChunk(files, 0, content.substr(0, kFileChunkSize)).status == FileStatus::Accepted);
+
+    // Persist the partial upload and a nonce-less session record; only the
+    // nonce-keyed record survives a host restart.
+    const auto statePath = (dir / "uploads.state").string();
+    const UploadOwner sessionOwner{77, true};
+    FileMetaMsg sessionMeta = meta;
+    sessionMeta.fileId = 10;
+    std::vector<uint8_t> sessionBuf(metaBuf.size());
+    CHECK(buildFileMeta(sessionBuf, sessionMeta) != 0);
+    CHECK(handleFileMetaStrict(files, sessionOwner, {sessionBuf.data(), sessionBuf.size()}).status ==
+          FileStatus::Accepted);
+    CHECK(saveIncomingFiles(files, statePath));
+
+    IncomingFileMap restored;
+    CHECK(loadIncomingFiles(restored, statePath, 1'000'000));
+    CHECK(restored.find(FileKey{sessionOwner, 10}) == restored.end());
+    const auto resumed = restored.find(FileKey{owner, 9});
+    CHECK(resumed != restored.end());
+    CHECK(resumed->second.received == 1 && resumed->second.hasHash && resumed->second.hash == digest &&
+          resumed->second.retiredAtUs == 1'000'000);
+    CHECK(handleFileMetaStrict(restored, owner, {metaBuf.data(), n}).status == FileStatus::Accepted);
+    CHECK(sendChunk(restored, 1, content.substr(kFileChunkSize)).status == FileStatus::Accepted);
+    IncomingFile& f = restored.find(FileKey{owner, 9})->second;
+    CHECK(f.received == 2 && f.verifying && f.out.is_open() == false);
+    bool done = false;
+    bool matched = false;
+    while (!done)
+        CHECK(verifyIncomingFile(f, 64 * 1024, done, matched));
+    CHECK(done && matched && f.verified);
+
+    // A mismatching declared hash reports failure instead of success.
+    FileMetaMsg bad = meta;
+    bad.fileId = 11;
+    bad.fileSize = kFileChunkSize;
+    bad.chunkCount = 1;
+    bad.hash[0] ^= 0xFF;
+    std::vector<uint8_t> badBuf(metaBuf.size());
+    CHECK(buildFileMeta(badBuf, bad) != 0);
+    IncomingFileMap badFiles;
+    CHECK(handleFileMetaStrict(badFiles, owner, {badBuf.data(), badBuf.size()}).status == FileStatus::Accepted);
+    FileChunkMsg c0;
+    c0.auth = {1, 1};
+    c0.fileId = 11;
+    c0.chunkIndex = 0;
+    c0.data = {reinterpret_cast<const uint8_t*>(content.data()), kFileChunkSize};
+    std::vector<uint8_t> c0Buf(1 + kFileChunkHeaderSize + kFileChunkSize);
+    CHECK(buildFileChunk(c0Buf, c0) != 0);
+    CHECK(handleFileChunk(badFiles, owner, {c0Buf.data(), c0Buf.size()}).status == FileStatus::Accepted);
+    IncomingFile& badFile = badFiles.find(FileKey{owner, 11})->second;
+    done = false;
+    while (!done) {
+        CHECK(verifyIncomingFile(badFile, 64 * 1024, done, matched));
+        if (!badFile.verifying && !done)
+            break;
+    }
+    CHECK(done && !matched && !badFile.verified);
+}
+
+void testClipboardWorkerFiles() {
+    using namespace remoteflash;
+    ClipboardState clip;
+    Clipboard board;
+    auto token = std::make_shared<std::atomic<bool>>(true);
+    std::vector<ClipFileDesc> descriptors{{0, 5, "a.txt"}};
+    std::vector<uint8_t> encoded(kClipTextMaxBytes);
+    const size_t n = buildClipFileList(encoded, descriptors);
+    CHECK(n != 0);
+    std::string data(reinterpret_cast<const char*>(encoded.data()), n);
+    auto bridge = std::make_shared<ClipFileBridge>(7, token, descriptors);
+    clip.incoming.push_back({5, 7, static_cast<uint8_t>(ClipMode::Files), data, token, bridge});
+    runClipboardWorker(clip, board, board.run, 2);
+    CHECK(clip.results.size() == 1 && clip.results.back().status == static_cast<uint8_t>(ClipStatus::Applied));
+    CHECK(board.contents == data && clip.activeFileBridge == bridge && clip.activeFileSessionId == 5);
+    CHECK(!bridge->acquire(1, data));  // out of range never blocks
+}
+
+#ifdef _WIN32
+class TestClipSource final : public ClipFileContentSource {
+public:
+    explicit TestClipSource(std::string path) : path_(std::move(path)) {}
+    bool authorized() const override { return allowed; }
+    bool acquire(uint32_t index, std::string& localPathUtf8) override {
+        if (!allowed || index != 1)
+            return false;
+        localPathUtf8 = path_;
+        return true;
+    }
+    std::string path_;
+    bool allowed = true;
+};
+
+void testWindowsFileClipboard() {
+    const bool coInit = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
+    const auto root = makeTempDir() / "cliproot";
+    std::filesystem::create_directories(root / "sub");
+    std::filesystem::create_directories(root / "empty");
+    const auto file = root / "sub" / "inner.txt";
+    {
+        std::ofstream out(file, std::ios::binary);
+        out << "hello";
+    }
+
+    // CF_HDROP with a nested folder: relative names use '/' on the wire and
+    // must pass MAX_PATH after conversion to FILEDESCRIPTORW's '\'.
+    std::wstring widePath = root.native();
+    std::vector<wchar_t> dropData;
+    dropData.insert(dropData.end(), widePath.begin(), widePath.end());
+    dropData.push_back(L'\0');
+    dropData.push_back(L'\0');
+    const size_t dropBytes = sizeof(DROPFILES) + dropData.size() * sizeof(wchar_t);
+    HGLOBAL drop = GlobalAlloc(GHND, dropBytes);
+    CHECK(drop != nullptr);
+    if (drop) {
+        auto* header = static_cast<DROPFILES*>(GlobalLock(drop));
+        CHECK(header != nullptr);
+        if (header) {
+            *header = DROPFILES{};
+            header->pFiles = sizeof(DROPFILES);
+            header->fWide = TRUE;
+            std::memcpy(reinterpret_cast<uint8_t*>(header) + sizeof(DROPFILES), dropData.data(),
+                        dropData.size() * sizeof(wchar_t));
+            GlobalUnlock(drop);
+            WinClipboardFileSnapshot snapshot;
+            std::string error;
+            CHECK(winClipboardParseFileDrop(drop, snapshot, error));
+            const std::string base = utf8Path(root.filename());
+            auto findName = [&](const std::string& name) -> const ClipFileDesc* {
+                for (const auto& desc : snapshot.descriptors)
+                    if (desc.name == name)
+                        return &desc;
+                return nullptr;
+            };
+            const auto* top = findName(base);
+            const auto* sub = findName(base + "/sub");
+            const auto* empty = findName(base + "/empty");
+            const auto* inner = findName(base + "/sub/inner.txt");
+            CHECK(top && top->isDirectory() && sub && sub->isDirectory() && empty && empty->isDirectory());
+            CHECK(inner && !inner->isDirectory() && inner->size == 5);
+            if (inner) {
+                for (size_t i = 0; i < snapshot.descriptors.size(); ++i) {
+                    if (&snapshot.descriptors[i] == inner)
+                        CHECK(snapshot.paths[i] == utf8Path(file));
+                }
+            }
+            CHECK(snapshot.descriptors.size() == 4);
+        }
+        GlobalFree(drop);
+    }
+
+    // A valid single-component name longer than MAX_PATH WCHARs is rejected
+    // before the clipboard thread is touched.
+    {
+        std::vector<ClipFileDesc> tooLong{{0, 1, std::string(300, 'x')}};
+        std::string error;
+        CHECK(!winClipboardPublishFiles(tooLong, std::make_shared<TestClipSource>(utf8Path(file)), error));
+        CHECK(!error.empty());
+    }
+
+    // Virtual delayed file IDataObject: enumeration, descriptor layout,
+    // TYMED bitmask consistency, ISequentialStream QI and IStream EOF rules.
+    std::vector<ClipFileDesc> descriptors{
+        {kClipFileFlagDirectory, 0, "folder"},
+        {0, 5, "folder/inner.txt"},
+    };
+    auto source = std::make_shared<TestClipSource>(utf8Path(file));
+    IDataObject* object = winClipboardCreateFileDataObject(descriptors, source);
+    CHECK(object != nullptr);
+    if (!object) {
+        if (coInit)
+            CoUninitialize();
+        return;
+    }
+    IEnumFORMATETC* formats = nullptr;
+    CHECK(SUCCEEDED(object->EnumFormatEtc(DATADIR_GET, &formats)) && formats);
+    if (formats) {
+        FORMATETC listed[4]{};
+        ULONG fetched = 0;
+        CHECK(formats->Next(4, listed, &fetched) == S_FALSE && fetched == 3);
+        formats->Release();
+    }
+    const CLIPFORMAT groupFormat = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(L"FileGroupDescriptorW"));
+    const CLIPFORMAT contentsFormat = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(L"FileContents"));
+    const CLIPFORMAT nameFormat = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(L"FileNameW"));
+    FORMATETC groupFmt{};
+    groupFmt.cfFormat = groupFormat;
+    groupFmt.dwAspect = DVASPECT_CONTENT;
+    groupFmt.lindex = -1;
+    groupFmt.tymed = TYMED_HGLOBAL | TYMED_ISTREAM;
+    CHECK(object->QueryGetData(&groupFmt) == S_OK);
+    STGMEDIUM medium{};
+    CHECK(SUCCEEDED(object->GetData(&groupFmt, &medium)) && medium.tymed == TYMED_HGLOBAL);
+    if (medium.tymed == TYMED_HGLOBAL && medium.hGlobal) {
+        auto* group = static_cast<FILEGROUPDESCRIPTORW*>(GlobalLock(medium.hGlobal));
+        CHECK(group && group->cItems == 2);
+        if (group && group->cItems == 2) {
+            CHECK((group->fgd[0].dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0);
+            CHECK(std::wcscmp(group->fgd[0].cFileName, L"folder") == 0);
+            CHECK((group->fgd[1].dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0);
+            CHECK(group->fgd[1].nFileSizeLow == 5);
+            CHECK(std::wcscmp(group->fgd[1].cFileName, L"folder\\inner.txt") == 0);
+        }
+        GlobalUnlock(medium.hGlobal);
+        ReleaseStgMedium(&medium);
+    }
+    FORMATETC contentFmt{};
+    contentFmt.cfFormat = contentsFormat;
+    contentFmt.dwAspect = DVASPECT_CONTENT;
+    contentFmt.lindex = 1;
+    contentFmt.tymed = TYMED_ISTREAM | TYMED_HGLOBAL;
+    CHECK(object->QueryGetData(&contentFmt) == S_OK);
+    medium = {};
+    CHECK(SUCCEEDED(object->GetData(&contentFmt, &medium)) && medium.tymed == TYMED_ISTREAM && medium.pstm);
+    if (medium.tymed == TYMED_ISTREAM && medium.pstm) {
+        IStream* stream = medium.pstm;
+        ISequentialStream* sequential = nullptr;
+        CHECK(SUCCEEDED(stream->QueryInterface(IID_ISequentialStream, reinterpret_cast<void**>(&sequential))) &&
+              sequential);
+        if (sequential)
+            sequential->Release();
+        IStream* streamAgain = nullptr;
+        CHECK(SUCCEEDED(stream->QueryInterface(IID_IStream, reinterpret_cast<void**>(&streamAgain))) && streamAgain);
+        if (streamAgain)
+            streamAgain->Release();
+        char buffer[16]{};
+        ULONG got = 0;
+        CHECK(stream->Read(buffer, sizeof(buffer), &got) == S_FALSE);
+        CHECK(got == 5 && std::memcmp(buffer, "hello", 5) == 0);
+        CHECK(stream->Read(buffer, 1, &got) == S_FALSE && got == 0);
+        LARGE_INTEGER zero{};
+        ULARGE_INTEGER pos{};
+        CHECK(SUCCEEDED(stream->Seek(zero, STREAM_SEEK_SET, &pos)) && pos.QuadPart == 0);
+        CHECK(stream->Read(buffer, 5, &got) == S_OK && got == 5);
+        CHECK(SUCCEEDED(stream->Seek(zero, STREAM_SEEK_SET, &pos)));
+        IStream* dest = nullptr;
+        CHECK(SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &dest)) && dest);
+        if (dest) {
+            ULARGE_INTEGER count{};
+            count.QuadPart = 100;
+            ULARGE_INTEGER readCount{}, written{};
+            CHECK(SUCCEEDED(stream->CopyTo(dest, count, &readCount, &written)));
+            CHECK(readCount.QuadPart == 5 && written.QuadPart == 5);
+            dest->Release();
+        }
+        ReleaseStgMedium(&medium);
+    }
+    FORMATETC dirFmt = contentFmt;
+    dirFmt.lindex = 0;
+    CHECK(object->QueryGetData(&dirFmt) == S_FALSE);
+    medium = {};
+    CHECK(object->GetData(&dirFmt, &medium) == STG_E_INVALIDFUNCTION);
+    FORMATETC badIndex = contentFmt;
+    badIndex.lindex = 2;
+    CHECK(object->QueryGetData(&badIndex) == DV_E_LINDEX);
+    FORMATETC badTymed = contentFmt;
+    badTymed.tymed = TYMED_HGLOBAL;
+    CHECK(object->QueryGetData(&badTymed) == DV_E_TYMED);
+    FORMATETC nameFmt{};
+    nameFmt.cfFormat = nameFormat;
+    nameFmt.dwAspect = DVASPECT_CONTENT;
+    nameFmt.lindex = 1;
+    nameFmt.tymed = TYMED_HGLOBAL | TYMED_ISTREAM;
+    CHECK(object->QueryGetData(&nameFmt) == S_OK);
+    medium = {};
+    CHECK(SUCCEEDED(object->GetData(&nameFmt, &medium)) && medium.tymed == TYMED_HGLOBAL);
+    if (medium.tymed == TYMED_HGLOBAL && medium.hGlobal) {
+        const auto* name = static_cast<const wchar_t*>(GlobalLock(medium.hGlobal));
+        CHECK(name && std::wcscmp(name, L"folder\\inner.txt") == 0);
+        if (name)
+            GlobalUnlock(medium.hGlobal);
+        ReleaseStgMedium(&medium);
+    }
+    object->Release();
+    if (coInit)
+        CoUninitialize();
+}
+#endif
+
 }  // namespace
 
 static void testResourceLimits() {
@@ -1888,6 +2209,11 @@ int main() {
     testFileAdmissionPreflight();
     testFileUploadContractStrict();
     testFileBrowserInspect();
+    testUploadHashAndPersistence();
+    testClipboardWorkerFiles();
+#ifdef _WIN32
+    testWindowsFileClipboard();
+#endif
     testMonitorList();
     return failures ? 1 : 0;
 }

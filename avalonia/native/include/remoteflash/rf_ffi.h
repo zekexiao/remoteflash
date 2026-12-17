@@ -86,6 +86,9 @@ RF_API void rf_post_text(void* h, const char* utf8);
 // these against the capabilities it reports in rf_fill_media_info.
 RF_API void rf_set_config(void* h, int bitrate_mbps, int fps, int codec, int chroma);
 RF_API void rf_set_clipboard_sync_enabled(void* h, int enabled);
+// File-transfer-only connection mode: no clipboard capabilities are offered
+// in SessionOpen/AllowUpdate (input and file permissions stay unchanged).
+RF_API void rf_set_file_transfer_only_mode(void* h, int enabled);
 
 // Host media ceilings, filled once the host's MediaInfo arrives. out[0..3]:
 //   0 codecCaps (kCodecCap* bits)  1 chromaCaps (kChromaCap* bits)
@@ -210,6 +213,19 @@ RF_API int rf_post_clipboard(void* h, int mode, const void* data, int size);
 // rf_free_string; report the OS write result using the returned clock.
 RF_API char* rf_fetch_clipboard(void* h, int* mode, int* size, uint64_t* clock);
 RF_API void rf_report_clipboard_result(void* h, uint64_t clock, int applied);
+// Clipboard file copy (Windows). Capture local Explorer files (including
+// bounded folders) from the OS clipboard and queue them for the host.
+// Returns 1 queued/unchanged, 0 no files or unavailable, -1 invalid/refused.
+RF_API int rf_post_local_clipboard_files(void* h);
+// Apply received rich-text clipboard payload (plainLen(u16)+plain+html).
+// Returns 1 applied, 0 unavailable on this platform, -1 invalid/failed.
+RF_API int rf_apply_clipboard_html(void* h, const void* data, int size);
+// Publish a received Files clipboard version (mode 4) as delayed OLE
+// FileGroupDescriptorW/FileContents. Returns 1 applied, 0 unavailable,
+// -1 invalid or failed.
+RF_API int rf_apply_clipboard_files(void* h, uint64_t clock, const void* data, int size);
+// Drop any clipboard file object this process installed (session end/watch).
+RF_API void rf_clear_clipboard_files(void* h);
 
 RF_API void rf_free_string(char* p);
 

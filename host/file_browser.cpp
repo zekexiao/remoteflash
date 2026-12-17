@@ -3,6 +3,25 @@
 #include <algorithm>
 #include <chrono>
 
+#ifdef __linux__
+#include <cerrno>
+#include <cstdio>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#ifndef RENAME_NOREPLACE
+#define RENAME_NOREPLACE (1u << 0)
+#endif
+#endif
+#ifdef __APPLE__
+#include <cerrno>
+#include <cstdio>
+#ifndef RENAME_EXCL
+#define RENAME_EXCL 0x00000004
+#endif
+#endif
+
 #include "file_access.h"
 #include "remoteflash/clock.h"
 #include "remoteflash/log.h"
@@ -78,19 +97,69 @@ FileOpStatus runRename(const std::string& path, const std::string& arg) {
     if (parent.empty())
         parent = resolved.path;
     const std::filesystem::path target = parent / nativePath(arg);
+#if defined(_WIN32)
+    // MoveFileExW without MOVEFILE_REPLACE_EXISTING fails atomically when the
+    // target already exists; there is no precheck-to-rename race.
+    if (MoveFileExW(resolved.path.c_str(), target.c_str(), 0))
+        return FileOpStatus::Ok;
+    const DWORD error = GetLastError();
+    if (error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS)
+        return FileOpStatus::Exists;
+    if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
+        return FileOpStatus::NotFound;
+    return FileOpStatus::Failed;
+#elif defined(__linux__)
+    // renameat2(RENAME_NOREPLACE) performs the no-overwrite check in the
+    // kernel, so another process creating the target between a precheck and
+    // the rename can no longer be silently replaced.
+    const long rc = syscall(SYS_renameat2, AT_FDCWD, resolved.path.c_str(), AT_FDCWD, target.c_str(),
+                            static_cast<unsigned>(RENAME_NOREPLACE));
+    if (rc == 0)
+        return FileOpStatus::Ok;
+    if (errno == EEXIST)
+        return FileOpStatus::Exists;
+    if (errno == ENOENT)
+        return FileOpStatus::NotFound;
+    if (errno != ENOSYS && errno != EINVAL)
+        return FileOpStatus::Failed;
+    // Filesystems without RENAME_NOREPLACE: keep a non-overwriting fallback
+    // for files/symlinks via linkat, and old precheck for directories.
+    std::error_code linkEc;
+    const auto linkStatus = std::filesystem::symlink_status(resolved.path, linkEc);
+    if (linkEc)
+        return FileOpStatus::Failed;
+    if (!std::filesystem::is_directory(linkStatus)) {
+        if (linkat(AT_FDCWD, resolved.path.c_str(), AT_FDCWD, target.c_str(), 0) != 0)
+            return errno == EEXIST ? FileOpStatus::Exists : FileOpStatus::Failed;
+        if (unlink(resolved.path.c_str()) != 0)
+            return FileOpStatus::Failed;
+        return FileOpStatus::Ok;
+    }
+    std::error_code existsEc;
+    if (std::filesystem::symlink_status(target, existsEc).type() != std::filesystem::file_type::not_found)
+        return existsEc ? FileOpStatus::Failed : FileOpStatus::Exists;
+    std::filesystem::rename(resolved.path, target, ec);
+    return ec ? FileOpStatus::Failed : FileOpStatus::Ok;
+#elif defined(__APPLE__)
+    if (renamex_np(resolved.path.c_str(), target.c_str(), RENAME_EXCL) == 0)
+        return FileOpStatus::Ok;
+    if (errno == EEXIST)
+        return FileOpStatus::Exists;
+    if (errno == ENOENT)
+        return FileOpStatus::NotFound;
+    return FileOpStatus::Failed;
+#else
     std::error_code existsEc;
     const auto targetStatus = std::filesystem::symlink_status(target, existsEc);
     if (existsEc && targetStatus.type() != std::filesystem::file_type::not_found)
         return FileOpStatus::Failed;
     if (std::filesystem::exists(targetStatus))
         return FileOpStatus::Exists;
-    // MSVC and POSIX both replace an existing file when the rename itself
-    // races with another writer; the check above keeps the normal case from
-    // overwriting an entry. The remaining window is accepted.
     std::filesystem::rename(resolved.path, target, ec);
     if (ec)
         return FileOpStatus::Failed;
     return FileOpStatus::Ok;
+#endif
 }
 
 // Creates one directory level. The parent has to exist, and an existing
@@ -339,6 +408,92 @@ FileGetStatus FileBrowser::onFileGet(const FileGetMsg& msg, uint64_t sessionId, 
     return FileGetStatus::Ok;
 }
 
+FileGetStatus FileBrowser::onClipFileGet(uint64_t sessionId, uint32_t transferId, const std::string& pathUtf8,
+                                         uint64_t expectedSize, const std::string& displayName,
+                                         FileBrowserTransport& tx) {
+    FileGetMetaMsg meta;
+    meta.transferId = transferId;
+    meta.status = static_cast<uint8_t>(FileGetStatus::Failed);
+    if (transferId == 0) {
+        sendFileMeta(sessionId, meta, tx);
+        return FileGetStatus::Failed;
+    }
+    Download d;
+    d.sessionId = sessionId;
+    d.transferId = transferId;
+    d.displayName = displayName;
+    d.clipboard = true;
+    const auto resolved = validatedHostNativePath(pathUtf8);
+    if (!resolved) {
+        sendFileMeta(sessionId, meta, tx);
+        return FileGetStatus::Failed;
+    }
+    {
+        UserImpersonation imp;
+        if (!imp.ok()) {
+            meta.status = static_cast<uint8_t>(FileGetStatus::Denied);
+            sendFileMeta(sessionId, meta, tx);
+            return FileGetStatus::Denied;
+        }
+        std::error_code ec;
+        const auto status = std::filesystem::status(*resolved, ec);
+        if (ec || !std::filesystem::exists(status)) {
+            meta.status = static_cast<uint8_t>(FileGetStatus::NotFound);
+            sendFileMeta(sessionId, meta, tx);
+            return FileGetStatus::NotFound;
+        }
+        if (!std::filesystem::is_regular_file(status)) {
+            meta.status = static_cast<uint8_t>(FileGetStatus::NotAFile);
+            sendFileMeta(sessionId, meta, tx);
+            return FileGetStatus::NotAFile;
+        }
+        std::error_code sizeEc;
+        const uint64_t size = std::filesystem::file_size(*resolved, sizeEc);
+        if (sizeEc || size != expectedSize) {
+            meta.status = static_cast<uint8_t>(FileGetStatus::Denied);
+            sendFileMeta(sessionId, meta, tx);
+            return FileGetStatus::Denied;
+        }
+        if (!tx.allowDownload(size) || size > kFileBrowserMaxBytes) {
+            meta.status = static_cast<uint8_t>(FileGetStatus::Denied);
+            sendFileMeta(sessionId, meta, tx);
+            return FileGetStatus::Denied;
+        }
+        const uint64_t chunks = (size + kFileChunkSize - 1) / kFileChunkSize;
+        if (chunks > 0xffffffffull) {
+            sendFileMeta(sessionId, meta, tx);
+            return FileGetStatus::Failed;
+        }
+        d.path = *resolved;
+        d.fileSize = size;
+        d.chunkCount = static_cast<uint32_t>(chunks);
+        d.startChunk = 0;
+        d.nextChunk = 0;
+        d.ackedPrefix = 0;
+        d.lastTouchedUs = nowUs();
+        d.in.open(d.path, std::ios::binary | std::ios::in);
+        if (!d.in) {
+            sendFileMeta(sessionId, meta, tx);
+            return FileGetStatus::Failed;
+        }
+        std::error_code timeEc;
+        meta.mtimeSec = toUnixSeconds(std::filesystem::last_write_time(d.path, timeEc));
+    }
+    meta.status = static_cast<uint8_t>(FileGetStatus::Ok);
+    meta.chunkCount = d.chunkCount;
+    meta.fileSize = d.fileSize;
+    meta.name = d.displayName;
+    if (meta.name.size() > kFileMetaMaxName)
+        meta.name.resize(kFileMetaMaxName);
+    sendFileMeta(sessionId, meta, tx);
+    if (d.startChunk >= d.chunkCount) {
+        d.in.close();
+        return FileGetStatus::Ok;
+    }
+    downloads_[sessionId][transferId] = std::move(d);
+    return FileGetStatus::Ok;
+}
+
 void FileBrowser::onFileAck(const FileAckMsg& msg, uint64_t sessionId) {
     auto it = downloads_.find(sessionId);
     if (it == downloads_.end())
@@ -464,6 +619,14 @@ void FileBrowser::closeSession(uint64_t sessionId) {
 bool FileBrowser::hasDownload(uint64_t sessionId, uint32_t transferId) const {
     const auto it = downloads_.find(sessionId);
     return it != downloads_.end() && it->second.count(transferId) > 0;
+}
+
+bool FileBrowser::isClipboardDownload(uint64_t sessionId, uint32_t transferId) const {
+    const auto it = downloads_.find(sessionId);
+    if (it == downloads_.end())
+        return false;
+    const auto entry = it->second.find(transferId);
+    return entry != it->second.end() && entry->second.clipboard;
 }
 
 size_t FileBrowser::downloadCount(uint64_t sessionId) const {

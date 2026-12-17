@@ -90,6 +90,14 @@ enum class ReliableApp : uint8_t {
     // reconnects after a temporary password rotated. A client that does not
     // advertise kCapReconnect never receives it; older endpoints ignore it.
     ReconnectCredential = 31,   // host -> client: ttlSec(4 LE), len(1), credential
+    // Clipboard file copy. A peer only sends these after both sides advertise
+    // kCapClipFiles and the matching directional clipboard permission holds.
+    ClipFileGet = 32,           // client -> host: auth, transferId(4), clock(8), index(4)
+    ClipFilePull = 33,          // host -> client: auth, fileId(4), clock(8), index(4)
+    // Sent by the host after an upload whose FileMeta carried a hash has been
+    // fully received and verified. Older endpoints never see it (gated by
+    // kCapFileHash).
+    FileVerifyResult = 34,      // host -> client: fileId(4), status(1)
 };
 // clang-format on
 
@@ -125,6 +133,28 @@ inline constexpr uint32_t kCapReconnect = 1u << 12;
 // Host capability only: the host can inject a Secure Attention Sequence
 // (Ctrl+Alt+Del) through InputOpKind::SecureAttention. Never put in Allow.
 inline constexpr uint32_t kCapSecureAttention = 1u << 13;
+// Capability only: clipboard file lists with delayed content transfer. Never
+// put this bit in Allow; file transfer stays gated by the directional
+// clipboard permissions (and never grants file-browser keys).
+inline constexpr uint32_t kCapClipFiles = 1u << 14;
+// Capability only: FileMeta carries the optional flags/hash fields and uploads
+// wait for FileVerifyResult.
+inline constexpr uint32_t kCapFileHash = 1u << 15;
+// Capability only: clipboard HTML mode (Android rich text).
+inline constexpr uint32_t kCapClipHtml = 1u << 16;
+
+// Client endpoint capabilities by platform. Android supports clipboard PNG
+// and rich text but not Windows file-drop clipboard; Windows desktop supports
+// PNG, file clipboard and HTML; other desktops support PNG only. File hashing
+// is shared by every client. Capability bits never enter Allow.
+inline constexpr uint32_t clientPlatformCaps(bool android, bool windows) {
+    uint32_t caps = kCapsDefined | kCapReconnect | kCapFileHash | kCapClipPng;
+    if (android)
+        caps |= kCapClipHtml;
+    else if (windows)
+        caps |= kCapClipFiles | kCapClipHtml;
+    return caps;
+}
 
 enum class VirtualDisplayAction : uint8_t { Add = 1, Restore = 2 };
 enum class VirtualDisplayStatus : uint8_t {
@@ -380,13 +410,31 @@ inline constexpr size_t kPointerMoveBodySize = kAllowAuthSize + 8 + 2 + 2 + 8;
 // Clipboard
 // ---------------------------------------------------------------------------
 
-enum class ClipMode : uint8_t { Text = 1, Clear = 2, Png = 3 };
+enum class ClipMode : uint8_t { Text = 1, Clear = 2, Png = 3, Files = 4, Html = 5 };
 enum class ClipStatus : uint8_t { Applied = 0, Stale = 1, Denied = 2, Failed = 3 };
 // Text payload cap for a single ClipUpdate (message total stays inside the
 // reliable layer's 61440-byte limit).
 inline constexpr size_t kClipTextMaxBytes = 57344;
 inline constexpr size_t kClipPngMaxBytes = 16 * 1024 * 1024;
 inline constexpr size_t kClipPngChunkBytes = 57344;
+
+// Clipboard file list carried as a ClipUpdate(Files) payload:
+//   count(u16 LE), entries{ flags(u8), size(u64 LE), nameLen(u16 LE), name(UTF-8) }
+// Names are relative paths with '/' separators and no empty/."/".." component.
+// Bit 0 of flags marks a directory. The receiver side validates the list and
+// bounds entries and total bytes before touching the OS clipboard.
+inline constexpr uint8_t kClipFileFlagDirectory = 1u;
+inline constexpr size_t kClipFilesMaxEntries = 64;
+inline constexpr size_t kClipFileNameMaxBytes = 512;
+inline constexpr size_t kClipFileEntryHeaderSize = 1 + 8 + 2;
+
+struct ClipFileDesc {
+    uint8_t flags = 0;
+    uint64_t size = 0;
+    std::string name;
+    bool isDirectory() const { return (flags & kClipFileFlagDirectory) != 0; }
+    bool operator==(const ClipFileDesc&) const = default;
+};
 
 struct ClipUpdateMsg {
     AllowAuth auth;
@@ -397,6 +445,8 @@ struct ClipUpdateMsg {
     uint32_t total = 0;
     uint32_t offset = 0;
     std::span<const uint8_t> data;
+    // Parsed clipboard file list for mode Files (empty otherwise).
+    std::vector<ClipFileDesc> files;
 };
 
 struct ClipResultMsg {
@@ -464,8 +514,36 @@ struct FileMetaMsg {
     uint64_t fileSize = 0;
     std::string name;
     std::string dir;
+    // Optional trailing fields, only sent when the host advertises kCapFileHash
+    // (or kCapClipFiles for the clipboard staging flag). Older hosts keep the
+    // original layout without these bytes.
+    uint8_t flags = 0;
+    std::array<uint8_t, 32> hash{};
+    bool hasHash = false;
 };
 inline constexpr size_t kFileMetaHeaderSize = kAllowAuthSize + 4 + 4 + 8 + 2;
+inline constexpr size_t kFileHashSize = 32;
+// Upload body belongs to a clipboard pull: the host stages it under its
+// private temp directory and never exposes it through the receive folder.
+inline constexpr uint8_t kFileMetaFlagClipboard = 1u;
+
+enum class FileVerifyStatus : uint8_t { Ok = 0, Mismatch = 1, Failed = 2 };
+struct FileVerifyResultMsg {
+    uint32_t fileId = 0;
+    uint8_t status = 0;
+};
+inline constexpr size_t kFileVerifyResultBodySize = 5;
+
+struct ClipFileGetMsg {
+    AllowAuth auth;
+    uint32_t transferId = 0;
+    uint64_t clock = 0;
+    uint32_t index = 0;
+};
+inline constexpr size_t kClipFileRequestBodySize = kAllowAuthSize + 4 + 8 + 4;
+// Same layout in the other direction; `fileId` matches the host-assigned pull
+// transfer id the client uses for its clipboard staging upload.
+using ClipFilePullMsg = ClipFileGetMsg;
 
 struct FileChunkMsg {
     AllowAuth auth;
@@ -1708,19 +1786,150 @@ inline bool parseInputOp(std::span<const uint8_t> msg, InputOpMsg& out) {
     return false;
 }
 
+inline bool validClipFileName(std::string_view name) {
+    if (name.empty() || name.size() > kClipFileNameMaxBytes || !validUtf8(name))
+        return false;
+    if (name.front() == '/' || name.back() == '/')
+        return false;
+    size_t start = 0;
+    while (start <= name.size()) {
+        const size_t slash = name.find('/', start);
+        const auto part = slash == std::string_view::npos ? name.substr(start) : name.substr(start, slash - start);
+        if (part.empty() || part == "." || part == "..")
+            return false;
+        for (char c : part) {
+            const auto byte = static_cast<unsigned char>(c);
+            if (byte < 0x20 || c == '\\' || c == ':' || c == '\0')
+                return false;
+        }
+        if (slash == std::string_view::npos)
+            break;
+        start = slash + 1;
+    }
+    return true;
+}
+
+inline size_t buildClipFileList(std::span<uint8_t> out, std::span<const ClipFileDesc> files) {
+    if (files.empty() || files.size() > kClipFilesMaxEntries)
+        return 0;
+    size_t need = 2;
+    for (size_t i = 0; i < files.size(); ++i) {
+        const auto& f = files[i];
+        if ((f.flags & ~kClipFileFlagDirectory) != 0 || !validClipFileName(f.name))
+            return 0;
+        if (f.isDirectory() && f.size != 0)
+            return 0;
+        for (size_t j = 0; j < i; ++j)
+            if (files[j].name == f.name)
+                return 0;
+        need += kClipFileEntryHeaderSize + f.name.size();
+        if (need > kClipTextMaxBytes)
+            return 0;
+    }
+    if (need > out.size())
+        return 0;
+    ByteWriter w(out);
+    w.put(static_cast<uint16_t>(files.size()));
+    for (const auto& f : files) {
+        w.put(f.flags, f.size, static_cast<uint16_t>(f.name.size()));
+        w.putBytes({reinterpret_cast<const uint8_t*>(f.name.data()), f.name.size()});
+    }
+    return w.ok() ? w.size() : 0;
+}
+
+inline bool parseClipFileList(std::span<const uint8_t> data, std::vector<ClipFileDesc>& out) {
+    if (data.size() < 2 || data.size() > kClipTextMaxBytes)
+        return false;
+    ByteReader r(data);
+    const uint16_t count = r.get<uint16_t>();
+    if (!r.ok() || count == 0 || count > kClipFilesMaxEntries)
+        return false;
+    std::vector<ClipFileDesc> parsed;
+    parsed.reserve(count);
+    for (uint16_t i = 0; i < count; ++i) {
+        ClipFileDesc f;
+        uint16_t nameLen = 0;
+        if (!r.get(f.flags, f.size, nameLen))
+            return false;
+        if ((f.flags & ~kClipFileFlagDirectory) != 0 || nameLen == 0 || nameLen > kClipFileNameMaxBytes ||
+            r.rest().size() < nameLen)
+            return false;
+        f.name.assign(reinterpret_cast<const char*>(r.rest().data()), nameLen);
+        if (!r.take(nameLen) || !validClipFileName(f.name))
+            return false;
+        if (f.isDirectory() && f.size != 0)
+            return false;
+        for (const auto& prev : parsed)
+            if (prev.name == f.name)
+                return false;
+        parsed.push_back(std::move(f));
+    }
+    if (!r.rest().empty())
+        return false;
+    out = std::move(parsed);
+    return true;
+}
+
+// Clipboard HTML payload: plainLen(u16 LE), plain UTF-8, html UTF-8. Both
+// parts are bounded by kClipTextMaxBytes; html must be non-empty. Rich text
+// targets paste the HTML, plain targets keep the UTF-8 fallback.
+inline size_t buildClipHtmlPayload(std::span<uint8_t> out, std::string_view plain, std::string_view html) {
+    if (html.empty() || plain.size() > kClipTextMaxBytes || html.size() > kClipTextMaxBytes ||
+        plain.size() + html.size() + 2 > kClipTextMaxBytes)
+        return 0;
+    ByteWriter w(out);
+    w.put(static_cast<uint16_t>(plain.size()));
+    w.putBytes({reinterpret_cast<const uint8_t*>(plain.data()), plain.size()});
+    w.putBytes({reinterpret_cast<const uint8_t*>(html.data()), html.size()});
+    return w.ok() ? w.size() : 0;
+}
+
+inline bool parseClipHtmlPayload(std::span<const uint8_t> data, std::string& plain, std::string& html) {
+    if (data.size() < 3 || data.size() > kClipTextMaxBytes)
+        return false;
+    ByteReader r(data);
+    const uint16_t plainLen = r.get<uint16_t>();
+    if (!r.ok() || plainLen > r.rest().size() || r.rest().size() == plainLen)
+        return false;
+    const auto rest = r.rest();
+    plain.assign(reinterpret_cast<const char*>(rest.data()), plainLen);
+    html.assign(reinterpret_cast<const char*>(rest.data() + plainLen), rest.size() - plainLen);
+    return !html.empty();
+}
+
 inline size_t buildClipUpdate(std::span<uint8_t> out, const AllowAuth& auth, uint64_t clock, ClipMode mode,
                               std::span<const uint8_t> text) {
-    if (mode != ClipMode::Text && mode != ClipMode::Clear)
+    if (mode != ClipMode::Text && mode != ClipMode::Clear && mode != ClipMode::Files && mode != ClipMode::Html)
         return 0;
-    if (mode == ClipMode::Text && text.size() > kClipTextMaxBytes)
+    if ((mode == ClipMode::Text || mode == ClipMode::Html) && text.size() > kClipTextMaxBytes)
         return 0;
     if (mode == ClipMode::Clear && !text.empty())
         return 0;
+    if (mode == ClipMode::Files) {
+        std::vector<ClipFileDesc> files;
+        if (!parseClipFileList(text, files))
+            return 0;
+    }
+    if (mode == ClipMode::Html) {
+        std::string plain;
+        std::string html;
+        if (!parseClipHtmlPayload(text, plain, html))
+            return 0;
+    }
     ByteWriter w(out);
     w.put(ReliableApp::ClipUpdate);
     write(w, auth);
     w.put(clock, mode, text);
     return w.ok() ? w.size() : 0;
+}
+
+inline size_t buildClipFilesUpdate(std::span<uint8_t> out, const AllowAuth& auth, uint64_t clock,
+                                   std::span<const ClipFileDesc> files) {
+    std::vector<uint8_t> encoded(kClipTextMaxBytes);
+    const size_t n = buildClipFileList(encoded, files);
+    if (!n)
+        return 0;
+    return buildClipUpdate(out, auth, clock, ClipMode::Files, {encoded.data(), n});
 }
 
 inline bool validClipPngChunk(uint32_t total, uint32_t offset, size_t size) {
@@ -1757,12 +1966,78 @@ inline bool parseClipUpdate(std::span<const uint8_t> msg, ClipUpdateMsg& out) {
         return r.ok() && validClipPngChunk(out.total, out.offset, out.data.size());
     }
     out.data = r.rest();
-    if (!r.ok() ||
-        (out.mode != static_cast<uint8_t>(ClipMode::Text) && out.mode != static_cast<uint8_t>(ClipMode::Clear)))
+    out.files.clear();
+    if (!r.ok())
+        return false;
+    const bool text = out.mode == static_cast<uint8_t>(ClipMode::Text) ||
+                      out.mode == static_cast<uint8_t>(ClipMode::Html);
+    if (!text && out.mode != static_cast<uint8_t>(ClipMode::Clear) &&
+        out.mode != static_cast<uint8_t>(ClipMode::Files))
         return false;
     if (out.mode == static_cast<uint8_t>(ClipMode::Clear) && !out.data.empty())
         return false;
-    return out.data.size() <= kClipTextMaxBytes;
+    if (out.data.size() > kClipTextMaxBytes)
+        return false;
+    if (out.mode == static_cast<uint8_t>(ClipMode::Files)) {
+        std::vector<ClipFileDesc> files;
+        if (!parseClipFileList(out.data, files))
+            return false;
+        out.files = std::move(files);
+    }
+    if (out.mode == static_cast<uint8_t>(ClipMode::Html)) {
+        std::string plain;
+        std::string html;
+        if (!parseClipHtmlPayload(out.data, plain, html))
+            return false;
+    }
+    return true;
+}
+
+inline bool clipUpdateSupportedByCaps(const ClipUpdateMsg& msg, uint32_t peerCaps) {
+    if (msg.mode == static_cast<uint8_t>(ClipMode::Png))
+        return (peerCaps & kCapClipPng) != 0;
+    if (msg.mode == static_cast<uint8_t>(ClipMode::Files))
+        return (peerCaps & kCapClipFiles) != 0;
+    if (msg.mode == static_cast<uint8_t>(ClipMode::Html))
+        return (peerCaps & kCapClipHtml) != 0;
+    return true;
+}
+
+inline size_t buildClipFileGet(std::span<uint8_t> out, const ClipFileGetMsg& m) {
+    if (m.transferId == 0)
+        return 0;
+    return protocol_detail::writeFields(out, ReliableApp::ClipFileGet, m.auth.senderAllowRev,
+                                        m.auth.receiverAllowRev, m.transferId, m.clock, m.index);
+}
+
+inline bool parseClipFileGet(std::span<const uint8_t> msg, ClipFileGetMsg& out) {
+    return msg.size() == 1 + kClipFileRequestBodySize && msg[0] == static_cast<uint8_t>(ReliableApp::ClipFileGet) &&
+           protocol_detail::readTaggedBody<kClipFileRequestBodySize>(
+               msg, out.auth.senderAllowRev, out.auth.receiverAllowRev, out.transferId, out.clock, out.index) &&
+           out.transferId != 0;
+}
+
+inline size_t buildClipFilePull(std::span<uint8_t> out, const ClipFilePullMsg& m) {
+    if (m.transferId == 0)
+        return 0;
+    return protocol_detail::writeFields(out, ReliableApp::ClipFilePull, m.auth.senderAllowRev,
+                                        m.auth.receiverAllowRev, m.transferId, m.clock, m.index);
+}
+
+inline bool parseClipFilePull(std::span<const uint8_t> msg, ClipFilePullMsg& out) {
+    return msg.size() == 1 + kClipFileRequestBodySize && msg[0] == static_cast<uint8_t>(ReliableApp::ClipFilePull) &&
+           protocol_detail::readTaggedBody<kClipFileRequestBodySize>(
+               msg, out.auth.senderAllowRev, out.auth.receiverAllowRev, out.transferId, out.clock, out.index) &&
+           out.transferId != 0;
+}
+
+inline size_t buildFileVerifyResult(std::span<uint8_t> out, uint32_t fileId, FileVerifyStatus status) {
+    return protocol_detail::writeFields(out, ReliableApp::FileVerifyResult, fileId, static_cast<uint8_t>(status));
+}
+
+inline bool parseFileVerifyResult(std::span<const uint8_t> msg, FileVerifyResultMsg& out) {
+    return protocol_detail::readTaggedBody<kFileVerifyResultBodySize>(msg, out.fileId, out.status) &&
+           out.status <= static_cast<uint8_t>(FileVerifyStatus::Failed);
 }
 
 inline size_t buildClipResult(std::span<uint8_t> out, uint64_t clock, ClipStatus status) {
@@ -1820,22 +2095,31 @@ inline std::span<const uint8_t> textBytes(std::string_view text) {
 }  // namespace protocol_detail
 
 inline size_t buildFileMeta(std::span<uint8_t> out, const FileMetaMsg& m) {
-    if (m.name.empty() || m.name.size() > kFileMetaMaxName || m.dir.size() > kFilePathMax)
+    if (m.name.empty() || m.name.size() > kFileMetaMaxName || m.dir.size() > kFilePathMax ||
+        (m.flags & ~kFileMetaFlagClipboard) != 0)
         return 0;
+    const bool extended = m.flags != 0 || m.hasHash;
     ByteWriter w(out);
     w.put(static_cast<uint8_t>(ReliableApp::FileMeta));
     write(w, m.auth);
     w.put(m.fileId, m.chunkCount, m.fileSize, static_cast<uint16_t>(m.name.size()));
     w.putBytes(protocol_detail::textBytes(m.name));
-    if (!m.dir.empty()) {
+    if (!m.dir.empty() || extended) {
         w.put(static_cast<uint16_t>(m.dir.size()));
         w.putBytes(protocol_detail::textBytes(m.dir));
+    }
+    if (extended) {
+        w.put(m.flags);
+        if (m.hasHash)
+            w.putBytes(m.hash);
     }
     return w.ok() ? w.size() : 0;
 }
 
 // The trailing directory is optional: a message that ends after the name
-// keeps the original layout, which is what an older host expects.
+// keeps the original layout, which is what an older host expects. A newer
+// host also accepts the optional flags byte followed by an optional 32-byte
+// file hash.
 inline bool parseFileMeta(std::span<const uint8_t> msg, FileMetaMsg& out) {
     if (msg.size() < 1 + kFileMetaHeaderSize || msg[0] != static_cast<uint8_t>(ReliableApp::FileMeta))
         return false;
@@ -1849,12 +2133,36 @@ inline bool parseFileMeta(std::span<const uint8_t> msg, FileMetaMsg& out) {
     parsed.name.assign(reinterpret_cast<const char*>(r.rest().data()), nameLen);
     if (!r.take(nameLen))
         return false;
-    if (!r.rest().empty()) {
-        const uint16_t dirLen = r.get<uint16_t>();
-        if (!r.ok() || dirLen == 0 || dirLen > kFilePathMax || r.rest().size() != dirLen)
-            return false;
-        parsed.dir.assign(reinterpret_cast<const char*>(r.rest().data()), dirLen);
+    if (r.rest().empty()) {
+        out = std::move(parsed);
+        return true;
     }
+    const uint16_t dirLen = r.get<uint16_t>();
+    if (!r.ok() || dirLen > kFilePathMax || r.rest().size() < dirLen)
+        return false;
+    const auto dirBytes = r.rest().first(dirLen);
+    if (dirLen > 0)
+        parsed.dir.assign(reinterpret_cast<const char*>(dirBytes.data()), dirLen);
+    if (!r.take(dirLen))
+        return false;
+    if (r.rest().empty()) {
+        if (dirLen == 0)
+            return false;
+        out = std::move(parsed);
+        return true;
+    }
+    const uint8_t flags = r.get<uint8_t>();
+    if (!r.ok() || (flags & ~kFileMetaFlagClipboard) != 0)
+        return false;
+    parsed.flags = flags;
+    if (!r.rest().empty()) {
+        if (r.rest().size() != kFileHashSize)
+            return false;
+        r.getBytes(parsed.hash);
+        parsed.hasHash = r.ok();
+    }
+    if (!parsed.hasHash && parsed.flags == 0)
+        return false;
     out = std::move(parsed);
     return true;
 }

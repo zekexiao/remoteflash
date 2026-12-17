@@ -61,6 +61,7 @@ public class MainActivity : AvaloniaMainActivity
         // place afterwards. The application context keeps the static hooks
         // from holding the activity.
         AndroidFileTransfer.Install(ApplicationContext ?? this);
+        AndroidClipboard.Install(ApplicationContext ?? this);
         PromoteAvaloniaSurface();
         // Pre-Android 15 keeps the viewport above the soft keyboard this way.
         // Newer releases force edge-to-edge and ignore AdjustResize, so the

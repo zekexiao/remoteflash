@@ -1,13 +1,16 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
+#include "remoteflash/crypto.h"
 #include "remoteflash/protocol.h"
 
 // Who an upload belongs to.
@@ -44,6 +47,14 @@ struct IncomingFile {
     uint64_t retiredAtUs = 0;  // nonzero: session ended, state kept for resume
     std::string displayName;
     std::string targetDir;  // canonical target directory; empty: the default receive directory
+    uint8_t flags = 0;      // kFileMetaFlagClipboard for private clipboard staging
+    bool hasHash = false;
+    std::array<uint8_t, remoteflash::kFileHashSize> hash{};
+    bool verifying = false;
+    bool verified = false;
+    uint64_t verifyOffset = 0;
+    std::optional<remoteflash::FileHasher> hasher;
+    std::ifstream verifyIn;
 };
 
 // What the network thread must report back as a FileResult. `fileId`/`part`
@@ -83,7 +94,22 @@ FileOpResult handleFileMeta(IncomingFileMap& files, UploadOwner owner, std::span
 // all match. A conflicting declaration is rejected without touching the
 // existing record or its partial file.
 FileOpResult handleFileMetaStrict(IncomingFileMap& files, UploadOwner owner, std::span<const uint8_t> p);
+// Clipboard file pull: FileMeta carries kFileMetaFlagClipboard and the bytes
+// land in host-controlled private staging (never the user's receive folder).
+// `stagingDir` is created if needed.
+FileOpResult handleFileMetaStaged(IncomingFileMap& files, UploadOwner owner, std::span<const uint8_t> p,
+                                  const std::filesystem::path& stagingDir);
 FileOpResult handleFileChunk(IncomingFileMap& files, UploadOwner owner, std::span<const uint8_t> p);
+
+// Advances/file-level hash verification of a completed upload by at most
+// `budget` bytes. Returns false when the file needs no verification; otherwise
+// sets `done` and `matched` only on the final step.
+bool verifyIncomingFile(IncomingFile& file, size_t budget, bool& done, bool& matched);
+
+// Persist incomplete/complete upload records for nonce-keyed clients across a
+// host restart. Session-keyed (nonce-less) records are deliberately omitted.
+bool saveIncomingFiles(const IncomingFileMap& files, const std::string& path);
+bool loadIncomingFiles(IncomingFileMap& files, const std::string& path, uint64_t nowUs);
 
 // Read-only preflight for a FileMeta before any admission request, handle
 // creation or truncation. It validates the same fields and target directory
@@ -97,6 +123,9 @@ struct FileUploadPlan {
     uint64_t declared = 0;
     std::string name;       // sanitized wire name actually used on disk
     std::string targetDir;  // canonical target directory; empty = default receive dir
+    uint8_t flags = 0;
+    bool hasHash = false;
+    std::array<uint8_t, remoteflash::kFileHashSize> hash{};
 };
 FileUploadPlan inspectFileMeta(const IncomingFileMap& files, UploadOwner owner, std::span<const uint8_t> p);
 

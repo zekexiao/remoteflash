@@ -11,6 +11,7 @@
 #include "remoteflash/log.h"
 #include "remoteflash/protocol.h"
 #include "remoteflash/rf_ffi.h"
+#include "remoteflash/win_file_clipboard.h"
 #include "rf_ffi_session.h"
 
 FfiSession::FfiSession() {
@@ -149,6 +150,9 @@ RF_API void rf_destroy(void* h) {
     }
     forgetDirEntries(h);
     forgetMonitorEntries(h);
+#ifdef _WIN32
+    remoteflash::winClipboardClearFilesIfOwned();
+#endif
 }
 
 RF_API int rf_start_v2(void* h, const char* host, int port, const char* password, const char* relay,
@@ -198,6 +202,10 @@ RF_API void rf_stop(void* h) {
         s->started = false;
 #endif
         s->onStopping();
+        s->client.dropIncomingClipboardFiles();
+#ifdef _WIN32
+        remoteflash::winClipboardClearFilesIfOwned();
+#endif
         s->client.stop();
     }
 }
@@ -330,6 +338,11 @@ RF_API void rf_set_config(void* h, int bitrate_mbps, int fps, int codec, int chr
 RF_API void rf_set_clipboard_sync_enabled(void* h, int enabled) {
     if (auto s = acquireSession(h))
         s->client.setClipboardSyncEnabled(enabled != 0);
+}
+
+RF_API void rf_set_file_transfer_only_mode(void* h, int enabled) {
+    if (auto s = acquireSession(h))
+        s->client.setFileTransferOnlyMode(enabled != 0);
 }
 
 RF_API uint32_t rf_effective_allow(void* h) {
@@ -730,6 +743,11 @@ RF_API int rf_post_clipboard(void* h, int mode, const void* data, int size) {
         }
         return s->client.postClipboardPng(std::string(begin, bytes));
     }
+    if (mode == static_cast<int>(ClipMode::Html)) {
+        if (bytes > kClipTextMaxBytes)
+            return -1;
+        return s->client.postClipboardHtml(std::string(begin, bytes)) ? 1 : 0;
+    }
     return 0;
 }
 
@@ -750,6 +768,76 @@ RF_API void rf_report_clipboard_result(void* h, uint64_t clock, int applied) {
     if (auto s = acquireSession(h))
         s->client.reportClipboardResult(clock,
                                         applied ? remoteflash::ClipStatus::Applied : remoteflash::ClipStatus::Failed);
+}
+
+RF_API int rf_post_local_clipboard_files(void* h) {
+    auto s = acquireSession(h);
+    if (!s)
+        return 0;
+#ifdef _WIN32
+    remoteflash::WinClipboardFileSnapshot snapshot;
+    std::string error;
+    if (!remoteflash::winClipboardReadLocalFiles(snapshot, error)) {
+        if (!error.empty())
+            remoteflash::log::warn("clipboard: local file copy unsupported (%s)\n", error.c_str());
+        return 0;
+    }
+    return s->client.postClipboardFiles(std::move(snapshot.descriptors), std::move(snapshot.paths),
+                                        snapshot.sequence);
+#else
+    return 0;
+#endif
+}
+
+RF_API int rf_apply_clipboard_files(void* h, uint64_t clock, const void* data, int size) {
+    auto s = acquireSession(h);
+    if (!s || !data || size <= 0)
+        return -1;
+    const auto bytes = std::span<const uint8_t>(static_cast<const uint8_t*>(data), static_cast<size_t>(size));
+    auto bridge = s->client.prepareIncomingClipboardFiles(clock, bytes);
+    if (!bridge)
+        return -1;
+#ifdef _WIN32
+    std::string error;
+    if (!remoteflash::winClipboardPublishFiles(bridge->descriptors(), bridge, error)) {
+        remoteflash::log::warn("clipboard: cannot publish received files (%s)\n", error.c_str());
+        s->client.dropIncomingClipboardFiles();
+        return -1;
+    }
+    return 1;
+#else
+    s->client.dropIncomingClipboardFiles();
+    return 0;
+#endif
+}
+
+RF_API void rf_clear_clipboard_files(void* h) {
+    if (auto s = acquireSession(h))
+        s->client.dropIncomingClipboardFiles();
+#ifdef _WIN32
+    remoteflash::winClipboardClearFilesIfOwned();
+#endif
+}
+
+RF_API int rf_apply_clipboard_html(void* h, const void* data, int size) {
+    auto s = acquireSession(h);
+    if (!s || !data || size <= 0)
+        return -1;
+    std::string plain;
+    std::string html;
+    if (!remoteflash::parseClipHtmlPayload(
+            {static_cast<const uint8_t*>(data), static_cast<size_t>(size)}, plain, html))
+        return -1;
+#ifdef _WIN32
+    std::string error;
+    if (!remoteflash::winClipboardWriteHtml(plain, html, error)) {
+        remoteflash::log::warn("clipboard: cannot write received HTML (%s)\n", error.c_str());
+        return -1;
+    }
+    return 1;
+#else
+    return 0;
+#endif
 }
 
 RF_API void rf_free_string(char* p) {

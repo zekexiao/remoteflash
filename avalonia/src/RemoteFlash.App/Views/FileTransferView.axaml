@@ -170,14 +170,15 @@
           <ItemsControl ItemsSource="{Binding Transfers}">
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:FileTransferRow">
-                <Grid ColumnDefinitions="Auto,*,Auto,32,32" RowDefinitions="32,4" ColumnSpacing="6" Margin="0,3">
+                <Grid ColumnDefinitions="Auto,*,Auto,Auto,32,32" RowDefinitions="32,4" ColumnSpacing="6" Margin="0,3">
                   <TextBlock Text="{Binding DirectionText}" Classes="secondary" VerticalAlignment="Center" />
                   <TextBlock Grid.Column="1" Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" ToolTip.Tip="{Binding ProgressText}" />
-                  <TextBlock Grid.Column="2" Text="{Binding StateText}" Classes="muted" VerticalAlignment="Center" />
-                  <ProgressBar Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Value="{Binding Progress}" Minimum="0" Maximum="1" Height="4" MinHeight="4" />
-                  <Button Grid.Column="3" Classes="tool iconTool ghost" Click="PauseTransfer_Click" IsVisible="{Binding CanPause}" ToolTip.Tip="{x:Static loc:Strings.FileTransferPause}"><ic:FluentIcon Icon="Pause" /></Button>
-                  <Button Grid.Column="3" Classes="tool iconTool ghost" Click="ResumeTransfer_Click" IsVisible="{Binding CanResume}" ToolTip.Tip="{x:Static loc:Strings.FileTransferResume}"><ic:FluentIcon Icon="Play" /></Button>
-                  <Button Grid.Column="4" Classes="tool iconTool ghost" Click="CancelTransfer_Click" IsVisible="{Binding CanCancel}" ToolTip.Tip="{x:Static loc:Strings.FileTransferCancelTransfer}"><ic:FluentIcon Icon="Stop" /></Button>
+                  <TextBlock Grid.Column="2" Text="{Binding RateText}" Classes="secondary" VerticalAlignment="Center" IsVisible="{Binding RateText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                  <TextBlock Grid.Column="3" Text="{Binding StateText}" Classes="muted" VerticalAlignment="Center" />
+                  <ProgressBar Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="3" Value="{Binding Progress}" Minimum="0" Maximum="1" Height="4" MinHeight="4" />
+                  <Button Grid.Column="4" Classes="tool iconTool ghost" Click="PauseTransfer_Click" IsVisible="{Binding CanPause}" ToolTip.Tip="{x:Static loc:Strings.FileTransferPause}"><ic:FluentIcon Icon="Pause" /></Button>
+                  <Button Grid.Column="4" Classes="tool iconTool ghost" Click="ResumeTransfer_Click" IsVisible="{Binding CanResume}" ToolTip.Tip="{x:Static loc:Strings.FileTransferResume}"><ic:FluentIcon Icon="Play" /></Button>
+                  <Button Grid.Column="5" Classes="tool iconTool ghost" Click="CancelTransfer_Click" IsVisible="{Binding CanCancel}" ToolTip.Tip="{x:Static loc:Strings.FileTransferCancelTransfer}"><ic:FluentIcon Icon="Stop" /></Button>
                 </Grid>
               </DataTemplate>
             </ItemsControl.ItemTemplate>
