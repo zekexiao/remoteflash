@@ -21,6 +21,15 @@ internal static class NativeMethods
     [DllImport(Library)]
     internal static extern void rf_set_state_dir(IntPtr handle, [MarshalAs(UnmanagedType.LPUTF8Str)] string dir);
 
+    [DllImport(Library)]
+    internal static extern int rf_init_logging([MarshalAs(UnmanagedType.LPUTF8Str)] string? dir);
+
+    [DllImport(Library)]
+    internal static extern int rf_write_log(int level, [MarshalAs(UnmanagedType.LPUTF8Str)] string? message);
+
+    [DllImport(Library)]
+    internal static extern void rf_shutdown_logging();
+
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     internal delegate int RelayProxyResolver(IntPtr destination, IntPtr proxyHost, int hostSize, out int proxyPort);
 

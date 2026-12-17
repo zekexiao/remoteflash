@@ -50,6 +50,10 @@ public sealed partial class SessionViewModel : ObservableObject
     private bool _pendingFileTransfer;
     private bool _appBackground;
     private bool _cancelPending;
+    private int _loggedConnectStage = -1;
+    private int _loggedPathKind = int.MinValue;
+    private bool _loggedFingerprintPrompt;
+    private string _loggedMediaSummary = "";
 
     internal bool UsesServerTicket => InSession && _serverTicketInUse;
     internal (DeviceEntry Entry, DeviceConnectMode Mode)? RememberedDevice { get; init; }
@@ -112,6 +116,8 @@ public sealed partial class SessionViewModel : ObservableObject
     {
         ManagedFailure = failure;
         Error = EnterpriseErrors.Describe(failure);
+        if (failure != EnterpriseFailure.None)
+            ClientLog.Warn("managed_failure", ("failure", FailureName(failure)));
     }
 
     private string DescribeSessionTimeout(int stage) => SessionMessages.DescribeTimeout(stage, ManagedAttempt is not null);
@@ -776,12 +782,14 @@ public sealed partial class SessionViewModel : ObservableObject
             if (!Main.Preferences.RelayEnabled)
             {
                 Error = Strings.DeviceIdWithoutRelay;
+                ClientLog.Warn("connect_rejected", ("stage", "validate"), ("reason", "relay_required"));
                 return;
             }
             var deviceId = DeviceId.Trim();
             if (!ConnectionTarget.ValidDeviceId(deviceId))
             {
                 Error = Strings.DeviceIDsMustBeDigits;
+                ClientLog.Warn("connect_rejected", ("stage", "validate"), ("reason", "device_id_invalid"));
                 return;
             }
             target = ConnectionTarget.ForDeviceId(deviceId);
@@ -792,11 +800,13 @@ public sealed partial class SessionViewModel : ObservableObject
             if (host.Length == 0)
             {
                 Error = Strings.EnterAHostAddress;
+                ClientLog.Warn("connect_rejected", ("stage", "validate"), ("reason", "host_missing"));
                 return;
             }
             if (!int.TryParse(PortText, out var port) || port is < 1 or > 65535)
             {
                 Error = Strings.InvalidPort;
+                ClientLog.Warn("connect_rejected", ("stage", "validate"), ("reason", "port_invalid"));
                 return;
             }
             target = ConnectionTarget.ForAddress(host, port);
@@ -807,6 +817,7 @@ public sealed partial class SessionViewModel : ObservableObject
         if (serverMode == ServerMode.Forward && string.IsNullOrWhiteSpace(Main.Preferences.RelayKey))
         {
             Error = Strings.ForwardAccessKeyRequired;
+            ClientLog.Warn("connect_rejected", ("stage", "validate"), ("reason", "access_key_required"));
             return;
         }
         if (serverMode == ServerMode.Enterprise)
@@ -822,6 +833,7 @@ public sealed partial class SessionViewModel : ObservableObject
         if (serverMode != ServerMode.Enterprise && (Password.Length is < 4 or > 32))
         {
             Error = Strings.PasswordLength;
+            ClientLog.Warn("connect_rejected", ("stage", "validate"), ("reason", "password_length"));
             return;
         }
 
@@ -849,9 +861,15 @@ public sealed partial class SessionViewModel : ObservableObject
         IsBusy = false;
         Status = Strings.NotConnected;
         if (failure != EnterpriseFailure.None)
+        {
+            ClientLog.Warn("connect_failed", ("stage", "managed"), ("reason", FailureName(failure)));
             ShowManagedFailure(failure);
+        }
         else if (error.Length > 0)
+        {
+            ClientLog.Warn("connect_failed", ("stage", "managed"), ("reason", "setup_incomplete"));
             Error = error;
+        }
     }
 
     private async Task StartConnectionAsync(ConnectionTarget target, ServerProfile server, ServerMode serverMode, string deploymentId)
@@ -872,12 +890,14 @@ public sealed partial class SessionViewModel : ObservableObject
             accountTicket = managedGrant?.Bytes;
             if (_cancelPending || _leaseScope is { Draining: true })
             {
+                ClientLog.Info("connect_cancelled", ("stage", "grant"));
                 AbortStart();
                 return;
             }
             if (server != Main.Preferences.Server ||
                 (serverMode == ServerMode.Enterprise && deploymentId != Main.Preferences.DeploymentId))
             {
+                ClientLog.Warn("connect_failed", ("stage", "grant"), ("reason", "profile_mismatch"));
                 AbortStart(Strings.ServerProfileMismatch);
                 return;
             }
@@ -900,6 +920,7 @@ public sealed partial class SessionViewModel : ObservableObject
             IsBusy = false;
             Status = "未连接";
             Error = ex.Message;
+            ClientLog.Warn("connect_failed", ("stage", "proxy"), ("reason", "invalid_proxy"));
             return;
         }
 
@@ -932,9 +953,19 @@ public sealed partial class SessionViewModel : ObservableObject
         };
         _activeProfile = profile;
         ResetReconnectState();
+        ResetConnectLogging();
         Main.Preferences.SaveSettings();
         ApplyQuality();
 
+        ClientLog.Info("connect_start",
+            ("server_mode", ServerModeName(serverMode)),
+            ("target_kind", target.IsDeviceId ? "device_id" : "address"),
+            ("host", target.IsDeviceId ? "" : target.Host),
+            ("port", target.IsDeviceId ? "" : target.Port.ToString(CultureInfo.InvariantCulture)),
+            ("device_id", target.IsDeviceId ? target.DeviceId : ""),
+            ("force_relay", BoolText(profile.ForceRelay)),
+            ("file_only", BoolText(FileOnlyMode)),
+            ("proxy", BoolText(profile.RelayProxy is not null || profile.ResolveRelayProxy is not null)));
         var started = await Session.StartAsync(profile);
         IsBusy = false;
         if (_cancelPending)
@@ -942,6 +973,7 @@ public sealed partial class SessionViewModel : ObservableObject
             await Session.StopAsync();
             _pendingFileTransfer = false;
             Status = Strings.NotConnected;
+            ClientLog.Info("connect_cancelled", ("stage", "start"));
             return;
         }
         if (!started)
@@ -950,8 +982,10 @@ public sealed partial class SessionViewModel : ObservableObject
             WatchMode = false;
             Error = Strings.SessionSocketFailed;
             Status = Strings.NotConnected;
+            ClientLog.Warn("connect_failed", ("stage", "start"), ("reason", "native_start_rejected"));
             return;
         }
+        ClientLog.Info("connect_started", ("server_mode", ServerModeName(serverMode)));
 
         _activeSessionTarget = target;
         InSession = true;
@@ -988,6 +1022,8 @@ public sealed partial class SessionViewModel : ObservableObject
         PromptVisible = false;
         Status = Strings.VerifyingHostFingerprint;
         _deadline = DateTime.UtcNow.AddSeconds(25);
+        _loggedFingerprintPrompt = false;
+        ClientLog.Info("fingerprint_decision", ("decision", "accepted"));
     }
 
     [RelayCommand]
@@ -995,11 +1031,14 @@ public sealed partial class SessionViewModel : ObservableObject
     {
         Session.RespondHostKey(false);
         PromptVisible = false;
+        _loggedFingerprintPrompt = false;
+        ClientLog.Info("fingerprint_decision", ("decision", "rejected"));
     }
 
     public void NotifyNetworkChanged()
     {
         Session.NotifyNetworkChanged();
+        ClientLog.Info("network_changed");
         // If a reconnect is waiting, a new interface can make the current
         // rendezvous work immediately; do not wait out the whole window.
         if (InSession && _dropDetectedUtc != DateTime.MinValue && !_restartInFlight)
@@ -1033,6 +1072,11 @@ public sealed partial class SessionViewModel : ObservableObject
         var prompt = Session.ReadHostKeyPrompt();
         if (prompt is not null)
         {
+            if (!_loggedFingerprintPrompt)
+            {
+                _loggedFingerprintPrompt = true;
+                ClientLog.Info("connect_stage", ("stage", "verify_host_key"));
+            }
             VirtualDisplayVisible = false;
             ResetMonitors();
             _initialProbe.NoteHostAnswer();
@@ -1064,6 +1108,8 @@ public sealed partial class SessionViewModel : ObservableObject
         if (Session.FailReason == (int)SessionFail.DisconnectedByHost)
         {
             Error = Strings.DisconnectedByHost;
+            ClientLog.Warn("connect_failed", ("reason", "disconnected_by_host"),
+                ("stage", StageName(Session.ReadConnectStage())));
             _ = CloseSessionAsync(true);
             return;
         }
@@ -1078,6 +1124,9 @@ public sealed partial class SessionViewModel : ObservableObject
                 Error = "";
                 var firstConnection = !_everConnected;
                 _everConnected = true;
+                _loggedConnectStage = (int)ConnectStage.Active;
+                ClientLog.Info(firstConnection ? "session_connected" : "session_reconnected",
+                    ("elapsed_ms", ElapsedMsText()));
                 SaveSessionOptions();
                 _reconnectAttempts = 0;
                 _dropDetectedUtc = DateTime.MinValue;
@@ -1120,11 +1169,24 @@ public sealed partial class SessionViewModel : ObservableObject
             _connected = false;
             SessionConnected = false;
             RemotePointer = null;
+            _loggedPathKind = int.MinValue;
             _dropDetectedUtc = DateTime.UtcNow;
+            var dropReason = Session.FailReason;
+            ClientLog.Info("session_disconnected",
+                ("reason", dropReason == (int)SessionFail.None ? "path_lost" : FailName(dropReason)),
+                ("stage", StageName(Session.ReadConnectStage())));
             ScheduleRestart(DateTime.UtcNow + NativeRecoveryWindow, backoffFirst: false);
             Status = Strings.ConnectionLostReconnecting;
             Error = "";
             return;
+        }
+
+        var currentStage = Session.ReadConnectStage();
+        if (currentStage is not ((int)ConnectStage.Idle or (int)ConnectStage.Active or (int)ConnectStage.Failed) &&
+            currentStage != _loggedConnectStage)
+        {
+            _loggedConnectStage = currentStage;
+            ClientLog.Info("connect_stage", ("stage", StageName(currentStage)), ("elapsed_ms", ElapsedMsText()));
         }
 
         var reason = Session.FailReason;
@@ -1132,6 +1194,8 @@ public sealed partial class SessionViewModel : ObservableObject
         // indicate bad credentials, and retries can spend the host's auth budget.
         if (!IsRetryableFailure(reason))
         {
+            ClientLog.Warn("connect_failed", ("reason", FailName(reason)),
+                ("stage", StageName(currentStage)), ("reconnecting", BoolText(_everConnected)));
             if (ManagedAttempt is not null && reason == (int)SessionFail.RelayAuth)
                 ShowManagedFailure(EnterpriseFailure.LeaseEnded);
             else
@@ -1143,6 +1207,8 @@ public sealed partial class SessionViewModel : ObservableObject
         if (!_everConnected && !_restartInFlight && reason == 0 &&
             _initialProbe.Poll((ConnectStage)Session.ReadConnectStage(), DateTime.UtcNow) is { } failedStage)
         {
+            ClientLog.Warn("connect_failed", ("reason", "timeout"),
+                ("stage", StageName((int)failedStage)), ("elapsed_ms", ElapsedMsText()));
             Error = DescribeSessionTimeout((int)failedStage);
             _ = CloseSessionAsync(true);
             return;
@@ -1156,6 +1222,10 @@ public sealed partial class SessionViewModel : ObservableObject
                 _dropDetectedUtc = DateTime.UtcNow;
                 if (!ScheduleRestart(DateTime.UtcNow, backoffFirst: true))
                 {
+                    ClientLog.Warn("connect_failed",
+                        ("reason", socketFailed ? FailName(reason) : "timeout"),
+                        ("stage", StageName(Session.ReadConnectStage())),
+                        ("attempts", _reconnectAttempts.ToString(CultureInfo.InvariantCulture)));
                     Error = socketFailed ? SessionMessages.DescribeFailure(reason)
                         : DescribeSessionTimeout(Session.ReadConnectStage());
                     _ = CloseSessionAsync(true);
@@ -1202,6 +1272,9 @@ public sealed partial class SessionViewModel : ObservableObject
         _deadline = attemptEnds;
         var delay = !backoffFirst && _reconnectAttempts == 0 ? TimeSpan.Zero : ReconnectDelay(_reconnectAttempts);
         _nextRestartUtc = attemptEnds + delay;
+        ClientLog.Info("reconnect_scheduled",
+            ("attempt", _reconnectAttempts.ToString(CultureInfo.InvariantCulture)),
+            ("delay_ms", ((int)delay.TotalMilliseconds).ToString(CultureInfo.InvariantCulture)));
         return true;
     }
 
@@ -1211,6 +1284,8 @@ public sealed partial class SessionViewModel : ObservableObject
             return;
         if (!_everConnected && _reconnectAttempts >= InitialRetryLimit)
         {
+            ClientLog.Warn("connect_failed", ("reason", "timeout"), ("stage", StageName(Session.ReadConnectStage())),
+                ("attempts", _reconnectAttempts.ToString(CultureInfo.InvariantCulture)));
             Error = DescribeSessionTimeout(Session.ReadConnectStage());
             await CloseSessionAsync(true);
             return;
@@ -1218,6 +1293,8 @@ public sealed partial class SessionViewModel : ObservableObject
         var profile = _activeProfile;
         if (profile.ServerMode == ServerMode.Enterprise)
         {
+            ClientLog.Warn("connect_failed", ("reason", "managed_reconnect_ended"),
+                ("stage", StageName(Session.ReadConnectStage())));
             Error = DescribeSessionTimeout(Session.ReadConnectStage());
             await CloseSessionAsync(true);
             return;
@@ -1231,9 +1308,18 @@ public sealed partial class SessionViewModel : ObservableObject
             if (!InSession || _closing || Session.Connected)
                 return;
             _reconnectAttempts++;
+            ResetConnectLogging();
             ResetVirtualDisplay();
             ResetMonitors();
+            ClientLog.Info("reconnect_attempt",
+                ("attempt", _reconnectAttempts.ToString(CultureInfo.InvariantCulture)),
+                ("server_mode", ServerModeName(profile.ServerMode)),
+                ("target_kind", profile.DeviceId.Length > 0 ? "device_id" : "address"));
             var started = await Session.StartAsync(profile);
+            if (!started)
+                ClientLog.Warn("reconnect_failed",
+                    ("attempt", _reconnectAttempts.ToString(CultureInfo.InvariantCulture)),
+                    ("reason", "native_start_rejected"));
             if (started && !_closing && InSession)
                 Session.SetVirtualDisplayWatchMode(WatchMode);
             // A disconnect that raced this restart must win.
@@ -1320,6 +1406,12 @@ public sealed partial class SessionViewModel : ObservableObject
             2 => Strings.RelayTcp,
             _ => "-",
         };
+        if (SessionConnected && s.PathKind != _loggedPathKind)
+        {
+            _loggedPathKind = s.PathKind;
+            if (s.PathKind is >= 0 and <= 2)
+                ClientLog.Info("session_path", ("path", PathName(s.PathKind)));
+        }
         var lossPct = s.PathLossPermille / 10.0;
         _hudPathLabel = path == "-" ? "" : path;
         _hudFpsText = s.DecodedFps.ToString(CultureInfo.InvariantCulture);
@@ -1352,6 +1444,21 @@ public sealed partial class SessionViewModel : ObservableObject
         }
         var runtime = Session.GetRuntimeDetails();
         RuntimeDetails = runtime;
+        if (SessionConnected)
+        {
+            var mediaSummary = string.Join('|', runtime.HostVersion, runtime.HostCapture, runtime.HostEncoder,
+                runtime.LocalDecoder, runtime.LocalCodec);
+            if (mediaSummary != _loggedMediaSummary && mediaSummary.Trim('|').Length > 0)
+            {
+                _loggedMediaSummary = mediaSummary;
+                ClientLog.Info("session_media",
+                    ("host_version", runtime.HostVersion),
+                    ("host_capture", runtime.HostCapture),
+                    ("host_encoder", runtime.HostEncoder),
+                    ("local_decoder", runtime.LocalDecoder),
+                    ("local_codec", runtime.LocalCodec));
+            }
+        }
         _hudLocalSummary = SessionHudState.FormatLocalSummary(Main.AppVersion, runtime, Strings.HudSoftwareDecode);
         _hudRemoteSummary = SessionHudState.FormatRemoteSummary(runtime, s.PathKind);
         _hudSystemSummary = SessionHudState.FormatSystemSummary(runtime);
@@ -1388,6 +1495,9 @@ public sealed partial class SessionViewModel : ObservableObject
             return closing;
         if (_closing)
             return Task.CompletedTask;
+        var logReason = initialFailure != SessionFail.None ? "failure" : keepError && Error.Length > 0 ? "error" : "user";
+        ClientLog.Info("session_closed", ("reason", logReason), ("failure", FailName((int)initialFailure)),
+            ("ever_connected", BoolText(_everConnected)));
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _closeTask = completion.Task;
         _closing = true;
@@ -1483,6 +1593,78 @@ public sealed partial class SessionViewModel : ObservableObject
         _everConnected = false;
         _initialProbe = default;
     }
+
+    private void ResetConnectLogging()
+    {
+        _loggedConnectStage = -1;
+        _loggedPathKind = int.MinValue;
+        _loggedFingerprintPrompt = false;
+        _loggedMediaSummary = "";
+    }
+
+    private string ElapsedMsText() =>
+        _connectStartedUtc == default
+            ? "0"
+            : Math.Max(0L, (long)(DateTime.UtcNow - _connectStartedUtc).TotalMilliseconds)
+                .ToString(CultureInfo.InvariantCulture);
+
+    private static string BoolText(bool value) => value ? "1" : "0";
+
+    private static string ServerModeName(ServerMode mode) => mode switch
+    {
+        ServerMode.Forward => "forward",
+        ServerMode.Enterprise => "enterprise",
+        _ => "direct-ip",
+    };
+
+    private static string PathName(int pathKind) => pathKind switch
+    {
+        0 => "relay_udp",
+        1 => "direct_udp",
+        2 => "relay_tcp",
+        _ => "unknown",
+    };
+
+    private static string StageName(int stage) => (ConnectStage)stage switch
+    {
+        ConnectStage.Resolving => "resolving",
+        ConnectStage.Rendezvous => "rendezvous",
+        ConnectStage.Probing => "probing",
+        ConnectStage.Handshaking => "handshaking",
+        ConnectStage.Activating => "activating",
+        ConnectStage.Active => "active",
+        ConnectStage.Failed => "failed",
+        ConnectStage.HostUnavailable => "host_unavailable",
+        ConnectStage.NoForwarder => "no_forwarder",
+        _ => "idle",
+    };
+
+    private static string FailName(int reason) => (SessionFail)reason switch
+    {
+        SessionFail.HostKeyChanged => "host_key_changed",
+        SessionFail.VersionMismatch => "version_mismatch",
+        SessionFail.BadSignature => "bad_signature",
+        SessionFail.Socket => "socket",
+        SessionFail.Auth => "auth",
+        SessionFail.HostKeyRejected => "host_key_rejected",
+        SessionFail.ForwardAccessKeyRejected => "forward_access_key_rejected",
+        SessionFail.RelayAuth => "relay_auth",
+        SessionFail.DisconnectedByHost => "disconnected_by_host",
+        _ => "none",
+    };
+
+    private static string FailureName(EnterpriseFailure failure) => failure switch
+    {
+        EnterpriseFailure.SignInRequired => "sign_in_required",
+        EnterpriseFailure.SignInExpired => "sign_in_expired",
+        EnterpriseFailure.PermissionDenied => "permission_denied",
+        EnterpriseFailure.ResourceLimit => "resource_limit",
+        EnterpriseFailure.LeaseEnded => "lease_ended",
+        EnterpriseFailure.ServerUnavailable => "server_unavailable",
+        EnterpriseFailure.SetupRequired => "setup_required",
+        EnterpriseFailure.RequestFailed => "request_failed",
+        _ => "none",
+    };
 
     public ClipboardUpdate? TakeRemoteClipboard() => CanReadClipboard ? Session.FetchClipboard() : null;
 

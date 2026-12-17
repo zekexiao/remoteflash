@@ -48,6 +48,8 @@ public partial class App : Application
                 DesktopTray.Attach(this, window);
             desktop.Exit += (_, _) =>
             {
+                ClientLog.Info("shutdown");
+                ClientLog.Shutdown();
                 incoming?.Dispose();
                 DesktopTray.Detach();
                 Main?.Dispose();

@@ -317,6 +317,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
         catch (Exception error)
         {
+            ClientLog.Error("connect_failed", ("stage", "start"), ("error_class", error.GetType().Name));
             Trace.TraceError($"remoteflash: connection start failed: {error}");
             if (session.Error.Length == 0)
                 session.Error = DescribeException(error);
@@ -398,6 +399,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
         catch (Exception error)
         {
+            ClientLog.Error("session_close_failed", ("error_class", error.GetType().Name));
             Trace.TraceError($"remoteflash: failed to disconnect session {session.TabTitle}: {error}");
             session.Error = DescribeException(error);
             if (Sessions.Contains(session))

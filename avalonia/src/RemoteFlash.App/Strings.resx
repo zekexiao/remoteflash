@@ -970,6 +970,12 @@
   <data name="OpenDiagnosticLog" xml:space="preserve">
     <value>Open diagnostic log file</value>
   </data>
+  <data name="OpenClientLogFolder" xml:space="preserve">
+    <value>Open client log folder</value>
+  </data>
+  <data name="OpenHostLogFolder" xml:space="preserve">
+    <value>Open host log folder</value>
+  </data>
   <data name="OpenRemoteFlash" xml:space="preserve">
     <value>Open remoteflash</value>
   </data>

@@ -31,6 +31,15 @@ RF_API void rf_destroy(void* h);
 // Directory for per-device state (known_hosts today). Call before rf_start_v2.
 RF_API void rf_set_state_dir(void* h, const char* dir);
 
+// Desktop client log: enables the native logger's client_yyyy-MM-dd.log sink
+// (local date, 31 calendar days) in `dir`. Returns 1 when the file sink is
+// active. rf_write_log writes one already-structured single-line message
+// through the same sink (level: 0 debug, 1 info, 2 warn, 3 error). Android
+// keeps its logcat logger and returns 0.
+RF_API int rf_init_logging(const char* dir);
+RF_API int rf_write_log(int level, const char* message);
+RF_API void rf_shutdown_logging(void);
+
 // Resolves the system proxy for a relay destination. Returns 0 for direct, 1 for HTTP,
 // 2 for SOCKS5, or -1 for failure. Proxy results fill the host buffer and port.
 typedef int (*rf_relay_proxy_resolver)(const char* destination, char* proxy_host, int host_size, int* proxy_port);

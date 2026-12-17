@@ -970,6 +970,12 @@
   <data name="OpenDiagnosticLog" xml:space="preserve">
     <value>打开诊断日志文件</value>
   </data>
+  <data name="OpenClientLogFolder" xml:space="preserve">
+    <value>打开客户端日志文件夹</value>
+  </data>
+  <data name="OpenHostLogFolder" xml:space="preserve">
+    <value>打开主机日志文件夹</value>
+  </data>
   <data name="OpenRemoteFlash" xml:space="preserve">
     <value>打开 remoteflash</value>
   </data>

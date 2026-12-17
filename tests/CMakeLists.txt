@@ -2,6 +2,10 @@ add_executable(remoteflash_tests core_tests.cpp)
 target_link_libraries(remoteflash_tests PRIVATE remoteflash_core)
 add_test(NAME remoteflash_tests COMMAND remoteflash_tests)
 
+add_executable(remoteflash_log_tests log_tests.cpp)
+target_link_libraries(remoteflash_log_tests PRIVATE remoteflash_core)
+add_test(NAME remoteflash_log_tests COMMAND remoteflash_log_tests)
+
 if(TARGET remoteflash_host)
   # Manual CPU benchmark, no desktop or network required.
   add_executable(remoteflash_video_bench EXCLUDE_FROM_ALL video_transport_bench.cpp)

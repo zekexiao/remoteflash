@@ -70,6 +70,8 @@ void initServiceLogging() {
     // Restrict before the log directory is created so log files inherit the
     // protected DACL rather than ProgramData's default Users-read.
     remoteflash::state::hardenAcl(kDefaultStateDir);
+    // The service keeps its historical seven-day retention; host processes
+    // launched for it keep the 31-day host log in the same protected directory.
     remoteflash::log::init("service", std::filesystem::path(kDefaultStateDir) / "logs");
 }
 
@@ -108,6 +110,8 @@ int runConsole(const std::string& stateDir) {
     // by the invoking user so the host it launches can create identity.key.
     // The installed service hardens the same directory in ServiceRuntime.
     remoteflash::log::init("service", std::filesystem::path(remoteflash::state::dir()) / "logs");
+    // service_yyyy-MM-dd.log keeps seven days; host_yyyy-MM-dd.log is written
+    // by the child host with 31-day retention.
     g_runtime = std::make_unique<ServiceRuntime>();
     // Console mode is a developer harness: no SCM, no SYSTEM token. Host
     // launches fall back to CreateProcess in the caller's own session.

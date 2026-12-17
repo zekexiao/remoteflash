@@ -45,6 +45,17 @@ internal enum DiagnosticLogLookupStatus
 
 internal sealed record DiagnosticLogLookup(DiagnosticLogLookupStatus Status, FileInfo? File);
 
+internal enum DiagnosticLogFolderLookupStatus
+{
+    NotFound,
+    FoundPortable,
+    FoundService,
+    PortableAccessDenied,
+    ServiceAccessDenied,
+}
+
+internal sealed record DiagnosticLogFolderLookup(DiagnosticLogFolderLookupStatus Status, string? Directory);
+
 // Drives the Windows service over a pipe or runs a portable child process.
 public sealed class HostManager : IDisposable
 {
@@ -307,6 +318,40 @@ public sealed class HostManager : IDisposable
 
         return SelectDiagnosticLog(serviceActive, portableActive, ServiceInstalled,
             Path.Combine(PortableStateDirectory, "logs"), DiagnosticLogFiles.ServiceLogDirectory);
+    }
+
+    internal DiagnosticLogFolderLookup FindDiagnosticLogFolderLookup()
+    {
+        bool serviceActive;
+        bool portableActive;
+        lock (_gate)
+        {
+            serviceActive = _service is not null;
+            portableActive = _process is not null;
+        }
+
+        return SelectDiagnosticLogFolder(serviceActive, portableActive, ServiceInstalled,
+            Path.Combine(PortableStateDirectory, "logs"), DiagnosticLogFiles.ServiceLogDirectory);
+    }
+
+    internal static DiagnosticLogFolderLookup SelectDiagnosticLogFolder(bool serviceActive, bool portableActive,
+        bool serviceInstalled, string portableDirectory, string serviceDirectory,
+        Func<string, FileInfo?>? findLatest = null)
+    {
+        var lookup = SelectDiagnosticLog(serviceActive, portableActive, serviceInstalled, portableDirectory,
+            serviceDirectory, findLatest);
+        return lookup.Status switch
+        {
+            DiagnosticLogLookupStatus.FoundPortable =>
+                new DiagnosticLogFolderLookup(DiagnosticLogFolderLookupStatus.FoundPortable, portableDirectory),
+            DiagnosticLogLookupStatus.FoundService =>
+                new DiagnosticLogFolderLookup(DiagnosticLogFolderLookupStatus.FoundService, serviceDirectory),
+            DiagnosticLogLookupStatus.PortableAccessDenied =>
+                new DiagnosticLogFolderLookup(DiagnosticLogFolderLookupStatus.PortableAccessDenied, null),
+            DiagnosticLogLookupStatus.ServiceAccessDenied =>
+                new DiagnosticLogFolderLookup(DiagnosticLogFolderLookupStatus.ServiceAccessDenied, null),
+            _ => new DiagnosticLogFolderLookup(DiagnosticLogFolderLookupStatus.NotFound, null),
+        };
     }
 
     internal static DiagnosticLogLookup SelectDiagnosticLog(bool serviceActive, bool portableActive, bool serviceInstalled,

@@ -246,8 +246,6 @@ void StreamClient::NetSession::dispatchReliable(Candidate& c, std::vector<uint8_
                 client.clipIn_.push_back(std::move(incoming));
                 while (client.clipIn_.size() > 4)
                     client.clipIn_.pop_front();
-                remoteflash::log::info("client: clipboard update clock %llu mode %u (%zu bytes)\n",
-                                       static_cast<unsigned long long>(clip.clock), clip.mode, clip.data.size());
                 // Results come back after the UI applies the content.
                 break;
             }
@@ -851,10 +849,12 @@ void StreamClient::NetSession::finishTransfer(Transfer& t) {
     t.finished = true;
     t.done = t.download ? t.fileSize : t.size;
     if (t.download) {
-        remoteflash::log::info("file transfer: %s downloaded\n", t.name.c_str());
+        remoteflash::log::info("file transfer: download %u complete (%llu bytes)\n", t.id,
+                               static_cast<unsigned long long>(t.done));
     } else {
         t.in.close();
-        remoteflash::log::info("file transfer: %s sent\n", t.name.c_str());
+        remoteflash::log::info("file transfer: upload %u complete (%llu bytes)\n", t.id,
+                               static_cast<unsigned long long>(t.done));
     }
     client.setTransferProgress(t.id, t.done, t.size);
     publishTransferState(t);
@@ -866,7 +866,8 @@ void StreamClient::NetSession::failTransfer(Transfer& t, const char* why, int fa
     t.finished = true;
     t.failed = true;
     t.fail = fail;
-    remoteflash::log::warn("file transfer: %s aborted (%s)\n", t.name.c_str(), why);
+    // Client logs stay free of local and remote file names/paths.
+    remoteflash::log::warn("file transfer: transfer %u failed (%s)\n", t.id, why);
     if (t.download) {
         // A failed download leaves no half file behind - but only the file
         // this transfer created: the destination itself is never touched
@@ -1061,7 +1062,7 @@ bool StreamClient::NetSession::openUploadFile(Transfer& t) {
     t.hostHave.assign(Transfer::words(t.chunkCount), 0);
     t.started = true;
     client.setTransferProgress(t.id, 0, t.size);
-    remoteflash::log::info("file transfer: sending %s (%llu bytes, %u chunks)\n", t.name.c_str(),
+    remoteflash::log::info("file transfer: upload %u starting (%llu bytes, %u chunks)\n", t.id,
                            static_cast<unsigned long long>(t.size), t.chunkCount);
     return true;
 }
@@ -1095,7 +1096,7 @@ bool StreamClient::NetSession::openDownloadFile(Transfer& t) {
     if (!t.out)
         return false;
     t.localOpen = true;
-    remoteflash::log::info("file transfer: downloading %s to %s\n", t.remotePath.c_str(), t.localPath.c_str());
+    remoteflash::log::info("file transfer: download %u starting\n", t.id);
     return true;
 }
 
@@ -1608,7 +1609,7 @@ void StreamClient::NetSession::handleFileData(std::vector<uint8_t>& msg) {
         failTransfer(*t, why, fail);
     };
     if (t->size && data.data.size() != std::min<uint64_t>(kFileChunkSize, t->size - offset)) {
-        remoteflash::log::warn("file transfer: %s chunk %u has %zu bytes\n", t->name.c_str(), data.chunkIndex,
+        remoteflash::log::warn("file transfer: download %u chunk %u has %zu bytes\n", t->id, data.chunkIndex,
                                data.data.size());
         return abortChunk("the host sent a chunk of the wrong size", kFileFailWrite);
     }

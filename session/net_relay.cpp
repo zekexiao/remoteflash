@@ -127,10 +127,12 @@ bool StreamClient::NetSession::decodeLookup(const uint8_t* buf, size_t n, Lookup
             ? (pinnedHostKey && *pinnedHostKey != out.hostKey) || (hostKeyPending && hostKeyCandidate != out.hostKey)
             : decideHostKey(pinnedHostKey, suppliedKey, expectedHostKey) == HostKeyDecision::Refuse;
     if (changed) {
+        // Keep the device ID and failure meaning; never persist the local
+        // known_hosts path in the client log.
         remoteflash::log::error(
             "client: host identity key CHANGED for id %s - reinstalled host or "
-            "compromised key supply; refusing to connect (delete %s to reset the pin)\n",
-            client.deviceId_.c_str(), knownHosts.c_str());
+            "compromised key supply; refusing to connect (reset the host key pin to retry)\n",
+            client.deviceId_.c_str());
         client.stats.failReason = kSessionFailHostKeyChanged;
         client.run_ = false;
         return false;

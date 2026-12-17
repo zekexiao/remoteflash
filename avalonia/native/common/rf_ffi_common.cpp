@@ -11,6 +11,7 @@
 #include "remoteflash/log.h"
 #include "remoteflash/protocol.h"
 #include "remoteflash/rf_ffi.h"
+#include "remoteflash/utf8_path.h"
 #include "remoteflash/win_file_clipboard.h"
 #include "rf_ffi_session.h"
 
@@ -118,6 +119,44 @@ bool transferFinished(const remoteflash::StreamClient::TransferInfo& info) {
 }  // namespace
 
 extern "C" {
+
+RF_API int rf_init_logging(const char* dir) {
+#ifndef __ANDROID__
+    if (!dir || !*dir)
+        return 0;
+    const auto path = remoteflash::pathFromUtf8(dir);
+    if (path.empty())
+        return 0;
+    return remoteflash::log::initWithRetention("client", path, 31) ? 1 : 0;
+#else
+    (void)dir;
+    return 0;
+#endif
+}
+
+RF_API int rf_write_log(int level, const char* message) {
+#ifndef __ANDROID__
+    if (!message)
+        return 0;
+    switch (level) {
+    case 0: remoteflash::log::debug("%s", message); break;
+    case 1: remoteflash::log::info("%s", message); break;
+    case 2: remoteflash::log::warn("%s", message); break;
+    default: remoteflash::log::error("%s", message); break;
+    }
+    return 1;
+#else
+    (void)level;
+    (void)message;
+    return 0;
+#endif
+}
+
+RF_API void rf_shutdown_logging() {
+#ifndef __ANDROID__
+    remoteflash::log::shutdown();
+#endif
+}
 
 RF_API void* rf_create() {
     std::lock_guard lock(sessionsMutex);

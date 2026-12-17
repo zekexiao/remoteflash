@@ -1471,7 +1471,7 @@ int main(int argc, char** argv) {
         remoteflash::state::restrictToOwner(directory);
         return ok ? 0 : 1;
     }
-    remoteflash::log::init("host", logDir);
+    remoteflash::log::initWithRetention("host", logDir, 31);
     input_backend::setSecureAttentionRelay(opt.serviceSas);
 #ifdef _WIN32
     remoteflash::log::info("secure attention: %s\n",

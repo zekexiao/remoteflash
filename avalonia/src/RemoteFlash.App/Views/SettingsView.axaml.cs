@@ -79,105 +79,141 @@ public partial class SettingsView : UserControl
             await vm.LoginBrowserAsync(launcher.LaunchUriAsync);
     }
 
-    private bool _openingDiagnosticLog;
+    private bool _openingClientLog;
+    private bool _openingHostLog;
 
-    private async void OpenDiagnosticLog_Click(object? sender, RoutedEventArgs e)
+    private async void OpenClientLogFolder_Click(object? sender, RoutedEventArgs e)
     {
-        if (_openingDiagnosticLog || Vm is not { } vm ||
+        if (_openingClientLog || TopLevel.GetTopLevel(this)?.Launcher is not { } launcher)
+            return;
+
+        _openingClientLog = true;
+        ClientLogStatus.Text = null;
+        try
+        {
+            if (!ClientLog.TryEnsureDirectory(out var directory))
+            {
+                ClientLogStatus.Text = Strings.CouldNotOpenDiagnosticLog;
+                return;
+            }
+            if (!await launcher.LaunchDirectoryInfoAsync(new DirectoryInfo(directory)))
+                ClientLogStatus.Text = Strings.CouldNotOpenDiagnosticLog;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            ClientLogStatus.Text = Strings.DiagnosticLogAccessDenied;
+        }
+        catch (Exception error) when (error is IOException or Win32Exception or ArgumentException or NotSupportedException)
+        {
+            ClientLogStatus.Text = Strings.CouldNotOpenDiagnosticLog;
+        }
+        finally
+        {
+            _openingClientLog = false;
+        }
+    }
+
+    private async void OpenHostLogFolder_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_openingHostLog || Vm is not { } vm ||
             TopLevel.GetTopLevel(this)?.Launcher is not { } launcher)
             return;
 
-        _openingDiagnosticLog = true;
-        DiagnosticLogStatus.Text = null;
+        _openingHostLog = true;
+        HostLogStatus.Text = null;
         try
         {
-            var lookup = vm.Main.Sharing.Hosting.FindDiagnosticLogLookup();
+            var lookup = vm.Main.Sharing.Hosting.FindDiagnosticLogFolderLookup();
             switch (lookup.Status)
             {
-                case DiagnosticLogLookupStatus.ServiceAccessDenied:
-                    await OpenServiceDiagnosticLogAsync();
+                case DiagnosticLogFolderLookupStatus.ServiceAccessDenied:
+                    await OpenServiceDiagnosticLogAsync(HostLogStatus);
                     return;
-                case DiagnosticLogLookupStatus.PortableAccessDenied:
-                    DiagnosticLogStatus.Text = Strings.DiagnosticLogAccessDenied;
+                case DiagnosticLogFolderLookupStatus.PortableAccessDenied:
+                    HostLogStatus.Text = Strings.DiagnosticLogAccessDenied;
                     return;
-                case DiagnosticLogLookupStatus.NotFound:
-                    DiagnosticLogStatus.Text = Strings.DiagnosticLogNotFound;
+                case DiagnosticLogFolderLookupStatus.NotFound:
+                    HostLogStatus.Text = Strings.DiagnosticLogNotFound;
                     return;
             }
 
-            var file = lookup.File;
-            if (file is null || !file.Exists)
+            var directory = lookup.Directory;
+            if (string.IsNullOrEmpty(directory))
             {
-                DiagnosticLogStatus.Text = Strings.DiagnosticLogNotFound;
+                HostLogStatus.Text = Strings.DiagnosticLogNotFound;
                 return;
             }
 
-            if (lookup.Status == DiagnosticLogLookupStatus.FoundService)
+            if (lookup.Status == DiagnosticLogFolderLookupStatus.FoundService)
             {
                 try
                 {
-                    using var probe = new FileStream(file.FullName, FileMode.Open, FileAccess.Read,
-                        FileShare.ReadWrite | FileShare.Delete);
+                    using var entries = Directory.EnumerateFileSystemEntries(directory).GetEnumerator();
+                    _ = entries.MoveNext();
                 }
                 catch (UnauthorizedAccessException)
                 {
-                    await OpenServiceDiagnosticLogAsync();
+                    await OpenServiceDiagnosticLogAsync(HostLogStatus);
+                    return;
+                }
+                catch (DirectoryNotFoundException)
+                {
+                    HostLogStatus.Text = Strings.DiagnosticLogNotFound;
                     return;
                 }
                 catch (IOException)
                 {
-                    // Let the launcher decide for non-permission failures such
-                    // as a file disappearing; only access denial elevates.
+                    // Let the launcher decide for non-permission failures.
                 }
             }
 
             try
             {
-                if (!await launcher.LaunchFileInfoAsync(file))
-                    DiagnosticLogStatus.Text = Strings.CouldNotOpenDiagnosticLog;
+                if (!await launcher.LaunchDirectoryInfoAsync(new DirectoryInfo(directory)))
+                    HostLogStatus.Text = Strings.CouldNotOpenDiagnosticLog;
             }
             catch (UnauthorizedAccessException)
             {
-                if (lookup.Status == DiagnosticLogLookupStatus.FoundService)
-                    await OpenServiceDiagnosticLogAsync();
+                if (lookup.Status == DiagnosticLogFolderLookupStatus.FoundService)
+                    await OpenServiceDiagnosticLogAsync(HostLogStatus);
                 else
-                    DiagnosticLogStatus.Text = Strings.DiagnosticLogAccessDenied;
+                    HostLogStatus.Text = Strings.DiagnosticLogAccessDenied;
             }
             catch (Win32Exception error) when (error.NativeErrorCode == 5 &&
-                                               lookup.Status == DiagnosticLogLookupStatus.FoundService)
+                                               lookup.Status == DiagnosticLogFolderLookupStatus.FoundService)
             {
-                await OpenServiceDiagnosticLogAsync();
+                await OpenServiceDiagnosticLogAsync(HostLogStatus);
             }
             catch (Exception error) when (error is IOException or Win32Exception)
             {
-                DiagnosticLogStatus.Text = Strings.CouldNotOpenDiagnosticLog;
+                HostLogStatus.Text = Strings.CouldNotOpenDiagnosticLog;
             }
         }
         catch (UnauthorizedAccessException)
         {
-            DiagnosticLogStatus.Text = Strings.DiagnosticLogAccessDenied;
+            HostLogStatus.Text = Strings.DiagnosticLogAccessDenied;
         }
         catch (Exception error) when (error is IOException or Win32Exception)
         {
-            DiagnosticLogStatus.Text = Strings.CouldNotOpenDiagnosticLog;
+            HostLogStatus.Text = Strings.CouldNotOpenDiagnosticLog;
         }
         finally
         {
-            _openingDiagnosticLog = false;
+            _openingHostLog = false;
         }
     }
 
-    private async Task OpenServiceDiagnosticLogAsync()
+    private async Task OpenServiceDiagnosticLogAsync(TextBlock status)
     {
         var open = PlatformFeatures.OpenServiceDiagnosticLog;
         if (!OperatingSystem.IsWindows() || open is null)
         {
-            DiagnosticLogStatus.Text = Strings.DiagnosticLogAccessDenied;
+            status.Text = Strings.DiagnosticLogAccessDenied;
             return;
         }
 
         var result = await open();
-        DiagnosticLogStatus.Text = result switch
+        status.Text = result switch
         {
             ServiceDiagnosticLogOpenResult.Canceled => Strings.DiagnosticLogElevationCanceled,
             ServiceDiagnosticLogOpenResult.NotFound => Strings.DiagnosticLogNotFound,

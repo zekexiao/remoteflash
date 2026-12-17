@@ -4,12 +4,16 @@
 #include <spdlog/sinks/stdout_sinks.h>
 #include <spdlog/spdlog.h>
 
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
+#include <exception>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -17,12 +21,13 @@ namespace remoteflash::log {
 
 namespace {
 
-constexpr int kRetentionDays = 7;
+constexpr int kDefaultRetentionDays = 7;
 
 std::mutex g_mutex;
 std::shared_ptr<spdlog::logger> g_logger;
 std::string g_appName;
 bool g_fileLogging = false;
+bool g_initialized = false;
 std::filesystem::path g_dirOverride;
 
 std::filesystem::path baseDir() {
@@ -41,19 +46,106 @@ std::filesystem::path baseDir() {
 #endif
 }
 
-void pruneOld(const std::filesystem::path& d) {
-    std::error_code ec;
-    if (!std::filesystem::is_directory(d, ec))
-        return;
-    const auto cutoff = std::filesystem::file_time_type::clock::now() - std::chrono::hours(24 * kRetentionDays);
-    for (const auto& entry : std::filesystem::directory_iterator(d, ec)) {
-        if (entry.path().extension() != ".log")
-            continue;
-        std::error_code ec2;
-        const auto written = entry.last_write_time(ec2);
-        if (!ec2 && written < cutoff)
-            std::filesystem::remove(entry.path(), ec2);
+bool parseDigits(std::string_view text, int& value) {
+    if (text.empty() || text.size() > 4)
+        return false;
+    int result = 0;
+    for (const char ch : text) {
+        if (ch < '0' || ch > '9')
+            return false;
+        result = result * 10 + (ch - '0');
     }
+    value = result;
+    return true;
+}
+
+std::chrono::year_month_day localToday() {
+    const auto now = std::chrono::system_clock::now();
+    const std::time_t time = std::chrono::system_clock::to_time_t(now);
+    std::tm tm{};
+#ifdef _WIN32
+    if (localtime_s(&tm, &time) != 0)
+        return {};
+#else
+    if (!localtime_r(&time, &tm))
+        return {};
+#endif
+    return {std::chrono::year{tm.tm_year + 1900}, std::chrono::month{static_cast<unsigned>(tm.tm_mon + 1)},
+            std::chrono::day{static_cast<unsigned>(tm.tm_mday)}};
+}
+
+std::chrono::sys_days dayOf(const std::chrono::year_month_day& date) {
+    return std::chrono::sys_days{date};
+}
+
+bool isRegularNotLink(const std::filesystem::path& path) {
+    std::error_code ec;
+    const auto status = std::filesystem::symlink_status(path, ec);
+    return !ec && std::filesystem::is_regular_file(status);
+}
+
+int pruneLogsAt(const std::filesystem::path& directory, const std::string& appName, int retentionDays,
+                const std::chrono::year_month_day& today) {
+    if (retentionDays <= 0)
+        retentionDays = kDefaultRetentionDays;
+    if (!today.ok())
+        return 0;
+
+    std::error_code ec;
+    if (!std::filesystem::is_directory(directory, ec) || ec)
+        return 0;
+
+    const auto cutoff = dayOf(today) - std::chrono::days(retentionDays - 1);
+    int removed = 0;
+    std::filesystem::directory_iterator it(directory, std::filesystem::directory_options::skip_permission_denied, ec);
+    const std::filesystem::directory_iterator end;
+    while (!ec && it != end) {
+        const auto path = it->path();
+        it.increment(ec);
+        try {
+            if (!isRegularNotLink(path))
+                continue;
+            const std::string name = path.filename().string();
+            std::chrono::year_month_day date{};
+            if (!detail::parseLogFileName(name, appName, &date))
+                continue;
+            if (dayOf(date) >= cutoff)
+                continue;
+            std::error_code removeEc;
+            std::filesystem::remove(path, removeEc);
+            if (!removeEc)
+                ++removed;
+        } catch (const std::exception&) {
+            // Best effort: an unreadable or vanishing entry must not stop cleanup.
+        }
+    }
+    return removed;
+}
+
+int pruneLogsNow(const std::filesystem::path& directory, const std::string& appName, int retentionDays) {
+    return pruneLogsAt(directory, appName, retentionDays, localToday());
+}
+
+std::string sanitizeLine(std::string text) {
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r'))
+        text.pop_back();
+    // A message value (for example an FFmpeg error or a path returned by an
+    // API) must not split one record into two or inject a fake record.
+    std::string out;
+    out.reserve(text.size());
+    for (size_t i = 0; i < text.size(); ++i) {
+        const char ch = text[i];
+        if (ch == '\r') {
+            out.push_back(' ');
+            if (i + 1 < text.size() && text[i + 1] == '\n')
+                ++i;
+        } else if (ch == '\n' || ch == '\0') {
+            out.push_back(' ');
+        } else {
+            out.push_back(ch);
+        }
+    }
+    return out;
 }
 
 std::shared_ptr<spdlog::sinks::sink> consoleSink() {
@@ -64,25 +156,31 @@ std::shared_ptr<spdlog::sinks::sink> consoleSink() {
     return sink;
 }
 
-std::shared_ptr<spdlog::sinks::sink> fileSink(const std::string& appName) {
-    const auto file = dir() / (appName + "_%Y-%m-%d.log");
-    // Rotates at midnight; the date in the file name is what pruning keys off.
+std::shared_ptr<spdlog::sinks::sink> fileSink(const std::filesystem::path& directory, const std::string& appName) {
+    const auto file = directory / (appName + "_%Y-%m-%d.log");
+    // Rotates at local midnight; the date in the file name is what pruning keys off.
     auto sink = std::make_shared<spdlog::sinks::daily_file_format_sink_mt>(file.string(), 0, 0);
-    sink->set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%l] [t%t] %v");
+    sink->set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%l] [%n] %v");
     return sink;
 }
 
-std::shared_ptr<spdlog::logger> makeLogger(bool withFile) {
+std::shared_ptr<spdlog::logger> makeLogger(bool withFile, bool* fileOpened = nullptr) {
+    if (fileOpened)
+        *fileOpened = false;
     std::vector<spdlog::sink_ptr> sinks;
     sinks.push_back(consoleSink());
     if (withFile) {
         try {
-            sinks.push_back(fileSink(g_appName));
-        } catch (const spdlog::spdlog_ex&) {
+            sinks.push_back(fileSink(baseDir(), g_appName));
+            if (fileOpened)
+                *fileOpened = true;
+        } catch (const std::exception&) {
             // No file then; console-only logging still beats crashing at startup.
+        } catch (...) {
         }
     }
-    auto logger = std::make_shared<spdlog::logger>("remoteflash", sinks.begin(), sinks.end());
+    const std::string name = g_appName.empty() ? "remoteflash" : g_appName;
+    auto logger = std::make_shared<spdlog::logger>(name, sinks.begin(), sinks.end());
     logger->set_level(spdlog::level::debug);
     // Stats parsing by the control center is line based and realtime, and crash
     // forensics want the tail of the file: everything flushes immediately.
@@ -126,11 +224,59 @@ void writeConsoleLine(std::string_view text) {
 }
 
 void write(spdlog::level::level_enum level, const char* fmt, va_list ap) {
-    std::string text = format(fmt, ap);
-    while (!text.empty() && (text.back() == '\n' || text.back() == '\r'))
-        text.pop_back();
-    if (!text.empty())
+    std::string text = sanitizeLine(format(fmt, ap));
+    if (text.empty())
+        return;
+    try {
         logger()->log(level, spdlog::string_view_t(text.data(), text.size()));
+    } catch (const std::exception&) {
+        // A full or suddenly unwritable log volume degrades to console-only
+        // instead of taking the host or session down.
+        std::lock_guard lk(g_mutex);
+        if (g_fileLogging) {
+            g_fileLogging = false;
+            g_logger = makeLogger(false);
+        }
+    } catch (...) {
+    }
+}
+
+bool initImpl(const char* appName, const std::filesystem::path& dirOverride, int retentionDays) {
+    const std::string name = appName && *appName ? appName : "remoteflash";
+    const int days = retentionDays > 0 ? retentionDays : kDefaultRetentionDays;
+    std::filesystem::path directory;
+    bool fileOpened = false;
+    bool startThread = false;
+    {
+        std::lock_guard lk(g_mutex);
+        if (g_initialized)
+            return g_fileLogging;
+        g_initialized = true;
+        g_appName = name;
+        g_dirOverride = dirOverride;
+        directory = baseDir();
+        std::error_code ec;
+        std::filesystem::create_directories(directory, ec);
+        pruneLogsNow(directory, name, days);
+        g_logger = makeLogger(true, &fileOpened);
+        g_fileLogging = fileOpened;
+        startThread = true;
+    }
+    if (startThread) {
+        // Long-running processes (the host can stream for days) must not
+        // accumulate files forever. The hourly wake-up re-evaluates the local
+        // date, so a process that crosses midnight prunes the expired day.
+        std::thread([directory, name, days] {
+            for (;;) {
+                std::this_thread::sleep_for(std::chrono::hours(1));
+                pruneLogsNow(directory, name, days);
+            }
+        }).detach();
+    }
+    // Do not echo the user's directory path into regular logs; the component
+    // and dated pattern are enough to locate the file.
+    info("logging to %s_<date>.log", name.c_str());
+    return fileOpened;
 }
 
 }  // namespace
@@ -140,62 +286,77 @@ std::filesystem::path dir() {
 }
 
 void init(const char* appName, const std::filesystem::path& dirOverride) {
-    {
-        std::lock_guard lk(g_mutex);
-        if (g_fileLogging)
-            return;
-        g_appName = appName;
-        g_dirOverride = dirOverride;
-        std::error_code ec;
-        std::filesystem::create_directories(baseDir(), ec);
-        pruneOld(baseDir());
-        g_logger = makeLogger(true);
-        g_fileLogging = true;
-    }
-    // Long-running processes (the share backend can stream for days) must not
-    // accumulate files forever, so pruning repeats hourly in the background.
-    std::thread([] {
-        for (;;) {
-            std::this_thread::sleep_for(std::chrono::hours(1));
-            pruneOld(baseDir());
-        }
-    }).detach();
-    info("logging to %s", (dir() / (std::string(appName) + "_<date>.log")).string().c_str());
+    initImpl(appName, dirOverride, kDefaultRetentionDays);
+}
+
+bool initWithRetention(const char* appName, const std::filesystem::path& dirOverride, int retentionDays) {
+    return initImpl(appName, dirOverride, retentionDays);
 }
 
 void shutdown() {
-    std::lock_guard lk(g_mutex);
-    if (g_logger)
-        g_logger->flush();
+    try {
+        std::lock_guard lk(g_mutex);
+        if (g_logger)
+            g_logger->flush();
+    } catch (const std::exception&) {
+    } catch (...) {
+    }
 }
 
 int clearAll() {
+    std::string name;
+    std::filesystem::path directory;
+    bool wasFileLogging = false;
     {
         // Drop the file sink first: our own current log file is otherwise
         // locked against deletion on Windows. Console output continues.
         std::lock_guard lk(g_mutex);
-        if (g_fileLogging)
+        wasFileLogging = g_fileLogging;
+        name = g_appName;
+        directory = baseDir();
+        if (g_fileLogging) {
             g_logger = makeLogger(false);
+            g_fileLogging = false;
+        }
     }
 
     int failures = 0;
-    std::error_code ec;
-    const auto d = baseDir();
-    if (std::filesystem::is_directory(d, ec)) {
-        for (const auto& entry : std::filesystem::directory_iterator(d, ec)) {
-            if (entry.path().extension() != ".log")
-                continue;
-            std::error_code ec2;
-            std::filesystem::remove(entry.path(), ec2);
-            if (ec2)
-                ++failures;
+    if (!name.empty()) {
+        std::error_code ec;
+        if (std::filesystem::is_directory(directory, ec) && !ec) {
+            int removed = 0;
+            std::filesystem::directory_iterator it(directory,
+                                                   std::filesystem::directory_options::skip_permission_denied, ec);
+            const std::filesystem::directory_iterator end;
+            while (!ec && it != end) {
+                const auto path = it->path();
+                it.increment(ec);
+                try {
+                    if (!isRegularNotLink(path))
+                        continue;
+                    const std::string fileName = path.filename().string();
+                    if (!detail::parseLogFileName(fileName, name))
+                        continue;
+                    std::error_code removeEc;
+                    std::filesystem::remove(path, removeEc);
+                    if (removeEc)
+                        ++failures;
+                    else
+                        ++removed;
+                } catch (const std::exception&) {
+                    ++failures;
+                }
+            }
         }
     }
 
     {
         std::lock_guard lk(g_mutex);
-        if (g_fileLogging)
-            g_logger = makeLogger(true);
+        if (wasFileLogging) {
+            bool opened = false;
+            g_logger = makeLogger(true, &opened);
+            g_fileLogging = opened;
+        }
     }
     if (failures == 0)
         info("log files cleared");
@@ -235,5 +396,48 @@ void event(const char* name, const char* value) {
     }
     writeConsoleLine(line);
 }
+
+namespace detail {
+
+bool parseLogFileName(std::string_view name, std::string_view appName, std::chrono::year_month_day* date) {
+    constexpr std::string_view suffix = ".log";
+    if (appName.empty())
+        return false;
+    const size_t dateOffset = appName.size() + 1;
+    if (name.size() != dateOffset + 10 + suffix.size())
+        return false;
+    if (name.substr(0, appName.size()) != appName || name[appName.size()] != '_')
+        return false;
+    if (name.substr(dateOffset + 10) != suffix)
+        return false;
+    const std::string_view datePart = name.substr(dateOffset, 10);
+    if (datePart[4] != '-' || datePart[7] != '-')
+        return false;
+    int yearNumber = 0, monthNumber = 0, dayNumber = 0;
+    if (!parseDigits(datePart.substr(0, 4), yearNumber) || !parseDigits(datePart.substr(5, 2), monthNumber) ||
+        !parseDigits(datePart.substr(8, 2), dayNumber))
+        return false;
+    if (yearNumber < 1 || monthNumber < 1 || monthNumber > 12 || dayNumber < 1 || dayNumber > 31)
+        return false;
+    const std::chrono::year_month_day parsed{std::chrono::year{yearNumber},
+                                             std::chrono::month{static_cast<unsigned>(monthNumber)},
+                                             std::chrono::day{static_cast<unsigned>(dayNumber)}};
+    if (!parsed.ok())
+        return false;
+    if (date)
+        *date = parsed;
+    return true;
+}
+
+int pruneLogs(const std::filesystem::path& directory, const std::string& appName, int retentionDays, int year,
+              int month, int day) {
+    const std::chrono::year_month_day today{std::chrono::year{year}, std::chrono::month{static_cast<unsigned>(month)},
+                                            std::chrono::day{static_cast<unsigned>(day)}};
+    if (!today.ok())
+        return 0;
+    return pruneLogsAt(directory, appName, retentionDays, today);
+}
+
+}  // namespace detail
 
 }  // namespace remoteflash::log

@@ -580,11 +580,18 @@
             <TextBlock Text="{Binding Main.Updates.CheckStatus}" Classes="muted" TextWrapping="Wrap"
                        IsVisible="{Binding Main.Updates.CheckStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
             <TextBlock Text="{x:Static loc:Strings.EncryptionHelp}" Classes="muted" TextWrapping="Wrap" />
-            <StackPanel Spacing="4" Margin="0,8,0,0" IsVisible="{Binding Main.Sharing.CanShareHost}">
-              <Button Content="{x:Static loc:Strings.OpenDiagnosticLog}" Classes="ghost sm"
-                      HorizontalAlignment="Left" Click="OpenDiagnosticLog_Click" />
-              <TextBlock x:Name="DiagnosticLogStatus" Classes="muted" TextWrapping="Wrap"
-                         IsVisible="{Binding #DiagnosticLogStatus.Text, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+            <StackPanel Spacing="4" Margin="0,8,0,0" IsVisible="{Binding !Main.IsAndroid}">
+              <WrapPanel>
+                <Button Content="{x:Static loc:Strings.OpenClientLogFolder}" Classes="ghost sm"
+                        HorizontalAlignment="Left" Click="OpenClientLogFolder_Click" />
+                <Button Content="{x:Static loc:Strings.OpenHostLogFolder}" Classes="ghost sm"
+                        HorizontalAlignment="Left" Click="OpenHostLogFolder_Click"
+                        IsVisible="{Binding Main.Sharing.CanShareHost}" />
+              </WrapPanel>
+              <TextBlock x:Name="ClientLogStatus" Classes="muted" TextWrapping="Wrap"
+                         IsVisible="{Binding #ClientLogStatus.Text, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+              <TextBlock x:Name="HostLogStatus" Classes="muted" TextWrapping="Wrap"
+                         IsVisible="{Binding #HostLogStatus.Text, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
             </StackPanel>
           </StackPanel>
         </Border>

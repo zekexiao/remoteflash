@@ -67,6 +67,9 @@ internal static class Program
             return;
         }
 
+        // Best-effort desktop client diagnostics; Android keeps logcat only.
+        ClientLog.Initialize();
+
         // Credentials in control.json use the platform protector. Android
         // installs its Keystore implementation in RemoteFlashApplication before
         // the shared view model is built.
