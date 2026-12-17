@@ -60,13 +60,15 @@ remoteflash 是远程桌面项目：Windows/Linux（X11）主机 C++20，Windows
 
 Windows 首次配置和中继部署见[构建与部署参考](docs/build-and-deploy.md)。[build.ps1](build.ps1) 配置/构建 `win-release`、运行 CTest 并把 Avalonia 桌面端发布到 `build/win-release/app`，日志写 `build_log.txt`；输出被占用时先关闭当前用户的 `remoteflash*` 进程（不提权），已安装的服务默认不动，服务二进制被锁时直接失败并提示先手动停服务，加 `-Elevate` 才经 UAC 停止服务。开发期间可以直接运行 `build.ps1`：它停掉本机正在运行的客户端/主机是预期行为，不需要先手动关闭，也不要因为它会杀进程而留到单独一步。master 由 CMake 调用 `dotnet publish` 输出到 `bin/master`，与 Avalonia 客户端分开；客户端带 `-r` 时默认自包含 JIT 发布。只构建 forwarder 可设 `-DREMOTEFLASH_BUILD_MASTER=OFF`。
 
+Windows 本机便携回环测试：相关改动需要时可自动进行，无需 VM 或额外确认。用独立测试构建直接启动 `remoteflash_host.exe`，使用已实现参数如 `--port <空闲端口> --password <临时6位密码> --state-dir <临时状态目录> --no-harden-state`（以 `host/main.cpp` 为准，`tests/direct_host_key_e2e.py` 可参考）；端口取空闲测试端口，密码用临时值，状态和日志放临时目录。用本机测试控制端直连 `127.0.0.1:<端口>`；画面检查需要已登录且未锁屏的桌面。默认优先用仓库现有 FFI/探针环回（按需直接跑仓库指定的相应脚本，如 `tests/file_browser_e2e.py`、`tests/direct_host_key_e2e.py`）；桌面 UI 只有在需要验证界面时、且隔离用户环境后才启动（Desktop 启动会写当前用户 `HKCU\Software\Classes\remoteflash` URI 注册并激活现有单实例客户端），不要直接在常用账号启动测试 GUI。不要用控制中心自动共享作为此场景入口，也不要用会关闭现有进程的 `build.ps1` 准备这类测试。只启停自己启动的测试进程并清理自己创建的测试资源，避免影响现有应用、已安装的 RemoteFlash 服务/配置、账号与用户数据；服务专属行为另行验证。
+
 每次提交前，从仓库根目录先运行 `python tools/format.py`，再运行 `python tools/format.py --check`，检查通过后提交，并把本次格式化产生的有效改动纳入提交。CI 使用 `clang-format==21.1.6`，可用 `python -m pip install clang-format==21.1.6` 安装；已有匹配的可执行文件时可用 `CLANG_FORMAT` 指向它。仓库脚本会直接覆盖已跟踪文件；新增 C++ 文件可先用 `python tools/format.py <文件路径>` 单独格式化，或先暂存再运行全库。
 
 | 改动范围 | 对应检查 |
 |---|---|
 | `core/`、线格式和会话状态 | `ctest --preset win-release --output-on-failure`；协议层核对固定字节样例。 |
 | master 或 forwarder | `relay_tcp_e2e`（需 Python 3 和空闲的 47810/47811）、`relay_access_key_e2e`、`account_e2e`、`admin_e2e`，以及 `relay_master_unit`。 |
-| Windows UI、渲染、主机 | 用测试凭据环回，检查会话激活、绘制、输入坐标和失焦行为。高帧率用 `python tests/video_fps_e2e.py`（`--min-fps` 默认 100）。Avalonia 环回用 `REMOTEFLASH_AUTOSTART_SHARE=1`、`REMOTEFLASH_HOST/PORT/PASSWORD`、`REMOTEFLASH_STATS_STDOUT=1`。 |
+| Windows UI、渲染、主机 | 用测试凭据环回，检查会话激活、绘制、输入坐标和失焦行为。高帧率用 `python tests/video_fps_e2e.py`（`--min-fps` 默认 100）。优先用仓库 FFI/探针环回；需验证 Avalonia 桌面 UI 时在隔离用户环境启动，并用 `REMOTEFLASH_HOST/PORT/PASSWORD`、`REMOTEFLASH_STATS_STDOUT=1` 连接独立启动的便携测试主机（见上）；`REMOTEFLASH_AUTOSTART_SHARE=1` 走控制中心共享，可能优先使用已安装服务，不作为便携回环入口。 |
 | UDP 丢包、TCP 启动、上传 | 在独立测试进程中设 `REMOTEFLASH_DROP_PERCENT=5`、`REMOTEFLASH_TCP_ONLY=1` 或 `REMOTEFLASH_TEST_SEND_FILE`；上传中切路径/重连用 `REMOTEFLASH_FORCE_SWITCH` / `REMOTEFLASH_FORCE_RECONNECT`；端到端弱网用 `python tests/weak_network_e2e.py`。 |
 | 文件传输（目录列表、下载、上传到指定目录、文件操作、暂停/继续/取消） | `python tests/file_browser_e2e.py build/win-release/bin --port 47960`（真实主机 + FFI 客户端环回，需要桌面；用 `-DREMOTEFLASH_FILE_BROWSER_E2E=ON` 配置后可登记进 CTest）；`ctest --preset win-release` 覆盖协议固定字节与主机状态机；`dotnet test avalonia/tests/RemoteFlash.App.Tests`。 |
 | Linux 主机或控制端 | `cmake --preset linux-release -DREMOTEFLASH_BUILD_MASTER=OFF`、`ctest --preset linux-release`；主机在 `Xvfb :1` 上运行，控制端在另一个显示上连接 `127.0.0.1`，检查画面、点击/键盘、剪贴板双向和窗口缩放。 |
