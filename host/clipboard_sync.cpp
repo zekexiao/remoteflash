@@ -39,12 +39,11 @@ public:
         return window_ != nullptr;
     }
 
-    bool write(uint8_t mode, const std::string& data,
-               const std::shared_ptr<ClipFileContentSource>& source = {}) {
+    bool write(uint8_t mode, const std::string& data, const std::shared_ptr<ClipFileContentSource>& source = {}) {
         if (mode == static_cast<uint8_t>(ClipMode::Files)) {
             std::vector<ClipFileDesc> descriptors;
-            if (!source || !parseClipFileList(
-                               {reinterpret_cast<const uint8_t*>(data.data()), data.size()}, descriptors))
+            if (!source ||
+                !parseClipFileList({reinterpret_cast<const uint8_t*>(data.data()), data.size()}, descriptors))
                 return false;
             std::string error;
             if (!winClipboardPublishFiles(descriptors, source, error)) {

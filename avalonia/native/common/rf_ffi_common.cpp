@@ -782,8 +782,7 @@ RF_API int rf_post_local_clipboard_files(void* h) {
             remoteflash::log::warn("clipboard: local file copy unsupported (%s)\n", error.c_str());
         return 0;
     }
-    return s->client.postClipboardFiles(std::move(snapshot.descriptors), std::move(snapshot.paths),
-                                        snapshot.sequence);
+    return s->client.postClipboardFiles(std::move(snapshot.descriptors), std::move(snapshot.paths), snapshot.sequence);
 #else
     return 0;
 #endif
@@ -825,8 +824,7 @@ RF_API int rf_apply_clipboard_html(void* h, const void* data, int size) {
         return -1;
     std::string plain;
     std::string html;
-    if (!remoteflash::parseClipHtmlPayload(
-            {static_cast<const uint8_t*>(data), static_cast<size_t>(size)}, plain, html))
+    if (!remoteflash::parseClipHtmlPayload({static_cast<const uint8_t*>(data), static_cast<size_t>(size)}, plain, html))
         return -1;
 #ifdef _WIN32
     std::string error;

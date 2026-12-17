@@ -78,11 +78,11 @@ constexpr uint64_t kPrincipalSwapIntervalUs = 10'000'000;
 constexpr uint32_t kHostAllow = remoteflash::kCapsDefined;
 #ifdef _WIN32
 constexpr uint32_t kHostCaps = kHostAllow | remoteflash::kCapClipPng | remoteflash::kCapVirtualDisplay |
-                               remoteflash::kCapMonitorSwitch | remoteflash::kCapClipFiles |
-                               remoteflash::kCapFileHash | remoteflash::kCapClipHtml;
+                               remoteflash::kCapMonitorSwitch | remoteflash::kCapClipFiles | remoteflash::kCapFileHash |
+                               remoteflash::kCapClipHtml;
 #else
-constexpr uint32_t kHostCaps = kHostAllow | remoteflash::kCapClipPng | remoteflash::kCapMonitorSwitch |
-                               remoteflash::kCapFileHash;
+constexpr uint32_t kHostCaps =
+    kHostAllow | remoteflash::kCapClipPng | remoteflash::kCapMonitorSwitch | remoteflash::kCapFileHash;
 #endif
 
 // Per-client session state. Multiple clients may be active concurrently; each

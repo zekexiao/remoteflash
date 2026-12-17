@@ -613,8 +613,8 @@ bool loadIncomingFiles(IncomingFileMap& files, const std::string& path, uint64_t
         f.bitmap.resize(bitmapBytes / sizeof(uint64_t));
         if (bitmapBytes)
             in.read(reinterpret_cast<char*>(f.bitmap.data()), static_cast<std::streamsize>(bitmapBytes));
-        if (!in || f.chunkCount > 0xffffffffu || f.received > f.chunkCount ||
-            (f.flags & kFileMetaFlagClipboard) || f.bitmap.size() != (f.chunkCount + 63) / 64)
+        if (!in || f.chunkCount > 0xffffffffu || f.received > f.chunkCount || (f.flags & kFileMetaFlagClipboard) ||
+            f.bitmap.size() != (f.chunkCount + 63) / 64)
             continue;
         const auto native = validatedHostNativePath(pathUtf8);
         if (!native || pathUtf8.size() > kFilePathMax)

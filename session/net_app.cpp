@@ -509,8 +509,7 @@ void StreamClient::NetSession::pumpActiveSession(uint64_t now) {
     if (watch != watchModeApplied || fileOnly != fileOnlyApplied) {
         // Watch and file-only modes are native authorization changes, not
         // just UI suppression: revoke the removed bits in a new revision.
-        nextAllow = (nextAllow & ~(inputBits | clipBits)) |
-                    (maskAllow(computeAllow()) & (inputBits | clipBits));
+        nextAllow = (nextAllow & ~(inputBits | clipBits)) | (maskAllow(computeAllow()) & (inputBits | clipBits));
         watchModeApplied = watch;
         fileOnlyApplied = fileOnly;
     }
@@ -1303,8 +1302,8 @@ void StreamClient::NetSession::pumpTransfers(uint64_t now) {
         constexpr uint64_t managedRateWaitUs =
             uint64_t(kFileChunkSize) * 8000 * StreamClient::kMaxParallelTransfers * 2;
         constexpr uint64_t verifyWaitUs = 5ull * 60 * 1000 * 1000;
-        const uint64_t timeout = kFileProgressTimeoutUs + (managed() ? managedRateWaitUs : 0) +
-                                 (t.verify.awaiting ? verifyWaitUs : 0);
+        const uint64_t timeout =
+            kFileProgressTimeoutUs + (managed() ? managedRateWaitUs : 0) + (t.verify.awaiting ? verifyWaitUs : 0);
         if (now - t.lastProgressUs > timeout)
             failTransfer(t, "no progress", kFileFailTimeout);
     }
@@ -1416,9 +1415,10 @@ void StreamClient::NetSession::handleFileVerifyResult(std::vector<uint8_t>& msg)
         t->lastProgressUs = nowUs();
         finishTransfer(*t);
     } else if (action == UploadVerifyState::Action::Fail) {
-        failTransfer(*t, result.status == static_cast<uint8_t>(FileVerifyStatus::Mismatch)
-                              ? "host reported a hash mismatch"
-                              : "host could not verify the file",
+        failTransfer(*t,
+                     result.status == static_cast<uint8_t>(FileVerifyStatus::Mismatch)
+                         ? "host reported a hash mismatch"
+                         : "host could not verify the file",
                      kFileFailWrite);
     } else {
         // The result arrived before all chunk FileResults (or before the
@@ -1433,11 +1433,9 @@ void StreamClient::NetSession::handleClipFilePull(Candidate& c, std::vector<uint
     if (!parseClipFilePull(msg, req))
         return;
     const bool permitted = (client.effectiveAllow_.load() & kCapClipToHost) &&
-                           (myCaps & c.host.snapshot().caps & kCapClipFiles) &&
-                           publishedClipFilesValid && req.clock == publishedClipFilesClock &&
-                           req.index < publishedClipPaths.size() &&
-                           req.index < publishedClipFiles.size() &&
-                           !publishedClipFiles[req.index].isDirectory();
+                           (myCaps & c.host.snapshot().caps & kCapClipFiles) && publishedClipFilesValid &&
+                           req.clock == publishedClipFilesClock && req.index < publishedClipPaths.size() &&
+                           req.index < publishedClipFiles.size() && !publishedClipFiles[req.index].isDirectory();
     switch (classifyClipAuth(req.auth, c.host.revision(), localAllowRev, permitted)) {
     case ClipAuthVerdict::Future: stageApp(c, msg); return;
     case ClipAuthVerdict::Apply: break;

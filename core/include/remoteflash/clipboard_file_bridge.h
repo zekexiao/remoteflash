@@ -23,8 +23,7 @@ namespace remoteflash {
 
 class ClipFileBridge final : public ClipFileContentSource {
 public:
-    ClipFileBridge(uint64_t clock, std::shared_ptr<std::atomic<bool>> authToken,
-                   std::vector<ClipFileDesc> descriptors)
+    ClipFileBridge(uint64_t clock, std::shared_ptr<std::atomic<bool>> authToken, std::vector<ClipFileDesc> descriptors)
         : clock_(clock), auth_(std::move(authToken)), descriptors_(std::move(descriptors)) {
         entries_.resize(descriptors_.size());
     }

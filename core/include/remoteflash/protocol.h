@@ -1969,10 +1969,9 @@ inline bool parseClipUpdate(std::span<const uint8_t> msg, ClipUpdateMsg& out) {
     out.files.clear();
     if (!r.ok())
         return false;
-    const bool text = out.mode == static_cast<uint8_t>(ClipMode::Text) ||
-                      out.mode == static_cast<uint8_t>(ClipMode::Html);
-    if (!text && out.mode != static_cast<uint8_t>(ClipMode::Clear) &&
-        out.mode != static_cast<uint8_t>(ClipMode::Files))
+    const bool text =
+        out.mode == static_cast<uint8_t>(ClipMode::Text) || out.mode == static_cast<uint8_t>(ClipMode::Html);
+    if (!text && out.mode != static_cast<uint8_t>(ClipMode::Clear) && out.mode != static_cast<uint8_t>(ClipMode::Files))
         return false;
     if (out.mode == static_cast<uint8_t>(ClipMode::Clear) && !out.data.empty())
         return false;
@@ -2006,8 +2005,8 @@ inline bool clipUpdateSupportedByCaps(const ClipUpdateMsg& msg, uint32_t peerCap
 inline size_t buildClipFileGet(std::span<uint8_t> out, const ClipFileGetMsg& m) {
     if (m.transferId == 0)
         return 0;
-    return protocol_detail::writeFields(out, ReliableApp::ClipFileGet, m.auth.senderAllowRev,
-                                        m.auth.receiverAllowRev, m.transferId, m.clock, m.index);
+    return protocol_detail::writeFields(out, ReliableApp::ClipFileGet, m.auth.senderAllowRev, m.auth.receiverAllowRev,
+                                        m.transferId, m.clock, m.index);
 }
 
 inline bool parseClipFileGet(std::span<const uint8_t> msg, ClipFileGetMsg& out) {
@@ -2020,8 +2019,8 @@ inline bool parseClipFileGet(std::span<const uint8_t> msg, ClipFileGetMsg& out) 
 inline size_t buildClipFilePull(std::span<uint8_t> out, const ClipFilePullMsg& m) {
     if (m.transferId == 0)
         return 0;
-    return protocol_detail::writeFields(out, ReliableApp::ClipFilePull, m.auth.senderAllowRev,
-                                        m.auth.receiverAllowRev, m.transferId, m.clock, m.index);
+    return protocol_detail::writeFields(out, ReliableApp::ClipFilePull, m.auth.senderAllowRev, m.auth.receiverAllowRev,
+                                        m.transferId, m.clock, m.index);
 }
 
 inline bool parseClipFilePull(std::span<const uint8_t> msg, ClipFilePullMsg& out) {

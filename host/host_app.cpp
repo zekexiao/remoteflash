@@ -1238,8 +1238,7 @@ void HostNetwork::handleFileMessage(HostSession& s, std::vector<uint8_t>& msg, b
                 isClip = true;
         }
         const bool clipPermitted = !managed && (hostCaps & kCapClipFiles) &&
-                                   (s.clientAuthz.snapshot().caps & kCapClipFiles) &&
-                                   (effective(s) & kCapClipToHost);
+                                   (s.clientAuthz.snapshot().caps & kCapClipFiles) && (effective(s) & kCapClipToHost);
         const bool permitted = isClip ? clipPermitted : (effective(s) & kCapFileUpload) != 0;
         const auto maximum = policy.limits[ResourcePolicy::FileBytes];
         if (!permitted) {
@@ -1723,12 +1722,11 @@ void HostNetwork::publishClipToSession(HostSession& s, uint8_t mode, const std::
     }
     const bool png = outMode == static_cast<uint8_t>(ClipMode::Png);
     const bool sendFiles = outMode == static_cast<uint8_t>(ClipMode::Files);
-    if (png &&
-        (!(s.clientAuthz.snapshot().caps & kCapClipPng) || outData.size() > kClipPngMaxBytes || !isClipboardPng(outData)))
+    if (png && (!(s.clientAuthz.snapshot().caps & kCapClipPng) || outData.size() > kClipPngMaxBytes ||
+                !isClipboardPng(outData)))
         return;
     if (sendFiles) {
-        if (managed || !(hostCaps & kCapClipFiles) || !(s.clientAuthz.snapshot().caps & kCapClipFiles) ||
-            !filePaths)
+        if (managed || !(hostCaps & kCapClipFiles) || !(s.clientAuthz.snapshot().caps & kCapClipFiles) || !filePaths)
             return;
         std::vector<ClipFileDesc> descriptors;
         if (!parseClipFileList({reinterpret_cast<const uint8_t*>(outData.data()), outData.size()}, descriptors) ||
@@ -1835,19 +1833,16 @@ void HostNetwork::handleClipFileGet(HostSession& s, std::vector<uint8_t>& msg) {
     if (!s.activePath)
         return;
     SessionFileTransport tx(s, policy, fileBudget, *this);
-    const bool permitted = (effective(s) & kCapClipFromHost) &&
-                           validClipFilePermission(s, static_cast<uint8_t>(ClipMode::Files)) &&
-                           req.auth.senderAllowRev == s.clientAuthz.revision() &&
-                           req.auth.receiverAllowRev == s.hostAllowRev;
-    if (!permitted || req.clock == 0 || req.clock != s.clipFileClock ||
-        req.index >= s.clipFileDescriptors.size() || req.index >= s.clipFilePaths.size() ||
-        s.clipFileDescriptors[req.index].isDirectory()) {
+    const bool permitted =
+        (effective(s) & kCapClipFromHost) && validClipFilePermission(s, static_cast<uint8_t>(ClipMode::Files)) &&
+        req.auth.senderAllowRev == s.clientAuthz.revision() && req.auth.receiverAllowRev == s.hostAllowRev;
+    if (!permitted || req.clock == 0 || req.clock != s.clipFileClock || req.index >= s.clipFileDescriptors.size() ||
+        req.index >= s.clipFilePaths.size() || s.clipFileDescriptors[req.index].isDirectory()) {
         browser.denyFileGet(s.id, req.transferId, tx);
         return;
     }
     const ClipFileDesc& desc = s.clipFileDescriptors[req.index];
-    browser.onClipFileGet(s.id, req.transferId, s.clipFilePaths[req.index], desc.size,
-                          baseNameOf(desc.name), tx);
+    browser.onClipFileGet(s.id, req.transferId, s.clipFilePaths[req.index], desc.size, baseNameOf(desc.name), tx);
 }
 
 void HostNetwork::cleanupClipboardStaging() {
@@ -1941,8 +1936,7 @@ void HostNetwork::pumpClipboardFiles(uint64_t now) {
     for (auto it = clipPulls.begin(); it != clipPulls.end();) {
         const auto fit = files.find(it->first);
         const bool timedOut =
-            fit == files.end() ? now - it->second.startedUs > 30'000'000
-                               : now - fit->second.lastTouchedUs > 30'000'000;
+            fit == files.end() ? now - it->second.startedUs > 30'000'000 : now - fit->second.lastTouchedUs > 30'000'000;
         if (timedOut) {
             if (it->second.bridge)
                 it->second.bridge->fail(it->second.index);

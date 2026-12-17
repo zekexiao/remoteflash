@@ -66,8 +66,8 @@ public:
     static constexpr size_t kMax = 32;
 
     void push(uint32_t fileId, uint8_t status) {
-        const auto it = std::find_if(items_.begin(), items_.end(),
-                                     [fileId](const Item& item) { return item.fileId == fileId; });
+        const auto it =
+            std::find_if(items_.begin(), items_.end(), [fileId](const Item& item) { return item.fileId == fileId; });
         if (it != items_.end()) {
             it->status = status;
             return;

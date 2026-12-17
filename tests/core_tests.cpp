@@ -2102,10 +2102,10 @@ static void testV3AppMessages() {
     std::vector<uint8_t> listBuf(kClipTextMaxBytes);
     const size_t listLen = buildClipFileList(listBuf, fileList);
     const std::vector<uint8_t> listWire = {
-        3,    0,                                        // count
-        0,    5, 0, 0, 0, 0, 0, 0, 0,   5, 0, 'a', '.', 't', 'x', 't',  // file a.txt
-        1,    0, 0, 0, 0, 0, 0, 0, 0,   3, 0, 's', 'u', 'b',             // dir sub
-        0,    8, 7, 6, 5, 4, 3, 2, 1,   9, 0, 's', 'u', 'b', '/', 'b', '.', 'b', 'i', 'n',
+        3, 0,                                        // count
+        0, 5, 0, 0, 0, 0, 0, 0, 0, 5, 0, 'a', '.', 't', 'x', 't',  // file a.txt
+        1, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 's', 'u', 'b',             // dir sub
+        0, 8, 7, 6, 5, 4, 3, 2, 1, 9, 0, 's', 'u', 'b', '/', 'b', '.', 'b', 'i', 'n',
     };
     CHECK(listLen == listWire.size() && std::memcmp(listBuf.data(), listWire.data(), listLen) == 0);
     std::vector<ClipFileDesc> parsedFiles;
@@ -2153,9 +2153,39 @@ static void testV3AppMessages() {
     get.index = 0x0A0B0C0Du;
     uint8_t fileReq[64];
     n = buildClipFileGet(fileReq, get);
-    const uint8_t expectedGet[] = {
-        static_cast<uint8_t>(ReliableApp::ClipFileGet), 11, 0, 0, 0, 0, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0,
-        4, 3, 2, 1, 8, 7, 6, 5, 4, 3, 2, 1, 13, 12, 11, 10};
+    const uint8_t expectedGet[] = {static_cast<uint8_t>(ReliableApp::ClipFileGet),
+                                   11,
+                                   0,
+                                   0,
+                                   0,
+                                   0,
+                                   0,
+                                   0,
+                                   0,
+                                   12,
+                                   0,
+                                   0,
+                                   0,
+                                   0,
+                                   0,
+                                   0,
+                                   0,
+                                   4,
+                                   3,
+                                   2,
+                                   1,
+                                   8,
+                                   7,
+                                   6,
+                                   5,
+                                   4,
+                                   3,
+                                   2,
+                                   1,
+                                   13,
+                                   12,
+                                   11,
+                                   10};
     CHECK(n == sizeof(expectedGet) && std::memcmp(fileReq, expectedGet, n) == 0);
     ClipFileGetMsg parsedGet;
     CHECK(parseClipFileGet({fileReq, n}, parsedGet) && parsedGet.transferId == 0x01020304u &&
@@ -2169,8 +2199,8 @@ static void testV3AppMessages() {
     n = buildFileVerifyResult(fileReq, 7, FileVerifyStatus::Mismatch);
     FileVerifyResultMsg verify;
     CHECK(n == 1 + kFileVerifyResultBodySize && fileReq[0] == static_cast<uint8_t>(ReliableApp::FileVerifyResult) &&
-          fileReq[1] == 7 && fileReq[5] == 1 && parseFileVerifyResult({fileReq, n}, verify) &&
-          verify.fileId == 7 && verify.status == 1);
+          fileReq[1] == 7 && fileReq[5] == 1 && parseFileVerifyResult({fileReq, n}, verify) && verify.fileId == 7 &&
+          verify.status == 1);
     fileReq[5] = 9;
     CHECK(!parseFileVerifyResult({fileReq, n}, verify));
     // New capability bits stay capability-only and never enter Allow.

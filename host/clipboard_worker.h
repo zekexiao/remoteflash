@@ -30,10 +30,9 @@ void runClipboardWorker(ClipboardState& clip, Clipboard& board, const std::atomi
                 clip.incoming.pop_front();
             }
             const bool authorized = !item.authorized || item.authorized->load(std::memory_order_relaxed);
-            const bool applied =
-                authorized && (item.mode == static_cast<uint8_t>(ClipMode::Clear)
-                                   ? board.clear()
-                                   : board.write(item.mode, item.data, item.fileSource));
+            const bool applied = authorized && (item.mode == static_cast<uint8_t>(ClipMode::Clear)
+                                                    ? board.clear()
+                                                    : board.write(item.mode, item.data, item.fileSource));
             if (authorized)
                 board.remoteHandled();
 
@@ -45,8 +44,7 @@ void runClipboardWorker(ClipboardState& clip, Clipboard& board, const std::atomi
                 clip.appliedOrigin = ClipOrigin::Client;
                 clip.appliedLocalGen = clip.localGen;
                 clip.appliedMode = item.mode;
-                clip.appliedSourceSessionId =
-                    item.mode == static_cast<uint8_t>(ClipMode::Files) ? item.sessionId : 0;
+                clip.appliedSourceSessionId = item.mode == static_cast<uint8_t>(ClipMode::Files) ? item.sessionId : 0;
                 if (item.mode == static_cast<uint8_t>(ClipMode::Files)) {
                     clip.activeFileBridge = std::dynamic_pointer_cast<ClipFileBridge>(item.fileSource);
                     clip.activeFileSessionId = clip.activeFileBridge ? item.sessionId : 0;

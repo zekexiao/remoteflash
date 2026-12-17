@@ -123,8 +123,8 @@ bool StreamClient::start(const std::string& host, uint16_t port, std::string pas
     {
         const std::string nonceKey = pinKey_ + "|" + password_;
         if (sessionNonce_ == 0 || nonceKey != sessionNonceKey_) {
-            sessionNonce_ = (static_cast<uint64_t>(cryptoRandomUniform(0x7FFFFFFFu)) << 32) |
-                            cryptoRandomUniform(0xFFFFFFFFu);
+            sessionNonce_ =
+                (static_cast<uint64_t>(cryptoRandomUniform(0x7FFFFFFFu)) << 32) | cryptoRandomUniform(0xFFFFFFFFu);
             if (sessionNonce_ == 0)
                 sessionNonce_ = 1;
             sessionNonceKey_ = nonceKey;
@@ -477,7 +477,7 @@ bool StreamClient::postClipboardHtml(std::string payload) {
 }
 
 int StreamClient::postClipboardFiles(std::vector<ClipFileDesc> files, std::vector<std::string> localPaths,
-                                    uint64_t clipboardSequence) {
+                                     uint64_t clipboardSequence) {
     if (files.empty() || files.size() != localPaths.size())
         return -1;
     std::vector<uint8_t> encoded(kClipTextMaxBytes);
@@ -505,9 +505,8 @@ int StreamClient::postClipboardFiles(std::vector<ClipFileDesc> files, std::vecto
             std::filesystem::file_size(pathFromUtf8(localPaths[i]), ec) != files[i].size)
             return 0;
     }
-    std::erase_if(clipOut_, [](const IncomingClip& item) {
-        return item.mode == static_cast<uint8_t>(ClipMode::Files);
-    });
+    std::erase_if(clipOut_,
+                  [](const IncomingClip& item) { return item.mode == static_cast<uint8_t>(ClipMode::Files); });
     IncomingClip item;
     item.mode = static_cast<uint8_t>(ClipMode::Files);
     item.data = std::move(data);
@@ -522,9 +521,9 @@ int StreamClient::postClipboardFiles(std::vector<ClipFileDesc> files, std::vecto
 }
 
 std::shared_ptr<ClipFileBridge> StreamClient::prepareIncomingClipboardFiles(uint64_t clock,
-                                                                           std::span<const uint8_t> data) {
-    if (clock == 0 || !clipInGate_->load(std::memory_order_relaxed) ||
-        !(effectiveAllow_.load() & kCapClipFromHost) || !clipFilesSupported_.load())
+                                                                            std::span<const uint8_t> data) {
+    if (clock == 0 || !clipInGate_->load(std::memory_order_relaxed) || !(effectiveAllow_.load() & kCapClipFromHost) ||
+        !clipFilesSupported_.load())
         return nullptr;
     std::vector<ClipFileDesc> files;
     if (!parseClipFileList(data, files) || files.empty())

@@ -29,8 +29,8 @@ using Microsoft::WRL::ComPtr;
 std::string wideToUtf8(const std::wstring& wide) {
     if (wide.empty())
         return {};
-    const int need = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), nullptr, 0, nullptr,
-                                         nullptr);
+    const int need =
+        WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
     if (need <= 0)
         return {};
     std::string out(static_cast<size_t>(need), '\0');
@@ -224,8 +224,7 @@ public:
         std::vector<uint8_t> buffer(64 * 1024);
         while (total < count.QuadPart) {
             ULONG got = 0;
-            const ULONG chunk =
-                static_cast<ULONG>(std::min<uint64_t>(count.QuadPart - total, buffer.size()));
+            const ULONG chunk = static_cast<ULONG>(std::min<uint64_t>(count.QuadPart - total, buffer.size()));
             const HRESULT hr = Read(buffer.data(), chunk, &got);
             if (FAILED(hr)) {
                 if (read)
@@ -330,8 +329,8 @@ public:
         if (cf == groupDescriptor_) {
             if ((format->tymed & TYMED_HGLOBAL) == 0)
                 return DV_E_TYMED;
-            HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(FILEGROUPDESCRIPTORW) +
-                                                                          descriptors_.size() * sizeof(FILEDESCRIPTORW));
+            HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT,
+                                      sizeof(FILEGROUPDESCRIPTORW) + descriptors_.size() * sizeof(FILEDESCRIPTORW));
             if (!mem)
                 return E_OUTOFMEMORY;
             auto* group = static_cast<FILEGROUPDESCRIPTORW*>(GlobalLock(mem));
@@ -626,8 +625,7 @@ private:
             ClipboardCommand* cmd = nullptr;
             {
                 std::unique_lock lk(mutex_);
-                cv_.wait_for(lk, std::chrono::milliseconds(20),
-                             [&] { return !commands_.empty() || quit_; });
+                cv_.wait_for(lk, std::chrono::milliseconds(20), [&] { return !commands_.empty() || quit_; });
                 if (!commands_.empty()) {
                     cmd = commands_.front();
                     commands_.pop_front();
@@ -743,7 +741,9 @@ bool winClipboardOleInitialize() {
     return hr == S_OK || hr == S_FALSE;
 }
 
-void winClipboardOleUninitialize() { OleUninitialize(); }
+void winClipboardOleUninitialize() {
+    OleUninitialize();
+}
 
 IDataObject* winClipboardCreateFileDataObject(const std::vector<ClipFileDesc>& descriptors,
                                               std::shared_ptr<ClipFileContentSource> source) {
@@ -828,9 +828,13 @@ bool winClipboardPublishFiles(const std::vector<ClipFileDesc>& descriptors,
     return clipboardThreadInstance().publish(descriptors, std::move(source), error);
 }
 
-void winClipboardClearFilesIfOwned() { clipboardThreadInstance().clearIfOwned(); }
+void winClipboardClearFilesIfOwned() {
+    clipboardThreadInstance().clearIfOwned();
+}
 
-void winClipboardReleaseOwnedFiles() { clipboardThreadInstance().releaseOwned(); }
+void winClipboardReleaseOwnedFiles() {
+    clipboardThreadInstance().releaseOwned();
+}
 
 std::string winClipboardEncodeHtml(std::string_view html) {
     if (html.empty())

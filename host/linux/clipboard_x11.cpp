@@ -54,8 +54,7 @@ public:
             XDestroyWindow(dpy_.get(), window_);
     }
 
-    bool write(uint8_t mode, const std::string& data,
-               const std::shared_ptr<remoteflash::ClipFileContentSource>& = {}) {
+    bool write(uint8_t mode, const std::string& data, const std::shared_ptr<remoteflash::ClipFileContentSource>& = {}) {
         if (mode != static_cast<uint8_t>(remoteflash::ClipMode::Text) &&
             mode != static_cast<uint8_t>(remoteflash::ClipMode::Png))
             return false;
