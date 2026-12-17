@@ -61,8 +61,8 @@ inline bool codecCanDeliver(Codec codec, const media::EncoderCaps& caps, uint8_t
 // policy restrictions and the codec capability bits advertised in Hello
 // (0 = unknown). Returns nullopt when no codec can deliver a legal stream.
 inline std::optional<Codec> resolveMediaCodec(bool configured, Codec configuredCodec, const media::EncoderCaps& caps,
-                                              uint8_t clientCaps, uint8_t pref,
-                                              const MediaNegotiationPolicy& policy, bool grayRequested) {
+                                              uint8_t clientCaps, uint8_t pref, const MediaNegotiationPolicy& policy,
+                                              bool grayRequested) {
     const auto tryCodec = [&](Codec codec) -> std::optional<Codec> {
         if (codecCanDeliver(codec, caps, clientCaps, policy, grayRequested))
             return codec;
@@ -104,9 +104,9 @@ inline std::optional<Codec> resolveMediaCodec(bool configured, Codec configuredC
 // Resolves chroma for the already-selected codec. Returns nullopt when policy
 // removed 4:2:0 and 4:4:4 cannot be delivered; Gray remains Gray.
 inline std::optional<media::ChromaMode> resolveMediaChroma(bool configured, media::ChromaMode configuredChroma,
-                                                            const media::EncoderCaps& caps, uint8_t clientCaps,
-                                                            uint8_t pref, const MediaNegotiationPolicy& policy,
-                                                            Codec codec) {
+                                                           const media::EncoderCaps& caps, uint8_t clientCaps,
+                                                           uint8_t pref, const MediaNegotiationPolicy& policy,
+                                                           Codec codec) {
     const bool usable444 = chroma444Usable(caps, clientCaps, policy.allowChroma444, codec);
     const auto finalize = [&](media::ChromaMode requested) -> std::optional<media::ChromaMode> {
         if (requested == media::ChromaMode::Yuv444)
@@ -124,13 +124,14 @@ inline std::optional<media::ChromaMode> resolveMediaChroma(bool configured, medi
     }
 }
 
-inline std::optional<MediaRequirement> resolveMediaRequirement(
-    bool codecConfigured, Codec configuredCodec, bool chromaConfigured, media::ChromaMode configuredChroma,
-    const media::EncoderCaps& caps, uint8_t clientCaps, uint8_t codecPref, uint8_t chromaPref,
-    const MediaNegotiationPolicy& policy) {
+inline std::optional<MediaRequirement> resolveMediaRequirement(bool codecConfigured, Codec configuredCodec,
+                                                               bool chromaConfigured,
+                                                               media::ChromaMode configuredChroma,
+                                                               const media::EncoderCaps& caps, uint8_t clientCaps,
+                                                               uint8_t codecPref, uint8_t chromaPref,
+                                                               const MediaNegotiationPolicy& policy) {
     const bool gray = grayChromaRequested(chromaConfigured, configuredChroma, chromaPref);
-    const auto codec =
-        resolveMediaCodec(codecConfigured, configuredCodec, caps, clientCaps, codecPref, policy, gray);
+    const auto codec = resolveMediaCodec(codecConfigured, configuredCodec, caps, clientCaps, codecPref, policy, gray);
     if (!codec)
         return std::nullopt;
     const auto chroma =

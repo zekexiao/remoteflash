@@ -26,6 +26,7 @@
 #ifdef _WIN32
 #include "virtual_display.h"
 #endif
+#include "input_backend.h"
 #include "input_inject.h"
 #include "passwords.h"
 #include "media/media.h"
@@ -76,6 +77,9 @@ struct Options : service::HostConfig {
     // restricted state directory; the host must not harden it again or the
     // invoking user loses write access to identity.key.
     bool noHardenState = false;
+    // Launched by the installed service: keyless Ctrl+Alt+Del requests are
+    // relayed to the service process, which alone can call SendSAS.
+    bool serviceSas = false;
 };
 
 bool parseArgs(int argc, char** argv, Options& o) {
@@ -112,6 +116,8 @@ bool parseArgs(int argc, char** argv, Options& o) {
             o.initIdentity = true;
         else if (a == "--no-harden-state")
             o.noHardenState = true;
+        else if (a == "--service-sas")
+            o.serviceSas = true;
         else
             return false;
     }
@@ -1453,7 +1459,7 @@ int main(int argc, char** argv) {
             "[--password xxxxxx] [--permanent-password pw] [--temp-password-mode after-use|daily] [--id 9digits] "
             "[--relay host[:port]] [--relay-key key] [--account-cert file] [--state-dir dir] [--force-relay] "
             "[--server-mode direct-ip|forward|enterprise] [--issuer-key hex] [--deployment-id id] "
-            "[--no-adaptive] [--no-harden-state]\n"
+            "[--no-adaptive] [--no-harden-state] [--service-sas]\n"
             "       remoteflash_host --init-identity [--state-dir dir] [--no-harden-state]\n");
         return 2;
     }
@@ -1477,6 +1483,11 @@ int main(int argc, char** argv) {
         return ok ? 0 : 1;
     }
     remoteflash::log::init("host", logDir);
+    input_backend::setSecureAttentionRelay(opt.serviceSas);
+#ifdef _WIN32
+    remoteflash::log::info("secure attention: %s\n",
+                           input_backend::secureAttentionAvailable() ? "available" : "unavailable");
+#endif
 #ifndef _WIN32
     // After log::init so the logs directory it creates is covered too.
     remoteflash::state::restrictToOwner(remoteflash::state::dir());

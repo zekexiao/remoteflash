@@ -86,6 +86,10 @@ enum class ReliableApp : uint8_t {
     MonitorListResult = 28,     // host -> client: requestId(4), status(1), count(1), entries
     MonitorSwitchRequest = 29,  // client -> host: requestId(4), index(1)
     MonitorSwitchResult = 30,   // host -> client: requestId(4), status(1)
+    // Short-lived credential a host issues over the encrypted channel for
+    // reconnects after a temporary password rotated. A client that does not
+    // advertise kCapReconnect never receives it; older endpoints ignore it.
+    ReconnectCredential = 31,   // host -> client: ttlSec(4 LE), len(1), credential
 };
 // clang-format on
 
@@ -114,6 +118,13 @@ inline constexpr uint32_t kCapVirtualDisplay = 1u << 10;
 // Host capability only: the host can list and switch its existing displays.
 // Never put this bit in Allow; the host gates it on keyboard + pointer control.
 inline constexpr uint32_t kCapMonitorSwitch = 1u << 11;
+// Capability only: the endpoint understands ReconnectCredential. Both sides
+// advertise it so a new host only issues credentials to a client that can use
+// them (and can present them to an old host harmlessly). Never put in Allow.
+inline constexpr uint32_t kCapReconnect = 1u << 12;
+// Host capability only: the host can inject a Secure Attention Sequence
+// (Ctrl+Alt+Del) through InputOpKind::SecureAttention. Never put in Allow.
+inline constexpr uint32_t kCapSecureAttention = 1u << 13;
 
 enum class VirtualDisplayAction : uint8_t { Add = 1, Restore = 2 };
 enum class VirtualDisplayStatus : uint8_t {
@@ -268,6 +279,18 @@ struct HostInfoMsg {
     std::string hostIp;
 };
 
+// Host -> client reconnect credential. `ttlSec` is relative to receipt (the
+// client's local clock), so clock skew between endpoints does not matter. The
+// credential is the same kind of ASCII secret the handshake already mixes into
+// the keys, only scoped to one recent session and short-lived.
+inline constexpr size_t kReconnectCredentialMaxBytes = 64;
+inline constexpr size_t kReconnectCredentialHeaderSize = 1 + 4 + 1;
+inline constexpr uint32_t kReconnectCredentialMaxTtlSec = 24 * 60 * 60;
+struct ReconnectCredentialMsg {
+    uint32_t ttlSec = 0;
+    std::string credential;
+};
+
 // Read-only metadata available to every authorized active session, including
 // viewing sessions. No capability/Allow bit is required. Little-endian fixed
 // body: valid(u8), CPU basis points(u16), used/total RAM bytes(u64 each),
@@ -297,6 +320,9 @@ inline bool hostStatusFresh(uint64_t receivedUs, uint64_t nowUs) {
 // clang-format off
 enum class InputOpKind : uint8_t {
     Key = 1, CommitText = 2, Edit = 3, Button = 4, Wheel = 5, ReleaseAll = 6, Paste = 7,
+    // Host-capability-gated (kCapSecureAttention): raise the Secure Attention
+    // Sequence (Ctrl+Alt+Del). Empty body; gated on kCapKeyPhysical.
+    SecureAttention = 8,
 };
 // clang-format on
 
@@ -1570,6 +1596,44 @@ inline bool parseHostInfo(std::span<const uint8_t> msg, HostInfoMsg& out) {
     return true;
 }
 
+inline bool validReconnectCredential(std::string_view value) {
+    if (value.size() < 16 || value.size() > kReconnectCredentialMaxBytes)
+        return false;
+    for (const char c : value)
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'))
+            return false;
+    return true;
+}
+
+inline size_t buildReconnectCredential(std::span<uint8_t> out, const ReconnectCredentialMsg& m) {
+    if (m.ttlSec == 0 || m.ttlSec > kReconnectCredentialMaxTtlSec || !validReconnectCredential(m.credential))
+        return 0;
+    ByteWriter w(out);
+    w.put(ReliableApp::ReconnectCredential, m.ttlSec, static_cast<uint8_t>(m.credential.size()));
+    w.putBytes({reinterpret_cast<const uint8_t*>(m.credential.data()), m.credential.size()});
+    return w.ok() ? w.size() : 0;
+}
+
+inline bool parseReconnectCredential(std::span<const uint8_t> msg, ReconnectCredentialMsg& out) {
+    if (msg.size() < kReconnectCredentialHeaderSize || msg[0] != static_cast<uint8_t>(ReliableApp::ReconnectCredential))
+        return false;
+    ByteReader r(msg.subspan(1));
+    uint32_t ttl = 0;
+    uint8_t len = 0;
+    if (!r.get(ttl, len))
+        return false;
+    if (ttl == 0 || ttl > kReconnectCredentialMaxTtlSec || len < 16 || len > kReconnectCredentialMaxBytes ||
+        r.rest().size() != len)
+        return false;
+    ReconnectCredentialMsg parsed;
+    parsed.ttlSec = ttl;
+    parsed.credential.assign(reinterpret_cast<const char*>(r.rest().data()), len);
+    if (!validReconnectCredential(parsed.credential))
+        return false;
+    out = std::move(parsed);
+    return true;
+}
+
 namespace protocol_detail {
 
 template <typename... Fields>
@@ -1612,6 +1676,10 @@ inline size_t buildInputOpPaste(std::span<uint8_t> out, const AllowAuth& auth, u
     return protocol_detail::buildInputOp(out, auth, seq, InputOpKind::Paste, clock);
 }
 
+inline size_t buildInputOpSecureAttention(std::span<uint8_t> out, const AllowAuth& auth, uint64_t seq) {
+    return protocol_detail::buildInputOp(out, auth, seq, InputOpKind::SecureAttention);
+}
+
 // Parses an InputOp message body after the ReliableApp tag. Validates the
 // exact body size per kind (CommitText: 1..kCommitTextMaxBytes).
 inline bool parseInputOp(std::span<const uint8_t> msg, InputOpMsg& out) {
@@ -1635,6 +1703,7 @@ inline bool parseInputOp(std::span<const uint8_t> msg, InputOpMsg& out) {
     case InputOpKind::Wheel: return r.getExact(out.dx, out.dy, out.x, out.y, out.pointerSeq);
     case InputOpKind::ReleaseAll: return body == 0;
     case InputOpKind::Paste: return r.getExact(out.clock);
+    case InputOpKind::SecureAttention: return body == 0;
     }
     return false;
 }

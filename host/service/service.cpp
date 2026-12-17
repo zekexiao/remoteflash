@@ -19,6 +19,7 @@
 #include "remoteflash/crypto.h"
 #include "remoteflash/log.h"
 #include "remoteflash/relay_protocol.h"
+#include "secure_attention.h"
 #include "state_dir.h"
 
 namespace remoteflash::service {
@@ -200,6 +201,15 @@ struct ChildLaunchResources {
 // The event protocol is "@event <name> [value]"; the service keeps the last
 // value per name so a control center that connects later still sees the
 // current password, device id and state without replaying stale transitions.
+bool softwareSasAllowed() {
+    DWORD value = 0;
+    DWORD size = sizeof(value);
+    const LSTATUS status =
+        RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System",
+                     L"SoftwareSASGeneration", RRF_RT_REG_DWORD, nullptr, &value, &size);
+    return status == ERROR_SUCCESS && remoteflash::host::softwareSasPolicyAllowsServices(value);
+}
+
 void updateEvent(std::vector<std::pair<std::string, std::string>>& events, const std::string& line) {
     const std::string body = line.substr(std::strlen(remoteflash::log::kEventPrefix));
     const size_t split = body.find(' ');
@@ -578,9 +588,8 @@ bool ServiceRuntime::hasClients() {
 // retry decision asks per client instead of trusting the last observed console.
 bool ServiceRuntime::hasClientInSession(DWORD session) {
     std::lock_guard lk(clientsMutex_);
-    return std::any_of(clients_.begin(), clients_.end(), [session](const std::unique_ptr<PipeClient>& client) {
-        return client->session == session;
-    });
+    return std::any_of(clients_.begin(), clients_.end(),
+                       [session](const std::unique_ptr<PipeClient>& client) { return client->session == session; });
 }
 
 void ServiceRuntime::dropClientsOutsideSession(DWORD consoleSession) {
@@ -808,6 +817,13 @@ void ServiceRuntime::handleCommand(const std::string& line, bool elevated) {
 void ServiceRuntime::handleHostLine(const std::string& line) {
     if (line.empty())
         return;
+    if (line.starts_with("@service ")) {
+        // Internal host->service control lines stay out of the control-center
+        // stream and never enter the log ring.
+        if (line == "@service sas")
+            sendSecureAttention();
+        return;
+    }
     const std::string_view incoming = "@event incoming";
     if (line == incoming || (line.starts_with(incoming) && line[incoming.size()] == ' ')) {
         std::lock_guard out(outputMutex_);
@@ -944,6 +960,57 @@ void ServiceRuntime::readHostLoop() {
     }
 }
 
+bool ServiceRuntime::sendSecureAttention() {
+    if (!systemMode_ || !hostPi_.hProcess) {
+        remoteflash::log::warn("service: secure attention requested outside a running service host\n");
+        return false;
+    }
+    if (!softwareSasAllowed()) {
+        remoteflash::log::warn("service: software SAS is disabled by policy (SoftwareSASGeneration must be 1 or 3)\n");
+        return false;
+    }
+    enablePrivilege(L"SeTcbPrivilege");
+    const HMODULE sas = LoadLibraryExW(L"sas.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!sas) {
+        remoteflash::log::error("service: sas.dll unavailable (error %lu)\n", GetLastError());
+        return false;
+    }
+    using SendSasFn = void(WINAPI*)(BOOL);
+    const auto sendSas = reinterpret_cast<SendSasFn>(GetProcAddress(sas, "SendSAS"));
+    if (!sendSas) {
+        FreeLibrary(sas);
+        remoteflash::log::error("service: sas.dll has no SendSAS\n");
+        return false;
+    }
+    // SendSAS simulates the sequence in the session of the impersonated token.
+    // The service sits in session 0; impersonate the console-session host token
+    // so the sequence lands on the active desktop/lock screen.
+    HANDLE processToken = nullptr;
+    HANDLE impersonation = nullptr;
+    bool ok = false;
+    if (OpenProcessToken(hostPi_.hProcess, TOKEN_DUPLICATE | TOKEN_QUERY, &processToken) &&
+        DuplicateTokenEx(processToken, TOKEN_IMPERSONATE | TOKEN_QUERY, nullptr, SecurityImpersonation,
+                         TokenImpersonation, &impersonation)) {
+        if (SetThreadToken(nullptr, impersonation)) {
+            sendSas(FALSE);
+            RevertToSelf();
+            ok = true;
+        } else {
+            remoteflash::log::warn("service: cannot impersonate host token for SAS (error %lu)\n", GetLastError());
+        }
+    } else {
+        remoteflash::log::warn("service: cannot open host token for SAS (error %lu)\n", GetLastError());
+    }
+    if (impersonation)
+        CloseHandle(impersonation);
+    if (processToken)
+        CloseHandle(processToken);
+    FreeLibrary(sas);
+    if (ok)
+        remoteflash::log::info("service: sent secure attention sequence\n");
+    return ok;
+}
+
 bool ServiceRuntime::launchHost(std::string& error) {
     if (!enablePrivilege(L"SeAssignPrimaryTokenPrivilege"))
         remoteflash::log::warn("service: SeAssignPrimaryTokenPrivilege unavailable\n");
@@ -1001,7 +1068,9 @@ bool ServiceRuntime::launchHost(std::string& error) {
 
     std::wstring cmdline = L"\"" + exe + L"\"";
     std::vector<std::string> args = hostArgs(cfg_, stateDir_);
-    if (!systemMode_)
+    if (systemMode_)
+        args.emplace_back("--service-sas");
+    else
         args.emplace_back("--no-harden-state");
     for (const std::string& arg : args)
         cmdline += L" \"" + widen(arg) + L"\"";
@@ -1191,8 +1260,8 @@ void ServiceRuntime::reconcile() {
         };
         const bool retrying = hostExitPromisesRestart(decision);
         if (retrying) {
-            broadcastToSession(consoleSession, "@event service " +
-                                                       hostExitEvent(true, static_cast<std::uint32_t>(exitCode)));
+            broadcastToSession(consoleSession,
+                               "@event service " + hostExitEvent(true, static_cast<std::uint32_t>(exitCode)));
         } else {
             // Do not leave the previous state on screen: the host is not
             // running. When sharing is still wanted the tail below re-announces

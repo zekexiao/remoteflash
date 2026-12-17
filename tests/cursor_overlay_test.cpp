@@ -48,8 +48,7 @@ int main() {
         return 1;
     }
     overlay.restore(pixels, pitch);
-    if (overlay.draw(pixels, pitch, picture, {}).w != 0 || overlay.restore(pixels, pitch).w != 0 ||
-        image != original) {
+    if (overlay.draw(pixels, pitch, picture, {}).w != 0 || overlay.restore(pixels, pitch).w != 0 || image != original) {
         std::fputs("Hidden cursor changed the picture\n", stderr);
         return 1;
     }
@@ -80,11 +79,10 @@ int main() {
             for (int y = 0; y < edgeHeight; ++y) {
                 for (int x = 0; x < edgeStride; ++x) {
                     const size_t index = static_cast<size_t>(y) * edgeStride + x;
-                    const bool inside = x >= edgePicture.x && x < edgePicture.x + edgePicture.w &&
-                                        y >= edgePicture.y && y < edgePicture.y + edgePicture.h;
+                    const bool inside = x >= edgePicture.x && x < edgePicture.x + edgePicture.w && y >= edgePicture.y &&
+                                        y < edgePicture.y + edgePicture.h;
                     if (!inside && edge[index] != edgeOriginal[index]) {
-                        std::fprintf(stderr, "Shape %d corner %d modified pixels outside the picture\n", shape,
-                                     corner);
+                        std::fprintf(stderr, "Shape %d corner %d modified pixels outside the picture\n", shape, corner);
                         return 1;
                     }
                     if (edge[index] != edgeOriginal[index])
@@ -113,8 +111,8 @@ int main() {
         snapshot.fill(background);
         const Snapshot originalCanvas = snapshot;
         auto* canvasPixels = reinterpret_cast<char*>(snapshot.data());
-        const PixelRect painted = overlay.draw(canvasPixels, wideStride * sizeof(uint32_t), widePicture,
-                                               {true, 32.0 / 63, 32.0 / 63, shape});
+        const PixelRect painted =
+            overlay.draw(canvasPixels, wideStride * sizeof(uint32_t), widePicture, {true, 32.0 / 63, 32.0 / 63, shape});
         if (painted.w <= 0 || painted.h <= 0) {
             std::fprintf(stderr, "Shape %d painted an empty rectangle\n", shape);
             return false;

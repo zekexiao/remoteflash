@@ -97,6 +97,14 @@ public sealed class VirtualKeyboardView : UserControl
     private readonly StackPanel _comboControls = new() { Orientation = Orientation.Horizontal, Spacing = 6 };
     private readonly ToggleButton _comboMode = new() { Content = Strings.ComboKeys };
     private readonly Button _sendCombo = new() { Content = Strings.SendCombo, IsVisible = false, IsEnabled = false };
+    private readonly Button _secureAttentionButton = new()
+    {
+        Content = Strings.SendCtrlAltDel,
+        Margin = new Thickness(3),
+        Padding = new Thickness(10, 6),
+        FontSize = 11,
+        IsVisible = false,
+    };
     private double _keyHeight = 34;
     private double _keyWidth;
 
@@ -131,6 +139,8 @@ public sealed class VirtualKeyboardView : UserControl
     }
 
     internal Action<int, bool>? SendKeyScan { get; set; }
+    internal Action? SendSecureAttention { get; set; }
+    internal bool SecureAttentionAvailable { get; set; }
 
     private bool IsComboMode => _comboMode.IsChecked == true;
 
@@ -150,6 +160,7 @@ public sealed class VirtualKeyboardView : UserControl
             _comboControls.IsVisible = !value;
             _keyboard.IsVisible = !value;
             _shortcutPanel.IsVisible = value;
+            _secureAttentionButton.IsVisible = value && SecureAttentionAvailable;
         }
     }
 
@@ -279,6 +290,8 @@ public sealed class VirtualKeyboardView : UserControl
             button.Click += (_, _) => SendChord([.. mods, key]);
             _shortcutPanel.Children.Add(button);
         }
+        _secureAttentionButton.Click += (_, _) => SendSecureAttention?.Invoke();
+        _shortcutPanel.Children.Add(_secureAttentionButton);
     }
 
     // The keyboard stretches to the panel width, so the key height follows the

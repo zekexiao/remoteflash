@@ -34,11 +34,14 @@ struct HostPath : remoteflash::PathLink {
     struct AltKey {
         remoteflash::SessionKeys keys;
         bool isTemp = false;
+        std::string reconnectToken;
     };
     std::vector<AltKey> altKeys;
     bool haveKeys = false;
     bool handshakeEstablished = false;
     bool sessionUsedTemp = false;
+    bool sessionUsedReconnect = false;
+    std::string reconnectToken;
     uint64_t tempKeyGen = 0;
     int trialsLeft = 0;
     uint64_t handshakeStartedUs = 0;

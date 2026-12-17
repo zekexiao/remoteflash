@@ -470,7 +470,7 @@ void StreamClient::NetSession::dispatchControlRecord(Candidate& c, const uint8_t
                 grant.host != grantHash(reply.identityKey) || !deriveManagedSessionKeys(c.ch.keys, shared, false))
                 return;
             c.grantHandshake = grantHandshakeHash(c.kp.publicKey, reply);
-        } else if (!deriveClientSessionKeys(c.ch.keys, shared, client.password_))
+        } else if (!deriveClientSessionKeys(c.ch.keys, shared, credential))
             return;
         c.ch.encrypted = true;
         c.validSinceKeys = false;

@@ -314,6 +314,12 @@ public sealed class SessionController : IDisposable
 
     public void RequestKeyFrame() => Guard(NativeMethods.rf_request_key_frame);
 
+    public bool CanSendSecureAttention => !_disposed && _handle != IntPtr.Zero &&
+        NativeMethods.rf_can_send_secure_attention(_handle) != 0;
+
+    public bool SendSecureAttention() => !_disposed && _handle != IntPtr.Zero &&
+        NativeMethods.rf_send_secure_attention(_handle) != 0;
+
     public void NotifyNetworkChanged() => Guard(NativeMethods.rf_network_changed);
 
     public void SetConfig(int bitrateMbps, int fps, int codec = -1, int chroma = -1) =>

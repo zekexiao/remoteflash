@@ -6,6 +6,7 @@
 
 #include "clipboard_sync.h"
 #include "host_network_impl.h"
+#include "input_backend.h"
 #include "input_inject.h"
 #include "remoteflash/clock.h"
 
@@ -68,6 +69,11 @@ InputPipeline::Verdict HostNetwork::gate(const HostSession& s, uint64_t seq, con
     case InputOpKind::Button:
     case InputOpKind::Wheel: required = kCapPointer; break;
     case InputOpKind::Paste: required = kCapPasteVersioned; break;
+    case InputOpKind::SecureAttention:
+        if (!(hostCaps & kCapSecureAttention) || !input_backend::secureAttentionAvailable())
+            return InputPipeline::Verdict::ConsumeStale;
+        required = kCapKeyPhysical;
+        break;
     default: break;
     }
     return (effective(s) & required) ? InputPipeline::Verdict::Execute : InputPipeline::Verdict::ConsumeStale;

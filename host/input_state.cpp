@@ -124,6 +124,7 @@ void injectInputOp(uint64_t sessionId, const InputOpMsg& op, const media::Displa
         return;
     case InputOpKind::ReleaseAll: injectReleaseAllHeld(sessionId); return;
     case InputOpKind::Paste: injectPasteShortcut(); return;
+    case InputOpKind::SecureAttention: input_backend::sendSecureAttention(); return;
     }
 }
 

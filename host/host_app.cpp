@@ -909,8 +909,30 @@ void HostNetwork::handleSessionOpen(HostPath& p, std::vector<uint8_t>& msg) {
             }
         }
     }
+    // A temporary password that rotates away cannot authenticate the next
+    // reconnect, and a restart of the host process loses the in-memory owner
+    // bookkeeping too. Hand the client a short-lived reconnect credential over
+    // the encrypted channel; the service and the portable host both persist it
+    // with the password. The client advertises kCapReconnect so older clients
+    // never receive an unknown message.
+    if (!managed && passwords.reconnectEnabled() && (s->clientAuthz.snapshot().caps & kCapReconnect)) {
+        std::string token;
+        if (p.sessionUsedReconnect && !p.reconnectToken.empty() &&
+            passwords.extendReconnect(p.reconnectToken, Passwords::kReconnectTtlSeconds))
+            token = p.reconnectToken;
+        else
+            token = passwords.issueReconnect();
+        if (!token.empty()) {
+            s->reconnectToken = std::move(token);
+            const uint64_t halfTtlUs = static_cast<uint64_t>(Passwords::kReconnectTtlSeconds) * 1'000'000 / 2;
+            // Queue before the SessionOpen reply: a client that sees the
+            // session activate must already hold the credential for a host
+            // restart that races the activation poll.
+            s->nextReconnectRefreshUs = queueReconnectCredential(*s) ? nowUs() + halfTtlUs : nowUs() + 100'000;
+        }
+    }
     uint8_t reply[24];
-    const size_t n = buildSessionOpen(reply, kHostCaps, s->hostAllow, request.nonce);
+    const size_t n = buildSessionOpen(reply, hostCaps, s->hostAllow, request.nonce);
     if (!n) {
         dropPath(p, "cannot build SessionOpen reply");
         return;
@@ -924,6 +946,30 @@ void HostNetwork::handleSessionOpen(HostPath& p, std::vector<uint8_t>& msg) {
         p.ch.rtx.queue({info, infoLen});
     queueHostInfo(*s, p);
     flushPendingApps(*s);
+}
+
+bool HostNetwork::queueReconnectCredential(HostSession& s) {
+    if (!s.activePath || s.activePath->drop || s.reconnectToken.empty())
+        return false;
+    const ReconnectCredentialMsg msg{Passwords::kReconnectTtlSeconds, s.reconnectToken};
+    uint8_t buf[kReconnectCredentialHeaderSize + kReconnectCredentialMaxBytes];
+    const size_t n = buildReconnectCredential(buf, msg);
+    return n != 0 && s.activePath->ch.rtx.queue({buf, n}).has_value();
+}
+
+void HostNetwork::pumpReconnectCredentials(uint64_t now) {
+    const uint64_t halfTtlUs = static_cast<uint64_t>(Passwords::kReconnectTtlSeconds) * 1'000'000 / 2;
+    for (auto& s : sessions) {
+        if (s->reconnectToken.empty() || !s->activePath || s->activePath->drop || now < s->nextReconnectRefreshUs)
+            continue;
+        if (!passwords.reconnectEnabled() ||
+            !passwords.extendReconnect(s->reconnectToken, Passwords::kReconnectTtlSeconds)) {
+            s->reconnectToken.clear();
+            s->nextReconnectRefreshUs = 0;
+            continue;
+        }
+        s->nextReconnectRefreshUs = queueReconnectCredential(*s) ? now + halfTtlUs : now + 100'000;
+    }
 }
 
 void HostNetwork::queueHostInfo(HostSession& s, HostPath& p) {

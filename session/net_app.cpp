@@ -357,6 +357,17 @@ void StreamClient::NetSession::dispatchReliable(Candidate& c, std::vector<uint8_
             client.monitorSwitchResults_.pop_front();
         break;
     }
+    case ReliableApp::ReconnectCredential: {
+        ReconnectCredentialMsg cred;
+        if (!parseReconnectCredential(msg, cred))
+            break;
+        client.noteReconnectCredential(cred.credential, cred.ttlSec);
+        // Later handshakes in this epoch (path switches, host restarts) use the
+        // credential immediately. The user password stays untouched for the
+        // next start() decision.
+        credential = std::move(cred.credential);
+        break;
+    }
     case ReliableApp::PasteResult: {
         PasteResultMsg pr;
         if (!parsePasteResult(msg, pr))

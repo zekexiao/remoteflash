@@ -3,17 +3,63 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <vector>
 
+#include "remoteflash/log.h"
 #include "remoteflash/protocol.h"
+#include "secure_attention.h"
 #include "utf8_conv.h"
 
 using namespace remoteflash;
 
 namespace input_backend {
 
+namespace {
+
+std::atomic<bool> g_serviceSasRelay{false};
+
+bool softwareSasAllowed() {
+    DWORD value = 0;
+    DWORD size = sizeof(value);
+    const LSTATUS status =
+        RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System",
+                     L"SoftwareSASGeneration", RRF_RT_REG_DWORD, nullptr, &value, &size);
+    return status == ERROR_SUCCESS && remoteflash::host::softwareSasPolicyAllowsServices(value);
+}
+
+bool sasDllAvailable() {
+    const HMODULE module = LoadLibraryExW(L"sas.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!module)
+        return false;
+    const bool available = GetProcAddress(module, "SendSAS") != nullptr;
+    FreeLibrary(module);
+    return available;
+}
+
+}  // namespace
+
 bool available() {
+    return true;
+}
+
+void setSecureAttentionRelay(bool enabled) {
+    g_serviceSasRelay.store(enabled);
+}
+
+bool secureAttentionAvailable() {
+    return remoteflash::host::secureAttentionAvailable(g_serviceSasRelay.load(), sasDllAvailable(),
+                                                       softwareSasAllowed());
+}
+
+bool sendSecureAttention() {
+    if (!secureAttentionAvailable())
+        return false;
+    // The service process owns the actual SendSAS call: Windows only honours
+    // the sequence when it comes from the service itself (or a uiAccess app),
+    // not from a SYSTEM worker launched into the console session.
+    remoteflash::log::consoleOnly("@service sas");
     return true;
 }
 

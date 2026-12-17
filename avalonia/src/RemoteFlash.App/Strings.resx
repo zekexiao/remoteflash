@@ -1213,6 +1213,9 @@
   <data name="SendCombo" xml:space="preserve">
     <value>Send</value>
   </data>
+  <data name="SendCtrlAltDel" xml:space="preserve">
+    <value>Send Ctrl+Alt+Del</value>
+  </data>
   <data name="SendFiles" xml:space="preserve">
     <value>Send files</value>
   </data>

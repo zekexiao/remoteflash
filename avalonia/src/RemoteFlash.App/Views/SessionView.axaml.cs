@@ -276,7 +276,8 @@ public partial class SessionView : UserControl
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(SessionViewModel.EffectivePermissions) or nameof(SessionViewModel.HostLimits))
+        if (e.PropertyName is nameof(SessionViewModel.EffectivePermissions) or nameof(SessionViewModel.HostLimits)
+            or nameof(SessionViewModel.CanSendSecureAttention))
         {
             CloseMenus();
             UpdateKeyboardCapture();
@@ -903,6 +904,17 @@ public partial class SessionView : UserControl
         if (Vm is not { } vm || vm.WatchMode || MainExitConfirmationCoversInput ||
             _keyInputFilter.ShouldIgnoreVideoKey(ImeHasInputFocus, ReferenceEquals(e.Source, ImeBox), e.PhysicalKey, e.KeyModifiers))
             return;
+        // Ctrl+Alt+Del never reaches a Windows application as ordinary keys;
+        // platforms that do deliver it (Linux/macOS clients) should raise the
+        // remote host's secure attention sequence instead of typing three keys.
+        if (vm.CanSendSecureAttention && e.PhysicalKey == PhysicalKey.Delete &&
+            (e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Alt)) == (KeyModifiers.Control | KeyModifiers.Alt))
+        {
+            _heldUsages.Clear();
+            if (vm.SendSecureAttention())
+                e.Handled = true;
+            return;
+        }
         var usage = PhysicalKeyMap.ToHidUsage(e.PhysicalKey);
         if (usage == 0)
             return;
@@ -1293,6 +1305,18 @@ public partial class SessionView : UserControl
         fileTransfer.Click += OpenFileTransfer_Click;
         items.Add(fileTransfer);
 
+        if (vm.CanSendSecureAttention)
+        {
+            var sendSas = new MenuItem { Header = Strings.SendCtrlAltDel };
+            sendSas.Click += (_, _) =>
+            {
+                CloseMenus();
+                vm.SendSecureAttention();
+                VideoArea.Focus();
+            };
+            items.Add(sendSas);
+        }
+
         var keyframe = new MenuItem { Header = Strings.RequestKeyframe };
         keyframe.Click += RequestKeyFrame_Click;
         items.Add(keyframe);
@@ -1658,6 +1682,8 @@ public partial class SessionView : UserControl
 
         CloseIme();
         KeyboardPanel.SendKeyScan = Vm is { } vm ? vm.Session.KeyScan : null;
+        KeyboardPanel.SendSecureAttention = Vm is { } owner ? () => owner.SendSecureAttention() : null;
+        KeyboardPanel.SecureAttentionAvailable = Vm is { } sasOwner && sasOwner.CanSendSecureAttention;
         KeyboardPanel.ShowShortcuts = shortcuts;
         KeyboardPanelContainer.IsVisible = true;
     }

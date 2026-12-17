@@ -98,6 +98,11 @@ RF_API int rf_fill_media_info(void* h, int64_t* out);
 RF_API int rf_fill_media_info_v2(void* h, int64_t* out, int count);
 // Current negotiated kCap* permissions, including live AllowUpdate changes.
 RF_API uint32_t rf_effective_allow(void* h);
+// Host Secure Attention Sequence (Ctrl+Alt+Del). Returns 1 when the active
+// host advertises kCapSecureAttention and the session may send keyboard input.
+RF_API int rf_can_send_secure_attention(void* h);
+// Queues one SecureAttention InputOp. Returns 1 when queued, 0 when unavailable.
+RF_API int rf_send_secure_attention(void* h);
 
 // Runtime session details for the HUD, formatted as newline-separated
 // "key=value" lines (malloc'ed; release with rf_free_string):

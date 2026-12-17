@@ -23,4 +23,11 @@ void wheel(int clicksX, int clicksY);
 void typeUnicode(const std::string& utf8, bool keysHeld);
 void editKey(uint8_t action);
 
+// Secure Attention Sequence (Ctrl+Alt+Del). Only the Windows service host can
+// raise it: the host asks its parent service over stdout, and the service calls
+// SendSAS while impersonating the console session token.
+void setSecureAttentionRelay(bool enabled);
+bool secureAttentionAvailable();
+bool sendSecureAttention();
+
 }  // namespace input_backend

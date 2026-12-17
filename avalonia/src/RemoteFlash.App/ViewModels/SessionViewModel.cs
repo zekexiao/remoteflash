@@ -429,6 +429,7 @@ public sealed partial class SessionViewModel : ObservableObject
     partial void OnSessionConnectedChanged(bool value)
     {
         EffectivePermissions = value ? Session.EffectiveAllow : 0;
+        CanSendSecureAttention = value && Session.CanSendSecureAttention;
         OnPropertyChanged(nameof(RestrictionText));
         if (!value)
         {
@@ -517,8 +518,13 @@ public sealed partial class SessionViewModel : ObservableObject
     {
         OnPropertyChanged(nameof(RestrictionText));
         Session.SetVirtualDisplayWatchMode(value);
+        if (value)
+            CanSendSecureAttention = false;
         if (!value)
+        {
+            CanSendSecureAttention = SessionConnected && Session.CanSendSecureAttention;
             return;
+        }
         ResetVirtualDisplay();
         ResetMonitors();
         Session.ReleaseAll();
@@ -587,6 +593,20 @@ public sealed partial class SessionViewModel : ObservableObject
     [ObservableProperty, NotifyPropertyChangedFor(nameof(CanUseKeyboard), nameof(CanUseIme), nameof(CanUsePointer), nameof(CanSendFiles),
         nameof(CanBrowseFiles), nameof(CanReadClipboard), nameof(CanWriteClipboard), nameof(RestrictionText))]
     private uint _effectivePermissions;
+
+    // Host advertises kCapSecureAttention (Windows service host) and this
+    // session may send keyboard input, so Ctrl+Alt+Del can be sent remotely.
+    [ObservableProperty] private bool _canSendSecureAttention;
+
+    public bool SendSecureAttention()
+    {
+        if (!CanSendSecureAttention || !SessionConnected)
+            return false;
+        // Drop held modifiers (a physical Ctrl+Alt+Del reaches the key handler
+        // on platforms that let applications see it) before asking for the SAS.
+        Session.ReleaseAll();
+        return Session.SendSecureAttention();
+    }
 
     // protocol.h kCap* bits, after intersecting both peers' capabilities and allow revisions.
     public bool CanUseKeyboard => (EffectivePermissions & 1) != 0;
@@ -1051,6 +1071,9 @@ public sealed partial class SessionViewModel : ObservableObject
                 }
             }
             EffectivePermissions = Session.EffectiveAllow;
+            var canSas = Session.CanSendSecureAttention;
+            if (CanSendSecureAttention != canSas)
+                CanSendSecureAttention = canSas;
             RefreshMediaLimits();
             PollVirtualDisplay();
             PollMonitors();

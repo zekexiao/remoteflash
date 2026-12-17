@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -22,9 +23,18 @@ public:
         Daily,
     };
 
+    // A short-lived credential issued to a session over the encrypted channel so
+    // it can reconnect after the temporary password rotated (for example after
+    // the service relaunches the host on a console session switch). Valid until
+    // its wall-clock expiry; persisted with the password so a host restart keeps
+    // it usable for the reconnect window.
+    static constexpr uint32_t kReconnectTtlSeconds = 600;
+    static constexpr size_t kMaxReconnectCredentials = 16;
+
     struct Entry {
         std::string value;
         bool isTemp = false;
+        bool isReconnect = false;
     };
 
     // Loads or creates the persisted temporary password. `fixed` (from
@@ -36,9 +46,10 @@ public:
     void setTempPasswordMode(TempPasswordMode mode);
     TempPasswordMode tempPasswordMode() const;
 
-    // Every password a client may connect with right now: the temporary one
-    // plus the permanent one when set.
-    std::vector<Entry> validPasswords() const;
+    // Every password a client may connect with right now: the temporary one,
+    // the permanent one when set, and unexpired reconnect credentials.
+    // nowSec == 0 uses the current wall clock (tests pass an explicit time).
+    std::vector<Entry> validPasswords(uint64_t nowSec = 0) const;
 
     // Rotation. All return the new temporary password, or an empty string when the
     // fixed override, date check, or expiration mode means nothing changed.
@@ -48,13 +59,28 @@ public:
     // authenticated with the temporary password.
     std::string rotateTempAfterUse();
 
+    // Issues a reconnect credential valid for ttlSec from nowSec (0 = real
+    // clock). Returns an empty string when --password fixes the lifecycle.
+    std::string issueReconnect(uint32_t ttlSec = kReconnectTtlSeconds, uint64_t nowSec = 0);
+    // Extends a live reconnect credential on reconnection; false when unknown.
+    bool extendReconnect(const std::string& token, uint32_t ttlSec = kReconnectTtlSeconds, uint64_t nowSec = 0);
+    bool reconnectEnabled() const;
+
     void setPermanent(std::string password);
 
 private:
+    struct Reconnect {
+        std::string token;
+        uint64_t expiresSec = 0;
+    };
+
     std::string path() const;
     void persistLocked() const;
+    void pruneReconnectsLocked(uint64_t nowSec);
+    static uint64_t nowSeconds();
     static std::string todayString();
     static std::string generateTemp();
+    static std::string generateReconnect();
     std::string rotateTempLocked();
 
     mutable std::mutex m_;
@@ -62,5 +88,6 @@ private:
     std::string permanent_;
     std::string createdDate_;  // local date YYYYMMDD
     TempPasswordMode tempPasswordMode_ = TempPasswordMode::AfterUse;
+    std::vector<Reconnect> reconnects_;
     bool fixed_ = false;
 };

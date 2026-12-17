@@ -337,6 +337,16 @@ RF_API uint32_t rf_effective_allow(void* h) {
     return s ? s->client.effectiveAllow() : 0;
 }
 
+RF_API int rf_can_send_secure_attention(void* h) {
+    auto s = acquireSession(h);
+    return s && s->client.canSendSecureAttention() ? 1 : 0;
+}
+
+RF_API int rf_send_secure_attention(void* h) {
+    auto s = acquireSession(h);
+    return s && s->client.postSecureAttention() ? 1 : 0;
+}
+
 RF_API int rf_fill_media_info(void* h, int64_t* out) {
     int64_t values[6];
     if (!out || !rf_fill_media_info_v2(h, values, 6))

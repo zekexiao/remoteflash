@@ -25,6 +25,7 @@ Windows、macOS、Linux（X11）和 Android 控制端共用一套 Avalonia 12 + 
 
 - `rf_fill_media_info_v2(handle, out, count)` 一次读取六个 `int64_t` 元素，依次为编码能力、色度能力、最高帧率、整数 Mbps 提示、精确视频上限（kbps，0 表示无固定上限）和画质权限（位 0/1/2 分别允许原画质、自定义画质、自定义帧率）。`count` 是元素数，不是字节数。成功返回 1；不足六项、空指针或尚无媒体信息时返回 0，不写缓冲区。原 `rf_fill_media_info` 仍只写前四项。
 - `rf_effective_allow(handle)` 返回当前生效的会话权限位掩码。无权限或句柄无效时返回 0。
+- `rf_can_send_secure_attention(handle)` 在活动主机公布 `kCapSecureAttention` 且会话可发送物理键盘输入时返回 1；`rf_send_secure_attention(handle)` 排队一个 `InputOpKind::SecureAttention`，成功返回 1。服务主机用它发送远端 Ctrl+Alt+Del，便携主机始终返回 0。
 
 ## Android 发布签名
 

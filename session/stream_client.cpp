@@ -119,6 +119,19 @@ bool StreamClient::start(const std::string& host, uint16_t port, std::string pas
         pinKey_ = "enterprise:" + deploymentId + "#" + deviceId_;
     else
         pinKey_ = idMode_ ? deviceId_ : "ip:" + hostName_ + ":" + std::to_string(hostPort_);
+    {
+        std::lock_guard lk(credentialMutex_);
+        const uint64_t now = nowUs();
+        const bool reusable = !reconnectCredential_.empty() && reconnectPinKey_ == pinKey_ &&
+                              reconnectBasePassword_ == password_ && now < reconnectExpiresUs_;
+        if (!reusable) {
+            reconnectCredential_.clear();
+            reconnectBasePassword_.clear();
+            reconnectPinKey_.clear();
+            reconnectExpiresUs_ = 0;
+        }
+        sessionCredential_ = reusable ? reconnectCredential_ : password_;
+    }
     clearHostKeyPrompt();
     hostKeyDecision_ = 0;
     stats.failReason = kSessionFailNone;
@@ -218,12 +231,29 @@ void StreamClient::stop() {
     fileBytesDone = 0;
     fileBytesTotal = 0;
     fileQueueCount = 0;
+    hostCaps_ = 0;
     stats.cursorReceived = false;
     stats.cursorVisible = false;
     stats.activated = false;
     stats.connectStage = kConnectIdle;
     clearHostKeyPrompt();
     hostKeyDecision_ = 0;
+}
+
+std::string StreamClient::currentSessionCredential() const {
+    std::lock_guard lk(credentialMutex_);
+    return sessionCredential_;
+}
+
+void StreamClient::noteReconnectCredential(std::string token, uint32_t ttlSec) {
+    if (ttlSec == 0 || ttlSec > kReconnectCredentialMaxTtlSec || !validReconnectCredential(token))
+        return;
+    std::lock_guard lk(credentialMutex_);
+    reconnectCredential_ = token;
+    reconnectBasePassword_ = password_;
+    reconnectPinKey_ = pinKey_;
+    reconnectExpiresUs_ = nowUs() + static_cast<uint64_t>(ttlSec) * 1'000'000;
+    sessionCredential_ = std::move(token);
 }
 
 bool StreamClient::popCompressedFrame(CompleteFrame& out, int timeoutMs) {
@@ -320,6 +350,23 @@ void StreamClient::postReleaseAll() {
 
 void StreamClient::postPaste() {
     postPasteClock(clipPublishClock_.load());
+}
+
+bool StreamClient::canSendSecureAttention() const {
+    if (!run_ || !(hostCaps_.load() & kCapSecureAttention) || !(effectiveAllow_.load() & kCapKeyPhysical))
+        return false;
+    std::lock_guard lk(displayMutex_);
+    return !displayWatch_;
+}
+
+bool StreamClient::postSecureAttention() {
+    if (!canSendSecureAttention())
+        return false;
+    OpDesc d;
+    d.kind = InputOpKind::SecureAttention;
+    std::lock_guard lk(inputMutex_);
+    opIn_.push_back(std::move(d));
+    return true;
 }
 
 void StreamClient::postPasteClock(uint64_t clock) {

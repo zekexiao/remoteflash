@@ -69,6 +69,16 @@ bool available() {
     return x().usable;
 }
 
+void setSecureAttentionRelay(bool) {}
+
+bool secureAttentionAvailable() {
+    return false;
+}
+
+bool sendSecureAttention() {
+    return false;
+}
+
 int keyCodeFor(const HidScanMap& m) {
     const int evdev = hidScanToEvdev(m.scan, m.ext != 0);
     return evdev > 0 ? static_cast<KeyCode>(evdev + 8) : 0;

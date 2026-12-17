@@ -241,6 +241,11 @@ public:
     // Paste the clipboard version identified by `clock` (the one this client
     // last published) - requires kCapPasteVersioned both ways.
     void postPaste();
+    // Host Secure Attention Sequence (Ctrl+Alt+Del). Only the Windows service
+    // host advertises kCapSecureAttention; the request is an ordered InputOp
+    // gated on kCapKeyPhysical so watch mode and read-only sessions cannot use it.
+    bool canSendSecureAttention() const;
+    bool postSecureAttention();
 
     // Clipboard sync, thread-safe. postClipboardText queues a ClipUpdate for
     // reliable delivery to the host; fetchClipboardUpdate drains one received
@@ -435,6 +440,18 @@ private:
     std::string relaySpec_;
     Deployment deployment_ = Deployment::DirectIp;
     std::string password_;
+    // Short-lived host-issued reconnect credential. Kept across stop/start on
+    // this handle so a full session restart (console session switch backoff)
+    // still authenticates after the temporary password rotated. The UI never
+    // supplies or sees it; a different password or target drops it.
+    mutable std::mutex credentialMutex_;
+    std::string sessionCredential_;
+    std::string reconnectCredential_;
+    std::string reconnectBasePassword_;
+    std::string reconnectPinKey_;
+    uint64_t reconnectExpiresUs_ = 0;
+    std::string currentSessionCredential() const;
+    void noteReconnectCredential(std::string token, uint32_t ttlSec);
     IdentityKey managedController_;
     std::string relayKey_;
     mutable std::mutex grantMutex_;
@@ -485,6 +502,7 @@ private:
 
     std::atomic<uint8_t> codecCaps_{0};  // kCodecCap* bitmask, written once at startup
     std::atomic<uint32_t> effectiveAllow_{0};
+    std::atomic<uint32_t> hostCaps_{0};  // active host's advertised capabilities
     mutable std::mutex displayMutex_;
     bool displayAllowed_ = false;
     bool displayWatch_ = false;

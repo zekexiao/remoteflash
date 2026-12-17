@@ -36,6 +36,7 @@ void StreamClient::NetSession::pumpInput(Candidate& c) {
             break;
         case InputOpKind::ReleaseAll: n = buildInputOpReleaseAll(buf, auth, nextInputSeq); break;
         case InputOpKind::Paste: n = buildInputOpPaste(buf, auth, nextInputSeq, desc.clock); break;
+        case InputOpKind::SecureAttention: n = buildInputOpSecureAttention(buf, auth, nextInputSeq); break;
         }
         if (n == 0) {
             std::lock_guard lk(client.inputMutex_);

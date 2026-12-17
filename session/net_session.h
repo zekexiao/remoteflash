@@ -159,6 +159,9 @@ private:
     // Candidates
     // ------------------------------------------------------------------
     std::vector<std::shared_ptr<Candidate>> cands;
+    // Credential used for every handshake of this epoch: the user's password
+    // until the host issues a short-lived reconnect credential, then that token.
+    std::string credential;
     uint64_t nextCandId = 1;
     Candidate* pending = nullptr;  // carries our SessionOpen, awaiting reply
     Candidate* active = nullptr;   // the activated session
@@ -276,9 +279,9 @@ private:
     // Local authorization / sequencing state
     // ------------------------------------------------------------------
 #ifdef __ANDROID__
-    const uint32_t myCaps = kCapsDefined;
+    const uint32_t myCaps = kCapsDefined | kCapReconnect;
 #else
-    const uint32_t myCaps = kCapsDefined | kCapClipPng;
+    const uint32_t myCaps = kCapsDefined | kCapClipPng | kCapReconnect;
 #endif
     bool clipboardOn = true;
     uint64_t clipSeenGeneration = 0;

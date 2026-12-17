@@ -9,6 +9,7 @@
 #include "clipboard_sync.h"
 #include "desktop.h"
 #include "file_receiver.h"
+#include "input_backend.h"
 #include "input_inject.h"
 #include "remoteflash/clock.h"
 #include "remoteflash/log.h"
@@ -34,7 +35,10 @@ HostNetwork::HostNetwork(UvSocket& sock, uint16_t hostPort, ClientState& state, 
       managed(std::move(managedBinding)),
       mediaInfo(mediaInfo),
       relay(sock, *this, identity, hostDeviceId, std::move(relayEp), forceRelay, std::move(relayKey),
-            std::move(accountCert), passwords) {}
+            std::move(accountCert), passwords) {
+    if (input_backend::secureAttentionAvailable())
+        hostCaps |= kCapSecureAttention;
+}
 
 bool HostNetwork::policyAllows(const HostSession& s, uint64_t now) const {
     using P = ResourcePolicy;
@@ -169,7 +173,7 @@ std::optional<bool> HostNetwork::resourcePolicyResult(uint64_t serial, bool time
 uint32_t HostNetwork::effective(const HostSession& s) const {
     if (!s.activePath || (s.grant && (nowUs() >= s.leaseDeadlineUs || !policyAllows(s, nowUs()))))
         return 0;
-    const AuthzSnapshot local{kHostCaps, s.hostAllow, s.hostAllowRev};
+    const AuthzSnapshot local{hostCaps, s.hostAllow, s.hostAllowRev};
     return remoteflash::effectiveAllow(local, s.clientAuthz.snapshot());
 }
 
@@ -278,6 +282,8 @@ void HostNetwork::resetPathKeys(HostPath& p) {
     p.videoSeq = std::make_shared<std::atomic<uint64_t>>(1);
     p.altKeys.clear();
     p.sessionUsedTemp = false;
+    p.sessionUsedReconnect = false;
+    p.reconnectToken.clear();
     p.tempKeyGen = 0;
     p.stagedAllow.reset();
     p.trialsLeft = 0;
@@ -522,6 +528,7 @@ void HostNetwork::housekeeping() {
 
     relay.pump(now);
     pumpFileAdmissions(now);
+    pumpReconnectCredentials(now);
     if (managed)
         fileBudget.roll(relay::authNowSec());
     // Input injection and cursor polling are desktop-scoped: on the

@@ -109,6 +109,12 @@ internal static class NativeMethods
     internal static extern uint rf_effective_allow(IntPtr handle);
 
     [DllImport(Library)]
+    internal static extern int rf_can_send_secure_attention(IntPtr handle);
+
+    [DllImport(Library)]
+    internal static extern int rf_send_secure_attention(IntPtr handle);
+
+    [DllImport(Library)]
     internal static extern IntPtr rf_session_details(IntPtr handle);
 
     [DllImport(Library)]

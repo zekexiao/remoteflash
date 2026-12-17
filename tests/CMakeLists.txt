@@ -10,8 +10,8 @@ if(TARGET remoteflash_host)
 endif()
 
 add_executable(remoteflash_host_state_tests host_state_tests.cpp ../host/input_state.cpp ../host/file_browser.cpp
-                                           ../host/file_receiver.cpp)
-target_include_directories(remoteflash_host_state_tests PRIVATE ../host)
+                                           ../host/file_receiver.cpp ../host/passwords.cpp)
+target_include_directories(remoteflash_host_state_tests PRIVATE ../host ../host/common)
 target_link_libraries(remoteflash_host_state_tests PRIVATE remoteflash_core)
 if(WIN32)
   # The file browser impersonates the console user of the session.

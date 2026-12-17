@@ -147,6 +147,8 @@ void HostNetwork::processHello(HostPath& p, const Endpoint* from, const Hello& h
         p.handshakeStartedUs = now;
         p.altKeys.clear();
         p.sessionUsedTemp = false;
+        p.sessionUsedReconnect = false;
+        p.reconnectToken.clear();
         p.tempKeyGen = tempKeyGen;
         bool derived = managed && deriveManagedSessionKeys(p.ch.keys, shared, true);
         if (!managed) {
@@ -154,12 +156,15 @@ void HostNetwork::processHello(HostPath& p, const Endpoint* from, const Hello& h
                 SessionKeys ck;
                 if (!deriveServerSessionKeys(ck, shared, candidate.value))
                     continue;
+                const std::string reconnect = candidate.isReconnect ? candidate.value : std::string();
                 if (!derived) {
                     p.ch.keys = ck;
                     p.sessionUsedTemp = candidate.isTemp;
+                    p.sessionUsedReconnect = candidate.isReconnect;
+                    p.reconnectToken = reconnect;
                     derived = true;
                 } else {
-                    p.altKeys.push_back({ck, candidate.isTemp});
+                    p.altKeys.push_back({ck, candidate.isTemp, reconnect});
                 }
             }
         }
@@ -387,6 +392,8 @@ void HostNetwork::handleSessionRecord(HostPath& p, const uint8_t* data, size_t n
             if (altLen) {
                 p.ch.keys = alt.keys;
                 p.sessionUsedTemp = alt.isTemp;
+                p.sessionUsedReconnect = !alt.isTemp && !alt.reconnectToken.empty();
+                p.reconnectToken = alt.reconnectToken;
                 plainLen = altLen;
                 break;
             }

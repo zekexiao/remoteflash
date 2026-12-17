@@ -21,6 +21,8 @@
 #include "input_backend.h"
 #include "media_negotiation.h"
 #include "monitor_list.h"
+#include "passwords.h"
+#include "state_dir.h"
 #include "video_send_queue.h"
 
 using namespace remoteflash;
@@ -71,6 +73,14 @@ void typeUnicode(const std::string& text, bool keysHeld) {
 void editKey(uint8_t action) {
     events.emplace_back('e', action, 0);
 }
+void setSecureAttentionRelay(bool) {}
+bool secureAttentionAvailable() {
+    return true;
+}
+bool sendSecureAttention() {
+    events.emplace_back('s', 0, 0);
+    return true;
+}
 
 }  // namespace input_backend
 
@@ -115,6 +125,11 @@ void testInputSessions() {
     op.kind = InputOpKind::ReleaseAll;
     injectInputOp(2, op, {});
     expectEvents({{'t', 1, 0}, {'e', op.action, 0}, {'k', 0x2F, 1}, {'k', 0x2F, 0}, {'k', 0x1D, 0}, {'b', 0, 0}});
+
+    // SecureAttention reaches the platform backend without touching held keys.
+    op.kind = InputOpKind::SecureAttention;
+    injectInputOp(2, op, {});
+    expectEvents({{'s', 0, 0}});
 
     op.kind = InputOpKind::Wheel;
     op.dx = 60;
@@ -229,6 +244,77 @@ void testCursorPosition() {
     CHECK(edge.x == 65535 && edge.y == 65535 && edge.visible);
     CHECK(!cursorPosition({0, 1080, true, shape}, bounds).visible);
     CHECK(!cursorPosition({-960, 540, false, shape}, bounds).visible);
+}
+
+std::filesystem::path makeTempDir();
+
+void testPasswordsReconnectCredentials() {
+    const auto dir = makeTempDir();
+    remoteflash::state::setDir(dir.string());
+    constexpr uint64_t kBase = 4'000'000'000ull;  // well ahead of real wall time
+    std::string token;
+    std::string rotated;
+    std::string original;
+    {
+        Passwords p;
+        p.init("");
+        CHECK(p.reconnectEnabled());
+        const auto initial = p.validPasswords(kBase);
+        CHECK(initial.size() == 1 && initial[0].isTemp && !initial[0].isReconnect);
+        original = initial[0].value;
+        rotated = p.rotateTempAfterUse();
+        CHECK(!rotated.empty() && rotated != original);
+        token = p.issueReconnect(600, kBase + 2'000);
+        CHECK(remoteflash::validReconnectCredential(token));
+        const auto valid = p.validPasswords(kBase + 2'000);
+        CHECK(valid.size() == 2);  // rotated temporary password + reconnect token
+        bool sawToken = false;
+        for (const auto& entry : valid) {
+            CHECK(entry.value != original);
+            if (entry.value == token) {
+                sawToken = true;
+                CHECK(!entry.isTemp && entry.isReconnect);
+            }
+        }
+        CHECK(sawToken);
+        CHECK(p.validPasswords(kBase + 2'599).size() == 2);
+        CHECK(p.validPasswords(kBase + 2'600).size() == 1);  // exactly at expiry
+        CHECK(p.extendReconnect(token, 600, kBase + 2'500));
+        CHECK(p.validPasswords(kBase + 3'099).size() == 2);
+        CHECK(p.validPasswords(kBase + 3'100).size() == 1);
+        CHECK(!p.extendReconnect("not-a-credential", 600, kBase + 2'500));
+    }
+    {
+        // A host restart reloads the rotated temporary password and live tokens.
+        Passwords p;
+        p.init("");
+        const auto valid = p.validPasswords(kBase + 3'099);
+        bool sawRotated = false, sawToken = false;
+        for (const auto& entry : valid) {
+            if (entry.isTemp && entry.value == rotated)
+                sawRotated = true;
+            if (entry.value == token && entry.isReconnect)
+                sawToken = true;
+        }
+        CHECK(sawRotated && sawToken);
+    }
+    {
+        // Cap the number of live credentials; the oldest is evicted first.
+        Passwords p;
+        p.init("");
+        for (size_t i = 0; i < Passwords::kMaxReconnectCredentials + 2; ++i)
+            CHECK(!p.issueReconnect(60, kBase + 10'000 + i).empty());
+        CHECK(p.validPasswords(kBase + 10'000 + Passwords::kMaxReconnectCredentials + 1).size() ==
+              1 + Passwords::kMaxReconnectCredentials);
+    }
+    {
+        Passwords fixed;
+        fixed.init("fixed1");
+        CHECK(!fixed.reconnectEnabled());
+        CHECK(fixed.issueReconnect(600, 1'000).empty());
+        CHECK(fixed.validPasswords(1'000).size() == 1 && fixed.validPasswords(1'000)[0].isTemp);
+    }
+    remoteflash::state::setDir("");
 }
 
 void testServiceSettings() {
@@ -1785,6 +1871,7 @@ int main() {
     testInputSessions();
     testClipboard();
     testCursorPosition();
+    testPasswordsReconnectCredentials();
     testServiceSettings();
     testFilePathRules();
     testDirPageBudget();

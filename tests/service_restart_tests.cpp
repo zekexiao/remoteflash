@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <string>
 
+#include "common/secure_attention.h"
 #include "common/service_protocol.h"
 
 using namespace remoteflash::service;
@@ -109,6 +110,21 @@ void testEventTextMatchesConsumerBoundary() {
     CHECK(!isRetryExitEvent("retrying exited 1"));
 }
 
+void testSecureAttentionDecision() {
+    using namespace remoteflash::host;
+    // SoftwareSASGeneration: 0 none, 1 services, 2 Ease of Access, 3 both.
+    CHECK(!softwareSasPolicyAllowsServices(0));
+    CHECK(softwareSasPolicyAllowsServices(1));
+    CHECK(!softwareSasPolicyAllowsServices(2));
+    CHECK(softwareSasPolicyAllowsServices(3));
+    CHECK(!softwareSasPolicyAllowsServices(4));
+
+    CHECK(secureAttentionAvailable(true, true, true));
+    CHECK(!secureAttentionAvailable(false, true, true));
+    CHECK(!secureAttentionAvailable(true, false, true));
+    CHECK(!secureAttentionAvailable(true, true, false));
+}
+
 }  // namespace
 
 int main() {
@@ -116,5 +132,6 @@ int main() {
     testRestartPromiseRequiresEveryCondition();
     testExitEventTextKeepsExitCode();
     testEventTextMatchesConsumerBoundary();
+    testSecureAttentionDecision();
     return failures ? 1 : 0;
 }

@@ -61,12 +61,14 @@ void StreamClient::NetSession::updateEffective() {
         }
     };
     if (!active) {
+        client.hostCaps_.store(0);
         client.setDisplayAllowed(false);
         client.setMonitorAllowed(false);
         publish(0);
         client.clipPngSupported_.store(false);
         return;
     }
+    client.hostCaps_.store(active->host.snapshot().caps);
     const AuthzSnapshot local{myCaps, localAllow, localAllowRev};
     client.clipPngSupported_.store((myCaps & active->host.snapshot().caps & kCapClipPng) != 0);
     const auto effective = remoteflash::effectiveAllow(local, active->host.snapshot());
@@ -740,6 +742,7 @@ void StreamClient::NetSession::housekeeping() {
 }
 
 void StreamClient::NetSession::run() {
+    credential = client.currentSessionCredential();
     if (client.relayEnabled_ && !client.forceRelay_ && !tcpOnly)
         natProbe.start(masterUdp, nowUs());
     {

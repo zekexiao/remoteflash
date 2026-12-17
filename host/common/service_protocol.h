@@ -58,6 +58,11 @@
 // center must show the host as not running. A bare `exited <code>` from an
 // older service carries no such promise and must be shown as a plain exit.
 //
+// Host stdout has one internal line that the service consumes instead of
+// forwarding: `@service sas` asks the service process to raise the Secure
+// Attention Sequence (Ctrl+Alt+Del) for the console session. Only a host
+// launched with `--service-sas` sends it.
+//
 // A start that would launch the host is refused for a non-elevated sender
 // (`error elevation-required`); the control center answers with a UAC helper.
 // The permanent password is accepted only over this pipe; the service stores a

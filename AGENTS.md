@@ -31,7 +31,7 @@ remoteflash 是远程桌面项目：Windows/Linux（X11）主机 C++20，Windows
 - UDP 视频按码率节奏发送分片；NACK 优先覆盖已证实缺失的中间分片，尾部分片等较新的帧或发送宽限期。
 - NV12 纹理数组按切片创建 SRV，以兼容 AMD。
 - 输入坐标先按客户端实际视频矩形映射，再按主机采集输出区域还原；失焦时发送 `ReleaseAll`。
-- 视频有焦点且会话激活时安装 `WH_KEYBOARD_LL`，Win、Alt+Tab 等全局快捷键只作用于主机。钩子必须在失焦、最小化或断开时释放，并放行 `LLKHF_INJECTED` 事件以免本机环回回显。`Ctrl+Alt+Del` 和安全桌面不经过该钩子，属于平台限制。
+- 视频有焦点且会话激活时安装 `WH_KEYBOARD_LL`，Win、Alt+Tab 等全局快捷键只作用于主机。钩子必须在失焦、最小化或断开时释放，并放行 `LLKHF_INJECTED` 事件以免本机环回回显。`Ctrl+Alt+Del` 和安全桌面不经过该钩子：远端 SAS 走 `InputOpKind::SecureAttention`，由 Windows 服务进程在 `SoftwareSASGeneration` 允许服务时调用 `SendSAS`，便携主机不提供该能力。
 
 ## Windows 服务和凭据
 

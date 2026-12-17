@@ -137,6 +137,10 @@ struct HostSession {
     uint64_t sentHostInfoRev = 0;
     remoteflash::HostStatusDelivery hostStatusDelivery;
     SendStore::NackHistory nackedAtUs;
+    // Short-lived credential handed to this session for reconnects after the
+    // temporary password rotates. Empty when the client cannot accept one.
+    std::string reconnectToken;
+    uint64_t nextReconnectRefreshUs = 0;
 };
 
 class HostNetwork;
@@ -240,6 +244,8 @@ private:
 
     // --- Reliable application messages (host_app.cpp) ----------------------
     void handleSessionOpen(HostPath& p, std::vector<uint8_t>& msg);
+    bool queueReconnectCredential(HostSession& s);
+    void pumpReconnectCredentials(uint64_t now);
     bool canManageMonitors(const HostSession& s) const;
 #ifdef _WIN32
     bool canSwitchDisplay(const HostSession& s) const;
@@ -377,6 +383,9 @@ private:
     // consumed it, so only that client's standby paths may reclaim/switch.
     std::unordered_map<uint64_t, uint64_t> tempGenOwnerNonce;
     const MediaInfoMsg mediaInfo;  // advertised to every activated session
+    // Host-only capabilities for this process: kHostCaps plus runtime-gated
+    // bits such as kCapSecureAttention when the service can relay a SAS.
+    uint32_t hostCaps = kHostCaps;
 
     // Incoming file uploads keyed by (sessionNonce, fileId), retained across
     // brief disconnects for resume without collisions between clients.

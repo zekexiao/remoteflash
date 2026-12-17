@@ -2328,6 +2328,64 @@ static void testFileBrowserProtocol() {
 // v3: control-channel pointer move and probes
 // ---------------------------------------------------------------------------
 
+static void testReconnectAndSecureAttentionWire() {
+    // Reconnect credential message: tag 31, ttlSec(4 LE), len(1), credential.
+    CHECK(static_cast<uint8_t>(ReliableApp::ReconnectCredential) == 31);
+    const std::string token = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJ1234567";
+    CHECK(token.size() == 43 && validReconnectCredential(token));
+    CHECK(!validReconnectCredential("short"));
+    CHECK(!validReconnectCredential(std::string(65, 'a')));
+    CHECK(!validReconnectCredential("abcdefghijklmnop qrstuv"));
+    CHECK(validReconnectCredential(std::string(16, '-')) && validReconnectCredential(std::string(64, '_')));
+
+    uint8_t msg[128]{};
+    ReconnectCredentialMsg credential{600, token};
+    const size_t n = buildReconnectCredential(msg, credential);
+    CHECK(n == kReconnectCredentialHeaderSize + token.size());
+    CHECK(msg[0] == static_cast<uint8_t>(ReliableApp::ReconnectCredential));
+    CHECK(msg[1] == 0x58 && msg[2] == 0x02 && msg[3] == 0 && msg[4] == 0);  // 600 LE
+    CHECK(msg[5] == token.size());
+    CHECK(std::memcmp(msg + 6, token.data(), token.size()) == 0);
+    ReconnectCredentialMsg parsed;
+    CHECK(parseReconnectCredential({msg, n}, parsed) && parsed.ttlSec == 600 && parsed.credential == token);
+    CHECK(!parseReconnectCredential({msg, n - 1}, parsed));
+    msg[n] = 0;
+    CHECK(!parseReconnectCredential({msg, n + 1}, parsed));
+    CHECK(buildReconnectCredential(msg, {0, token}) == 0);
+    CHECK(buildReconnectCredential(msg, {kReconnectCredentialMaxTtlSec + 1, token}) == 0);
+    CHECK(buildReconnectCredential(msg, {600, "bad token with space"}) == 0);
+    msg[1] = 0;
+    msg[2] = 0;
+    CHECK(!parseReconnectCredential({msg, n}, parsed));  // ttl 0
+    msg[1] = 0x58;
+    msg[2] = 0x02;
+    msg[6] = static_cast<uint8_t>(' ');
+    CHECK(!parseReconnectCredential({msg, n}, parsed));  // invalid credential byte
+
+    // SecureAttention InputOp: tag 6, auth revisions, seq, kind 8, empty body.
+    CHECK(static_cast<uint8_t>(InputOpKind::SecureAttention) == 8);
+    const AllowAuth auth{2, 3};
+    uint8_t op[32]{};
+    const size_t on = buildInputOpSecureAttention(op, auth, 0x0102030405060708ull);
+    CHECK(on == 1 + kAllowAuthSize + 8 + 1);
+    CHECK(op[0] == static_cast<uint8_t>(ReliableApp::InputOp));
+    CHECK(op[1] == 2 && op[9] == 3);
+    CHECK(op[17] == 8 && op[18] == 7 && op[19] == 6 && op[20] == 5 && op[21] == 4);
+    CHECK(op[25] == static_cast<uint8_t>(InputOpKind::SecureAttention));
+    InputOpMsg parsedOp;
+    CHECK(parseInputOp({op, on}, parsedOp) && parsedOp.kind == InputOpKind::SecureAttention &&
+          parsedOp.seq == 0x0102030405060708ull && parsedOp.auth.senderAllowRev == 2);
+    CHECK(!parseInputOp({op, on - 1}, parsedOp));
+    op[on] = 0;
+    CHECK(!parseInputOp({op, on + 1}, parsedOp));
+
+    // Capability-only bits stay out of Allow.
+    CHECK(kCapReconnect == 0x1000 && kCapSecureAttention == 0x2000);
+    CHECK((kCapsDefined & (kCapReconnect | kCapSecureAttention)) == 0);
+    CHECK(allowWithinCaps(kCapsDefined | kCapReconnect | kCapSecureAttention, kCapsDefined));
+    CHECK(!allowWithinCaps(kCapsDefined | kCapSecureAttention, kCapSecureAttention));
+}
+
 static void testV3PointerAndProbe() {
     // PointerMove: fixed 37-byte body, exact length enforced.
     PointerMoveMsg pm;
@@ -3663,6 +3721,7 @@ int main() {
     testFileBatchReplyWire();
     testManagedOpenProof();
     testV3AppMessages();
+    testReconnectAndSecureAttentionWire();
     testHostStatusSoftwareRegression();
     testFileBrowserProtocol();
     testUtf8Path();

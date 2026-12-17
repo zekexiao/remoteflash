@@ -96,6 +96,7 @@ private:
     void clearIncomingSessions();
     void writeHostStdin(const std::string& line);
     void readHostLoop();
+    bool sendSecureAttention();
 
     void loadConfig();
     void saveConfig() const;
