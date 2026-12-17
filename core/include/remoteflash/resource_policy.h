@@ -42,7 +42,12 @@ struct ResourcePolicy {
         Relay,
         LanAudio,
         P2pAudio,
-        RelayAudio
+        RelayAudio,
+        // Appended so older signed policies leave them clear (deny) instead of
+        // shifting existing bit positions. New masters encode them from plan
+        // limits (and keep them denied by default when legacy codecs are).
+        Av1,
+        Vp9
     };
     enum Quota : unsigned {
         Incoming,
@@ -121,6 +126,10 @@ struct ResourcePolicy {
             info.codecCaps &= ~kCodecCapHevc;
         if (!has(H264))
             info.codecCaps &= ~kCodecCapH264;
+        if (!has(Av1))
+            info.codecCaps &= ~kCodecCapAv1;
+        if (!has(Vp9))
+            info.codecCaps &= ~kCodecCapVp9;
         if (!has(Chroma444))
             info.chromaCaps &= ~kChromaCapYuv444;
         if (!has(Chroma420))
@@ -160,7 +169,7 @@ struct ResourcePolicy {
         if (!available.codecCaps || !available.chromaCaps)
             return false;
         if (!caps)
-            return true;
+            return (available.codecCaps & (kCodecCapH264 | kCodecCapHevc)) != 0;
         const uint8_t codecs = static_cast<uint8_t>(available.codecCaps & caps);
         if (!codecs)
             return false;

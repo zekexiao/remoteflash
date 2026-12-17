@@ -109,8 +109,8 @@ struct MonitorInfo {
 // Used for MediaInfo and for clamping client requirements; the pipeline still
 // falls back at open time when a runtime surprises us.
 struct EncoderCaps {
-    uint8_t codecs = 0;   // kCodecCapH264 / kCodecCapHevc
-    bool chroma444 = false;
+    uint8_t codecs = 0;   // kCodecCap* codec bits (H264/Hevc/Av1/Vp9)
+    bool chroma444 = false;  // H.264/HEVC only; AV1/VP9 are 8-bit 4:2:0 first
     bool chromaGray = true;
 };
 
@@ -145,6 +145,15 @@ public:
     virtual ~PixelConverter() = default;
 
     virtual bool initialize(const FrameSource& source, int width, int height, int fps, ChromaMode chroma) = 0;
+    // Called after the encoder opened with the input layout it actually chose
+    // (a vendor encoder may fail and fall back to a CPU software encoder).
+    // A converter that needs a specific GPU staging format probes/allocates it
+    // here so unsupported hardware is detected before the first frame.
+    virtual bool prepareForEncoder(bool cpuFrames, ChromaMode chroma) {
+        (void)cpuFrames;
+        (void)chroma;
+        return true;
+    }
     virtual bool convert(Frame& source, Frame& destination) = 0;
     virtual void reset() = 0;
 };
@@ -172,6 +181,9 @@ public:
     // A null result means the pool is exhausted (frames are still in flight);
     // the caller should drop this capture, not rebuild the pipeline.
     virtual FramePtr acquireFrame() = 0;
+    // True when acquireFrame() returns system-memory planes rather than a
+    // backend-native GPU frame (for example FFmpeg libaom/libvpx or legacy 444).
+    virtual bool usesCpuFrames() const { return false; }
     virtual bool submit(Frame& frame, bool forceKey, uint64_t captureTsUs) = 0;
     virtual bool supportsRegionOfInterest() const { return false; }
     virtual bool submitWithRoi(Frame& frame, bool forceKey, uint64_t captureTsUs, std::span<const RegionOfInterest>) {

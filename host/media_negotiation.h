@@ -13,6 +13,8 @@ namespace remoteflash::host {
 struct MediaNegotiationPolicy {
     bool allowH264 = true;
     bool allowHevc = true;
+    bool allowAv1 = true;
+    bool allowVp9 = true;
     bool allowChroma420 = true;
     bool allowChroma444 = true;
 };
@@ -23,21 +25,34 @@ struct MediaRequirement {
 };
 
 inline bool codecAllowedByPolicy(Codec codec, const MediaNegotiationPolicy& policy) {
-    return codec == Codec::Hevc ? policy.allowHevc : policy.allowH264;
+    switch (codec) {
+    case Codec::H264: return policy.allowH264;
+    case Codec::Hevc: return policy.allowHevc;
+    case Codec::Av1: return policy.allowAv1;
+    case Codec::Vp9: return policy.allowVp9;
+    }
+    return false;
 }
 
 inline bool hostEncoderSupportsCodec(Codec codec, const media::EncoderCaps& caps) {
-    return (caps.codecs & (codec == Codec::Hevc ? kCodecCapHevc : kCodecCapH264)) != 0;
+    const uint8_t bit = codecCapBit(codec);
+    return bit != 0 && (caps.codecs & bit) != 0;
 }
 
 inline bool clientSupportsCodec(Codec codec, uint8_t clientCaps) {
-    return clientCaps == 0 || (clientCaps & (codec == Codec::Hevc ? kCodecCapHevc : kCodecCapH264)) != 0;
+    return codecCapsAllowCodec(clientCaps, codec);
+}
+
+inline bool validCodecPreference(uint8_t pref) {
+    return pref == static_cast<uint8_t>(Codec::H264) || pref == static_cast<uint8_t>(Codec::Hevc) ||
+           pref == static_cast<uint8_t>(Codec::Av1) || pref == static_cast<uint8_t>(Codec::Vp9);
 }
 
 // 4:4:4 needs an encoder that can produce it, policy/runtime permission, and a
-// client claim for the codec that was actually selected.
+// client claim for the codec that was actually selected. AV1/VP9 are 8-bit
+// 4:2:0 only in this protocol revision.
 inline bool chroma444Usable(const media::EncoderCaps& caps, uint8_t clientCaps, bool allowed, Codec codec) {
-    return allowed && caps.chroma444 && codecCapsSupport444(clientCaps, codec);
+    return allowed && caps.chroma444 && codecSupports444(codec) && codecCapsSupport444(clientCaps, codec);
 }
 
 inline bool grayChromaRequested(bool configured, media::ChromaMode configuredChroma, uint8_t pref) {
@@ -72,23 +87,32 @@ inline std::optional<Codec> resolveMediaCodec(bool configured, Codec configuredC
         if (auto picked = tryCodec(configuredCodec))
             return picked;
     }
-    if (pref == static_cast<uint8_t>(Codec::H264) || pref == static_cast<uint8_t>(Codec::Hevc)) {
+    if (validCodecPreference(pref)) {
         if (auto picked = tryCodec(static_cast<Codec>(pref)))
             return picked;
     }
+    // Automatic selection keeps the historical HEVC -> H.264 preference.
+    // AV1/VP9 are only considered automatically when neither legacy codec can
+    // deliver (for example a policy/backend that only permits the new codecs).
     if (auto picked = tryCodec(Codec::Hevc))
         return picked;
     if (auto picked = tryCodec(Codec::H264))
         return picked;
+    if (auto picked = tryCodec(Codec::Av1))
+        return picked;
+    if (auto picked = tryCodec(Codec::Vp9))
+        return picked;
     // An empty probe mask means probing produced no codec bits; keep trying the
-    // configured/default codec when 4:2:0 is permitted and policy/client allow it.
+    // configured/default legacy codec when 4:2:0 is permitted and policy/client
+    // allow it. New codecs are not guessed from an empty probe.
     if (caps.codecs == 0 && policy.allowChroma420) {
         const auto fallbackOk = [&](Codec codec) {
-            return codecAllowedByPolicy(codec, policy) && clientSupportsCodec(codec, clientCaps);
+            return isLegacyCodec(codec) && codecAllowedByPolicy(codec, policy) &&
+                   clientSupportsCodec(codec, clientCaps);
         };
         if (configured && fallbackOk(configuredCodec))
             return configuredCodec;
-        if (pref == static_cast<uint8_t>(Codec::H264) || pref == static_cast<uint8_t>(Codec::Hevc)) {
+        if (validCodecPreference(pref)) {
             const Codec want = static_cast<Codec>(pref);
             if (fallbackOk(want))
                 return want;

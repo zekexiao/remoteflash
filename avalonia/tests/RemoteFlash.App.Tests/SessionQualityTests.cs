@@ -153,6 +153,40 @@ public sealed class SessionQualityTests
     }
 
     [Fact]
+    public void NewCodecsUseExplicitCapabilityBitsAndStayVisibleInStatus()
+    {
+        // Host codec bitmask: H.264(0), HEVC(1), AV1(5), VP9(6); bit 2 is reserved.
+        var all = new MediaLimits((1 << 0) | (1 << 1) | (1 << 5) | (1 << 6), 7, 120, 0);
+        Assert.True(all.SupportsCodec(0));
+        Assert.True(all.SupportsCodec(1));
+        Assert.True(all.SupportsCodec(2));
+        Assert.True(all.SupportsCodec(3));
+        Assert.True(all.SupportsCodec(-1));
+        Assert.False(all.SupportsCodec(4));
+        var legacy = new MediaLimits(0x1B, 7, 120, 0);
+        Assert.False(legacy.SupportsCodec(2));
+        Assert.False(legacy.SupportsCodec(3));
+        var reservedOnly = new MediaLimits(1 << 2, 7, 120, 0);
+        Assert.False(reservedOnly.SupportsCodec(2));
+        Assert.Equal(new MediaQualityConfig(10, 60, 2, 0),
+            all.Apply(new MediaQualityConfig(10, 60, 2, 0)));
+        Assert.Equal(new MediaQualityConfig(10, 60, -1, 0),
+            legacy.Apply(new MediaQualityConfig(10, 60, 2, 0)));
+        Assert.Equal(new MediaQualityConfig(10, 60, 2, 0),
+            SessionQuality.Resolve(SessionQuality.CustomIndex, 10, 60, 2, 0));
+        Assert.Equal(new MediaQualityConfig(10, 60, 3, 0),
+            SessionQuality.Resolve(SessionQuality.CustomIndex, 10, 60, 3, 0));
+        Assert.Equal("H.264 / HEVC / AV1 / VP9",
+            SessionQuality.DescribeCodecCaps((1 << 0) | (1 << 1) | (1 << 5) | (1 << 6)));
+        Assert.Equal("H.264 / HEVC", SessionQuality.DescribeCodecCaps(3));
+        Assert.Equal("—", SessionQuality.DescribeCodecCaps(1 << 2));
+        Assert.Equal("libaom (AV1, SW)", SessionHudState.FormatEncoderName("libaom-av1"));
+        Assert.Equal("libvpx (VP9, SW)", SessionHudState.FormatEncoderName("libvpx-vp9"));
+        Assert.Equal("NVENC (AV1)", SessionHudState.FormatEncoderName("av1_nvenc"));
+        Assert.Equal(new[] { -1, 0, 1, 2, 3 }, SessionQuality.CodecValues);
+    }
+
+    [Fact]
     public void CustomQualityAndHudSettingsDefaultAndRoundTrip()
     {
         var context = ControlSettingsJsonContext.Default.ControlSettings;

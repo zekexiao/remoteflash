@@ -404,16 +404,19 @@ public sealed partial class SessionViewModel : ObservableObject
         Strings.Auto,
         Strings.CodecH264,
         Strings.CodecHevc,
+        Strings.CodecAv1,
+        Strings.CodecVp9,
     ];
 
     // Test-only: accept the first-contact fingerprint without a human.
     public bool AutoAcceptFingerprint { get; internal set; }
 
-    // Desktop decoders handle H.264, HEVC and 4:4:4 for both codecs. Android
-    // overrides this with the MediaCodec capability mask before connecting.
-    // Bits: kCodecCapH264/Hevc plus the per-codec H.264/HEVC 4:4:4 bits
-    // (kCodecCapH264Chroma444/Hevc).
-    public int CodecCaps { get; set; } = 0x1B;
+    // Desktop decoders handle H.264, HEVC and 4:4:4 for both codecs, plus
+    // AV1/VP9 8-bit 4:2:0 through FFmpeg. Android overrides this with the
+    // MediaCodec capability mask before connecting.
+    // Bits: kCodecCapH264/Hevc, per-codec H.264/HEVC 4:4:4 bits
+    // (kCodecCapH264Chroma444/Hevc), and AV1/VP9 (bits 5/6).
+    public int CodecCaps { get; set; } = 0x7B;
 
     [ObservableProperty] private string _host = "127.0.0.1";
     [ObservableProperty] private string _portText = "47800";
@@ -1456,7 +1459,9 @@ public sealed partial class SessionViewModel : ObservableObject
     private void RefreshMediaLimits()
     {
         MediaLimits? limits = Session.TryGetMediaInfo(out var codecs, out var chroma, out var fps, out _,
-            out var kbps, out var options) ? new MediaLimits(codecs, chroma, fps, kbps, options) : null;
+            out var kbps, out var options)
+            ? new MediaLimits(CodecCaps != 0 ? codecs & CodecCaps : codecs, chroma, fps, kbps, options)
+            : null;
         if (HostLimits == limits) return;
         ResetOverload();
         HostLimits = limits;
@@ -1515,7 +1520,7 @@ public sealed partial class SessionViewModel : ObservableObject
         {
             var codecCaps = limits.CodecCaps;
             var hostMaxFps = limits.Fps;
-            var codecs = (codecCaps & 3) switch { 3 => "H.264 / HEVC", 2 => "HEVC", 1 => "H.264", _ => "—" };
+            var codecs = SessionQuality.DescribeCodecCaps(codecCaps);
             _hudHostSummary = (hostMaxFps > 0 ? $"{codecs} · ≤{hostMaxFps}fps" : codecs) + $" · {limits.RateLabel}";
             StatsText += "\n" + Strings.Format(Strings.HostStatistics, codecs, hostMaxFps) +
                          (limits.MaxVideoKbps > 0

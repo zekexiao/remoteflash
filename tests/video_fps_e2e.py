@@ -39,7 +39,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--password", default="abc123", help="host access password (6 chars)")
     parser.add_argument("--fps", type=int, default=144, help="host capture frame rate cap")
     parser.add_argument("--bitrate", type=int, default=40, help="host bitrate cap in Mbps")
-    parser.add_argument("--codec", default="h264", choices=["h264", "hevc"])
+    parser.add_argument("--codec", default="h264", choices=["h264", "hevc", "av1", "vp9"])
     parser.add_argument("--watch-ms", type=int, default=15000, help="steady-state measurement window")
     parser.add_argument("--min-fps", type=float, default=100.0, help="frame rate the probe must reach")
     args = parser.parse_args(argv)

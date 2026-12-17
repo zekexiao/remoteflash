@@ -1080,14 +1080,18 @@ void HostNetwork::dispatchApp(HostPath& p, std::vector<uint8_t>& msg) {
         // value that becomes 0 really removes the cap instead of freezing it.
         const uint32_t bitrate = cfg.bitrateCapMbps <= 1000 ? cfg.bitrateCapMbps : 0;
         const int fps = cfg.fpsCap <= 240 ? cfg.fpsCap : 0;
-        const uint8_t codec = cfg.codec <= static_cast<uint8_t>(Codec::Hevc) ? cfg.codec : kMediaCodecAuto;
+        const uint8_t codec = cfg.codec <= static_cast<uint8_t>(Codec::Vp9) ? cfg.codec : kMediaCodecAuto;
         const uint8_t chroma = cfg.chroma <= kMediaChromaGray ? cfg.chroma : kMediaChromaAuto;
         s->media.capBitrateMbps = bitrate;
         s->media.capFps = fps;
         s->media.codecPref = codec;
         s->media.chromaPref = chroma;
         syncVideoTarget(*s);
-        const char* codecName = codec == kMediaCodecAuto ? "auto" : codec == 0 ? "h264" : "hevc";
+        const char* codecName = codec == kMediaCodecAuto ? "auto"
+                                : codec == 0             ? "h264"
+                                : codec == 1             ? "hevc"
+                                : codec == 2             ? "av1"
+                                                         : "vp9";
         const char* chromaName = chroma == kMediaChromaAuto     ? "auto"
                                  : chroma == kMediaChromaYuv444 ? "444"
                                  : chroma == kMediaChromaGray   ? "gray"

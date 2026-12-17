@@ -41,6 +41,14 @@ AVPixelFormat getFormat(AVCodecContext* c, const AVPixelFormat* fmts) {
         }
         remoteflash::log::warn("decoder: no D3D11 hardware decoding for this stream, using software\n");
     }
+    // AV1/VP9 are 8-bit 4:2:0 first; do not pick a 4:4:4 output surface even
+    // if a software decoder advertises one. Legacy streams keep preferring
+    // 4:4:4 when the stream actually needs it.
+    if (self && !isLegacyCodec(self->codec())) {
+        for (const AVPixelFormat* p = fmts; *p != AV_PIX_FMT_NONE; ++p)
+            if (*p == AV_PIX_FMT_YUV420P)
+                return AV_PIX_FMT_YUV420P;
+    }
     // A 4:2:0 stream never offers 4:4:4, so preferring it here cannot
     // silently downgrade a normal stream.
     for (const AVPixelFormat* p = fmts; *p != AV_PIX_FMT_NONE; ++p)

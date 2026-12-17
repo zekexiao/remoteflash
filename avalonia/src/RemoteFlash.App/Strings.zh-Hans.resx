@@ -1599,6 +1599,12 @@
   <data name="CodecHevc" xml:space="preserve">
     <value>HEVC</value>
   </data>
+  <data name="CodecAv1" xml:space="preserve">
+    <value>AV1</value>
+  </data>
+  <data name="CodecVp9" xml:space="preserve">
+    <value>VP9</value>
+  </data>
   <data name="FloatingHud" xml:space="preserve">
     <value>悬浮状态监控</value>
   </data>

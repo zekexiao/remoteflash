@@ -3900,6 +3900,130 @@ static void testMultiClientMediaAggregation() {
     }
 }
 
+static void testNewCodecProtocolCompat() {
+    static_assert(static_cast<uint8_t>(Codec::H264) == 0 && static_cast<uint8_t>(Codec::Hevc) == 1);
+    static_assert(static_cast<uint8_t>(Codec::Av1) == 2 && static_cast<uint8_t>(Codec::Vp9) == 3);
+    static_assert(kCodecCapAv1 == 0x20 && kCodecCapVp9 == 0x40);
+    // Legacy caps==0 keeps H.264/HEVC unrestricted but never implies AV1/VP9.
+    CHECK(codecCapsAllowCodec(0, Codec::H264) && codecCapsAllowCodec(0, Codec::Hevc));
+    CHECK(!codecCapsAllowCodec(0, Codec::Av1) && !codecCapsAllowCodec(0, Codec::Vp9));
+    CHECK(codecCapsAllowCodec(kCodecCapAv1, Codec::Av1) && !codecCapsAllowCodec(kCodecCapAv1, Codec::Vp9));
+    CHECK(codecCapsAllowCodec(kCodecCapVp9, Codec::Vp9) && !codecCapsAllowCodec(kCodecCapVp9, Codec::Av1));
+    CHECK(!codecCapsAllowCodec(kCodecCapH264 | kCodecCapHevc, Codec::Av1));
+    // 4:4:4 is never implied for the new codecs.
+    CHECK(!codecCapsSupport444(0, Codec::Av1) && !codecCapsSupport444(0, Codec::Vp9));
+    CHECK(!codecCapsSupport444(0xff, Codec::Av1) && !codecCapsSupport444(0xff, Codec::Vp9));
+    CHECK(codecCapsSupport444(0, Codec::H264) && codecCapsSupport444(0, Codec::Hevc));
+
+    // Video header codec byte round-trips values 2/3 without changing layout.
+    {
+        std::array<uint8_t, kVideoHeaderSize> bytes{};
+        VideoHeader in{42, 1, 2, FrameType::Key, Codec::Av1, 0, 1234, 99};
+        ByteWriter w(bytes);
+        write(w, in);
+        CHECK(w.ok() && w.size() == kVideoHeaderSize);
+        CHECK(bytes[9] == static_cast<uint8_t>(Codec::Av1));
+        ByteReader r(bytes);
+        const VideoHeader out = readVideoHeader(r);
+        CHECK(r.ok() && out.frameId == 42 && out.codec == Codec::Av1 && out.captureTsUs == 1234);
+        in.codec = Codec::Vp9;
+        ByteWriter w2(bytes);
+        write(w2, in);
+        ByteReader r2(bytes);
+        const VideoHeader out2 = readVideoHeader(r2);
+        CHECK(r2.ok() && out2.codec == Codec::Vp9);
+    }
+    // SessionConfig/MediaInfo carry new codec values and bits in their existing bytes.
+    {
+        uint8_t msg[32];
+        SessionConfigMsg cfg{9, 20, 120, static_cast<uint8_t>(Codec::Vp9), kMediaChromaGray};
+        const size_t n = buildSessionConfig(msg, cfg);
+        SessionConfigMsg parsed;
+        CHECK(n == 1 + kSessionConfigBodySize && parseSessionConfig({msg, n}, parsed));
+        CHECK(parsed.codec == static_cast<uint8_t>(Codec::Vp9) && parsed.chroma == kMediaChromaGray);
+        MediaInfoMsg info{kCodecCapH264 | kCodecCapHevc | kCodecCapAv1 | kCodecCapVp9,
+                          kChromaCapYuv420 | kChromaCapGray,
+                          144,
+                          30,
+                          30000,
+                          7};
+        const size_t mn = buildMediaInfo(msg, info);
+        MediaInfoMsg parsedInfo;
+        CHECK(mn == 1 + kMediaInfoBodySize && parseMediaInfo({msg, mn}, parsedInfo));
+        CHECK(parsedInfo.codecCaps == info.codecCaps);
+    }
+    // Multi-client aggregation: single client values preserved; new codecs need
+    // every client explicit, older caps==0 clients clear them.
+    {
+        const ClientMediaNeed one{kCodecCapH264 | kCodecCapHevc | kCodecCapAv1, 0, 0, static_cast<uint8_t>(Codec::Av1),
+                                  kMediaChromaAuto};
+        const auto single = aggregateMediaNeeds({&one, 1});
+        CHECK(single.codecCaps == one.codecCaps && single.codecPref == static_cast<uint8_t>(Codec::Av1));
+        const std::vector<ClientMediaNeed> both = {
+            {kCodecCapH264 | kCodecCapHevc | kCodecCapAv1 | kCodecCapVp9, 0, 0, static_cast<uint8_t>(Codec::Av1),
+             kMediaChromaAuto},
+            {kCodecCapH264 | kCodecCapHevc | kCodecCapAv1 | kCodecCapVp9, 0, 0, kMediaCodecAuto, kMediaChromaAuto},
+        };
+        const auto bothRes = aggregateMediaNeeds(both);
+        CHECK((bothRes.codecCaps & (kCodecCapAv1 | kCodecCapVp9)) == (kCodecCapAv1 | kCodecCapVp9));
+        CHECK(bothRes.codecPref == static_cast<uint8_t>(Codec::Av1));
+        const std::vector<ClientMediaNeed> withLegacy = {
+            {kCodecCapH264 | kCodecCapHevc | kCodecCapAv1 | kCodecCapVp9, 0, 0, static_cast<uint8_t>(Codec::Av1),
+             kMediaChromaAuto},
+            {0, 0, 0, kMediaCodecAuto, kMediaChromaAuto},
+        };
+        const auto legacyRes = aggregateMediaNeeds(withLegacy);
+        CHECK((legacyRes.codecCaps & (kCodecCapH264 | kCodecCapHevc)) == (kCodecCapH264 | kCodecCapHevc));
+        CHECK((legacyRes.codecCaps & kCodecCapNewCodecs) == 0);
+        const std::vector<ClientMediaNeed> withOldExplicit = {
+            {kCodecCapH264 | kCodecCapHevc | kCodecCapAv1, 0, 0, static_cast<uint8_t>(Codec::Av1), kMediaChromaAuto},
+            {kCodecCapH264 | kCodecCapHevc, 0, 0, kMediaCodecAuto, kMediaChromaAuto},
+        };
+        const auto explicitRes = aggregateMediaNeeds(withOldExplicit);
+        CHECK((explicitRes.codecCaps & (kCodecCapH264 | kCodecCapHevc)) == (kCodecCapH264 | kCodecCapHevc));
+        CHECK((explicitRes.codecCaps & kCodecCapAv1) == 0);
+        // A client omitting only AV1 clears AV1 but keeps VP9 if everyone has it.
+        const std::vector<ClientMediaNeed> av1Missing = {
+            {kCodecCapH264 | kCodecCapHevc | kCodecCapAv1 | kCodecCapVp9, 0, 0, kMediaCodecAuto, kMediaChromaAuto},
+            {kCodecCapH264 | kCodecCapHevc | kCodecCapVp9, 0, 0, kMediaCodecAuto, kMediaChromaAuto},
+        };
+        const auto missingRes = aggregateMediaNeeds(av1Missing);
+        CHECK((missingRes.codecCaps & kCodecCapAv1) == 0);
+        CHECK((missingRes.codecCaps & kCodecCapVp9) == kCodecCapVp9);
+        // Disjoint new-only clients do not collapse to 0 ("unrestricted").
+        const std::vector<ClientMediaNeed> disjointNew = {
+            {kCodecCapAv1, 0, 0, kMediaCodecAuto, kMediaChromaAuto},
+            {kCodecCapVp9, 0, 0, kMediaCodecAuto, kMediaChromaAuto},
+        };
+        const auto disjointRes = aggregateMediaNeeds(disjointNew);
+        CHECK(disjointRes.codecCapsConflict);
+        CHECK(disjointRes.codecCaps != 0);
+    }
+    // Resource policy: old signed policies leave new bits clear; explicit
+    // policy bits gate MediaInfo capability advertisement.
+    {
+        ResourcePolicy p;
+        const MediaInfoMsg info{kCodecCapH264 | kCodecCapHevc | kCodecCapAv1 | kCodecCapVp9, kChromaCapYuv420, 60, 0};
+        const auto all = p.media(info, 0);
+        CHECK((all.codecCaps & (kCodecCapAv1 | kCodecCapVp9)) == (kCodecCapAv1 | kCodecCapVp9));
+        p.flags &= ~((1u << ResourcePolicy::Av1) | (1u << ResourcePolicy::Vp9));
+        const auto restricted = p.media(info, 0);
+        CHECK((restricted.codecCaps & kCodecCapNewCodecs) == 0);
+        CHECK((restricted.codecCaps & (kCodecCapH264 | kCodecCapHevc)) == (kCodecCapH264 | kCodecCapHevc));
+        // An old master's signed flags never set bits 27/28.
+        ResourcePolicy old;
+        old.flags &= (1u << 27) - 1;
+        CHECK(!old.has(ResourcePolicy::Av1) && !old.has(ResourcePolicy::Vp9));
+        CHECK((old.media(info, 0).codecCaps & kCodecCapNewCodecs) == 0);
+        // A legacy client (caps==0) needs at least one legacy codec in policy.
+        const MediaInfoMsg newOnly{kCodecCapAv1 | kCodecCapVp9, kChromaCapYuv420, 60, 0};
+        ResourcePolicy allowNew;
+        CHECK(!allowNew.clientCompatible(newOnly, 0, 0));
+        CHECK(allowNew.clientCompatible(newOnly, 0, kCodecCapAv1));
+        CHECK(allowNew.clientCompatible(info, 0, 0));
+    }
+}
+
 static void testCodecCaps444() {
     CHECK(codecCapsSupport444(0, Codec::H264));
     CHECK(codecCapsSupport444(0, Codec::Hevc));
@@ -4594,6 +4718,7 @@ int main() {
     testKeyReplySignatureRoundTrip();
     testHelloRoundTrip();
     testCodecCaps444();
+    testNewCodecProtocolCompat();
     testKnownHosts();
     testAuthLimiter();
     testRecordFraming();

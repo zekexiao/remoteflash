@@ -24,7 +24,18 @@ public readonly record struct MediaLimits(int CodecCaps, int ChromaCaps, int Fps
 
     // SessionConfig requests whole Mbps. For a fractional ceiling let the
     // host enforce its exact kbps budget rather than rounding it up or down.
-    public bool SupportsCodec(int codec) => codec < 0 || (CodecCaps & (1 << codec)) != 0;
+    // Codec values do not map linearly to capability bits: bits 0/1 are
+    // H.264/HEVC, bit 2 is reserved, bit 3/4 are legacy 4:4:4 claims and
+    // AV1/VP9 are bits 5/6.
+    public static int CodecCapBit(int codec) => codec switch
+    {
+        0 => 1 << 0,
+        1 => 1 << 1,
+        2 => 1 << 5,
+        3 => 1 << 6,
+        _ => 0,
+    };
+    public bool SupportsCodec(int codec) => codec < 0 || (codec <= 3 && (CodecCaps & CodecCapBit(codec)) != 0);
     public bool SupportsChroma(int chroma) => chroma < 0 || (ChromaCaps & (1 << chroma)) != 0;
     public MediaQualityConfig Apply(MediaQualityConfig requested) => new(
         !Custom ? 0 : SupportsRate(requested.BitrateMbps) ? requested.BitrateMbps :
@@ -60,7 +71,19 @@ public static class SessionQuality
     public static readonly int[] BitrateMenuValues = [0, 2, 4, 8, 12, 20, 35, 50, 80, 100];
     public static readonly int[] FpsValues = [0, 30, 60, 90, 120, 144, 240];
     public static readonly int[] ChromaValues = [-1, 0, 1, 2];
-    public static readonly int[] CodecValues = [-1, 0, 1];
+    public static readonly int[] CodecValues = [-1, 0, 1, 2, 3];
+
+    // Human-readable host codec mask for diagnostics/HUD. Keeps the legacy
+    // wording when only H.264/HEVC bits are present. Bit 2 is reserved.
+    public static string DescribeCodecCaps(int codecCaps)
+    {
+        var names = new List<string>(4);
+        if ((codecCaps & (1 << 0)) != 0) names.Add("H.264");
+        if ((codecCaps & (1 << 1)) != 0) names.Add("HEVC");
+        if ((codecCaps & (1 << 5)) != 0) names.Add("AV1");
+        if ((codecCaps & (1 << 6)) != 0) names.Add("VP9");
+        return names.Count == 0 ? "—" : string.Join(" / ", names);
+    }
 
     // Bitrate, fps, codec and chroma are client requirements: 0 / -1 mean "no
     // requirement" and the host resolves them against its hardware. Fastest uses

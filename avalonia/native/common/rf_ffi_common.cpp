@@ -18,8 +18,8 @@
 FfiSession::FfiSession() {
 #ifndef __ANDROID__
     client.setCodecCaps(static_cast<uint8_t>(remoteflash::kCodecCapH264 | remoteflash::kCodecCapHevc |
-                                             remoteflash::kCodecCapH264Chroma444 |
-                                             remoteflash::kCodecCapHevcChroma444));
+                                             remoteflash::kCodecCapH264Chroma444 | remoteflash::kCodecCapHevcChroma444 |
+                                             remoteflash::kCodecCapAv1 | remoteflash::kCodecCapVp9));
 #endif
 }
 

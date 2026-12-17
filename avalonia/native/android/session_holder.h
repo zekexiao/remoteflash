@@ -121,7 +121,7 @@ struct __attribute__((visibility("hidden"))) SessionHolder final : FfiSession {
                 }
                 feedTimes.clear();
                 awaitingKey = false;
-                client.setDecoderInfo("MediaCodec", in.codec == remoteflash::Codec::Hevc ? "HEVC" : "H.264");
+                client.setDecoderInfo("MediaCodec", remoteflash::codecDisplayName(in.codec));
                 RF_LOGI("decoder initialized for codec %d at %dx%d", static_cast<int>(in.codec), size->width,
                         size->height);
             }

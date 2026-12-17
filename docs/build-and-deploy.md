@@ -5,8 +5,8 @@
 ## 架构与平台
 
 - **Windows / macOS / Linux / Android 控制中心**（`avalonia/`）是统一的 Avalonia 12 + .NET 11 客户端：桌面端和 Android 共用一套 C# UI，分「设备」「共享本机」「设置」三个页面，会话在控制中心窗口内打开，共享主机在断开后继续运行。
-- **Windows 共享主机**（`host/`）使用 DXGI 采集，使用 AMF 或 NVENC 编码 HEVC/H.264。Windows 控制端使用 D3D11VA 解码，macOS 控制端使用 FFmpeg/VideoToolbox 解码，Android 控制端使用 MediaCodec 解码。构建和运行见 [avalonia/README.md](../avalonia/README.md)。
-- **Linux 共享主机和控制端**目前只支持 X11：主机用 XShm + XDamage 采集，XTest 注入输入，X11 `CLIPBOARD` 同步文本，XFixes 上报光标，FFmpeg 编码（依次尝试 NVENC、VAAPI、libx264/libx265）；控制端用 FFmpeg 解码（先试 VAAPI，失败回退软解），画面画进 X11 子窗口。Wayland 会话尚未支持，见 [TODO.md](../TODO.md)。
+- **Windows 共享主机**（`host/`）使用 DXGI 采集，使用 AMF 或 NVENC 编码 HEVC/H.264，AV1 优先硬件、否则回退 FFmpeg libaom，VP9 使用 FFmpeg libvpx（AV1/VP9 首版仅 8-bit 4:2:0）。Windows 控制端使用 D3D11VA/FFmpeg 解码，macOS 控制端使用 FFmpeg/VideoToolbox 解码，Android 控制端使用 MediaCodec 解码（Android 目前不声明 AV1/VP9 能力）。构建和运行见 [avalonia/README.md](../avalonia/README.md)。
+- **Linux 共享主机和控制端**目前只支持 X11：主机用 XShm + XDamage 采集，XTest 注入输入，X11 `CLIPBOARD` 同步文本，XFixes 上报光标，FFmpeg 编码（依次尝试 NVENC、VAAPI、libx264/libx265/libaom/libvpx）；控制端用 FFmpeg 解码（先试 VAAPI，失败回退软解），画面画进 X11 子窗口。Wayland 会话尚未支持，见 [TODO.md](../TODO.md)。
 - **中继**由 `remoteflash_master`（.NET 11，`relay/master/`）负责发现、注册、配对和管理控制台，`remoteflash_forwarder`（C++，`relay/forwarder/`）转发会话流量。可以部署多个转发服务，master 在可用转发服务之间轮询分配新配对。Windows、macOS、Linux 和 Android 控制端共用 `core/` 和 `session/` 的协议及会话代码。
 - **账号控制面**属于企业 master：账号、设备证书、设备列表、组织策略和会话授权都由它提供，master 在转发路径上只离线验证 ed25519 签名。master 没有独立的账号服务模式，也不接受外部签发的账号公钥；只要转发、不需要账号的部署用独立 Forwarder（访问密钥）即可。
 
@@ -326,7 +326,7 @@ Windows 主机默认使用 DXGI 捕获显示器。如果远端任务栏区域显
 | `精细` | 8 Mbps / 60 fps，4:4:4：保留彩色文字和 1 像素细线的完整色度；桌面 GPU 没有 4:4:4 硬件解码，客户端会回落到软件解码再上传纹理，高分辨率高帧率下 CPU 占用明显。 |
 | `极速` | 灰度模式：主机去色后再编码，色度平面恒定，编码开销和码率更低，适合弱网或高帧率。 |
 
-主机在握手收到客户端能力后才会采用客户端请求的 4:4:4，GPU 或编码器不支持时自动回退到 4:2:0 并写入日志。主机连接后通过 `MediaInfo` 公布自己的编码器、色彩和刷新率上限，客户端再用 `SessionConfig` 提交码率、帧率、编解码器和色彩需求；主机始终只收紧、不放大这些需求。
+主机在握手收到客户端能力后才会采用客户端请求的 4:4:4，GPU 或编码器不支持时自动回退到 4:2:0 并写入日志。AV1/VP9 需要客户端在 `Hello` 的 `codecCaps` 中显式声明对应能力位（bit 5/6），旧客户端或未声明能力的客户端不会收到这两种码流；主机默认自动选择仍保持 HEVC/H.264，只有会话画质显式选择（或主机 `--codec av1|vp9`）且主机编码器、策略和客户端都允许时才会启用。AV1/VP9 首版不声明 4:4:4，只提供 4:2:0（含灰度）；多客户端共享管线时取显式能力交集，编码器运行时打开失败会自动回退并记录日志。企业策略新增 `av1`/`vp9` 权限位（旧签名策略默认拒绝），并继续受 `chroma420`/`customQuality` 等已有策略约束。主机连接后通过 `MediaInfo` 公布自己的编码器、色彩和刷新率上限，客户端再用 `SessionConfig` 提交码率、帧率、编解码器和色彩需求；主机始终只收紧、不放大这些需求。
 
 也可在 `build/win-release/bin/` 中直接启动主机，用于脚本或调试；`--fps`、`--bitrate`、`--codec`、`--chroma` 仍可作为调试/策略覆盖，默认 `auto` / `0` 表示按显示和编码器能力。控制中心会按「设置」页的端口、显示器和其他共享选项启动同一个主机进程。
 

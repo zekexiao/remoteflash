@@ -27,7 +27,13 @@ protected:
     explicit FfmpegDecoder(const char* logPrefix = nullptr) : logPrefix_(logPrefix) {}
 
     static const AVCodec* findDecoder(Codec codec) {
-        return avcodec_find_decoder(codec == Codec::Hevc ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264);
+        switch (codec) {
+        case Codec::H264: return avcodec_find_decoder(AV_CODEC_ID_H264);
+        case Codec::Hevc: return avcodec_find_decoder(AV_CODEC_ID_HEVC);
+        case Codec::Av1: return avcodec_find_decoder(AV_CODEC_ID_AV1);
+        case Codec::Vp9: return avcodec_find_decoder(AV_CODEC_ID_VP9);
+        }
+        return nullptr;
     }
 
     void logAvError(const char* operation, int error) const {

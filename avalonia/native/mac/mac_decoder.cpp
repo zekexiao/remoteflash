@@ -191,7 +191,7 @@ void MacDecoder::loop() {
             if (hw != reportedHw || codecVal != reportedCodec) {
                 reportedHw = hw;
                 reportedCodec = codecVal;
-                client_.setDecoderInfo(hw ? "VideoToolbox" : "Software", in.codec == Codec::Hevc ? "HEVC" : "H.264");
+                client_.setDecoderInfo(hw ? "VideoToolbox" : "Software", codecDisplayName(in.codec));
             }
         }
         return out;

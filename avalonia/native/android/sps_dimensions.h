@@ -172,6 +172,11 @@ inline std::optional<Dimensions> hevc(Bits& b) {
 }
 
 inline std::optional<Dimensions> dimensions(Codec codec, std::span<const uint8_t> frame) {
+    // Raw AV1/VP9 access units do not carry Annex B parameter sets; the Android
+    // MediaCodec head does not advertise those codecs yet and refuses to
+    // guess dimensions from unrelated bytes.
+    if (codec != Codec::H264 && codec != Codec::Hevc)
+        return {};
     // Find 00 00 01 within either length of Annex B start code.
     auto start = [&](size_t from) {
         while (from + 2 < frame.size()) {

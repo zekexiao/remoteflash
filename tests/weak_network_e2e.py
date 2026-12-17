@@ -154,7 +154,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="comma-separated loss_c2h/loss_h2c/delay_ms/jitter_ms")
     parser.add_argument("--fps", type=int, default=30, help="host capture fps")
     parser.add_argument("--bitrate", type=int, default=8, help="host bitrate cap in Mbps")
-    parser.add_argument("--codec", default="h264", choices=["h264", "hevc"])
+    parser.add_argument("--codec", default="h264", choices=["h264", "hevc", "av1", "vp9"])
     parser.add_argument("--no-host", action="store_true", help="use an already running host on --host-port")
     parser.add_argument("--keep-state", action="store_true", help="reuse the temp identity/pin directories")
     args = parser.parse_args(argv)

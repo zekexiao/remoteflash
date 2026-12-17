@@ -11,7 +11,17 @@ namespace remoteflash {
 
 bool MediaCodecDecoder::init(Codec codec, sps::Dimensions size, ANativeWindow* window) {
     close();
-    const char* mime = codec == Codec::Hevc ? "video/hevc" : "video/avc";
+    const char* mime = nullptr;
+    switch (codec) {
+    case Codec::H264: mime = "video/avc"; break;
+    case Codec::Hevc: mime = "video/hevc"; break;
+    case Codec::Av1: mime = "video/av01"; break;
+    case Codec::Vp9: mime = "video/vp09"; break;
+    }
+    if (!mime) {
+        LOGE("unsupported codec %d", static_cast<int>(codec));
+        return false;
+    }
     codec_ = AMediaCodec_createDecoderByType(mime);
     if (!codec_) {
         LOGE("no decoder for %s", mime);

@@ -48,14 +48,21 @@ public sealed record SessionHudState(
     {
         "hevc_nvenc" => "NVENC (HEVC)",
         "h264_nvenc" => "NVENC (H.264)",
+        "av1_nvenc" => "NVENC (AV1)",
         "hevc_amf" => "AMF (HEVC)",
         "h264_amf" => "AMF (H.264)",
+        "av1_amf" => "AMF (AV1)",
         "hevc_qsv" => "QSV (HEVC)",
         "h264_qsv" => "QSV (H.264)",
+        "av1_qsv" => "QSV (AV1)",
         "hevc_vaapi" => "VAAPI (HEVC)",
         "h264_vaapi" => "VAAPI (H.264)",
+        "av1_vaapi" => "VAAPI (AV1)",
+        "vp9_vaapi" => "VAAPI (VP9)",
         "libx265" => "x265 (SW)",
         "libx264" => "x264 (SW)",
+        "libaom-av1" => "libaom (AV1, SW)",
+        "libvpx-vp9" => "libvpx (VP9, SW)",
         _ => raw,
     };
 

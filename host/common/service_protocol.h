@@ -178,7 +178,7 @@ struct HostConfig {
     int port = 47800;
     int fps = 0;  // 0 = follow the display refresh; a positive value is a developer/policy cap
     int bitrateMbps = 0;  // 0 = no fixed host ceiling; clients choose their own
-    std::string codec = "auto";   // auto, h264 or hevc
+    std::string codec = "auto";   // auto, h264, hevc, av1 or vp9
     std::string chroma = "auto";  // auto, 420, 444 or gray
     int monitor = 0;
     bool adaptive = true;
@@ -203,7 +203,7 @@ inline bool validHostRates(int fps, int bitrateMbps) {
 }
 
 inline bool validCodec(std::string_view value) {
-    return value == "auto" || value == "hevc" || value == "h264";
+    return value == "auto" || value == "hevc" || value == "h264" || value == "av1" || value == "vp9";
 }
 
 inline bool validChroma(std::string_view value) {

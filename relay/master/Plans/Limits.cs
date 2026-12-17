@@ -4,7 +4,7 @@ namespace Remoteflash.Master;
 public sealed partial class PlanService
 {
     private static readonly HashSet<string> Permissions = new(("control accept input keyboard mouse ime clipboardRead " +
-        "clipboardWrite upload download browse delete rename createDirectory audio hevc h264 chroma444 chroma420 " +
+        "clipboardWrite upload download browse delete rename createDirectory audio hevc h264 av1 vp9 chroma444 chroma420 " +
         "originalResolution customQuality customFps share lanEnabled p2pEnabled relayEnabled lanAudio p2pAudio relayAudio").Split(' '));
     private static readonly HashSet<string> Numbers = new(("maxDevices maxOnlineDevices maxLogins maxOutgoing maxIncoming " +
         "maxPerDevice maxRelaySessions maxDurationSeconds idleTimeoutSeconds dailySeconds monthlySeconds maxShares " +

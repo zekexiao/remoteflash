@@ -267,8 +267,11 @@ public class MainActivity : AvaloniaMainActivity
     // device may only expose Baseline/Main/High, and the host would then send
     // 4:4:4 video it cannot decode. HEVC 4:4:4 stays clear because MediaCodec
     // has no stable profile binding to request HEVC Main 4:4:4. Only the
-    // per-codec bits are sent; bit 2 is reserved. Keep this mask in sync with
-    // kCodecCap* in protocol.h.
+    // per-codec bits are sent; bit 2 is reserved. AV1/VP9 (bits 5/6) stay
+    // clear until the raw access-unit dimension parsing needed before
+    // MediaCodec configure is implemented, so the host keeps sending
+    // H.264/HEVC to Android. Keep this mask in sync with kCodecCap* in
+    // protocol.h.
     private static int QueryCodecCaps()
     {
         const int h264 = 1 << 0;

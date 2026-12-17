@@ -91,6 +91,23 @@ inline void configureNvenc(void* p) {
     av_opt_set(p, "forced-idr", "1", 0);
 }
 
+// Low-latency options shared by the software AV1 (libaom) and VP9 (libvpx)
+// encoders on Windows and Linux and by the codec regression test.
+inline void configureSoftwareEncoder(void* p, Codec codec) {
+    if (codec == Codec::Av1) {
+        av_opt_set(p, "usage", "realtime", 0);
+        av_opt_set_int(p, "cpu-used", 8, 0);
+        av_opt_set_int(p, "row-mt", 1, 0);
+        av_opt_set_int(p, "lag-in-frames", 0, 0);
+    } else if (codec == Codec::Vp9) {
+        av_opt_set(p, "deadline", "realtime", 0);
+        av_opt_set_int(p, "cpu-used", 8, 0);
+        av_opt_set_int(p, "row-mt", 1, 0);
+        av_opt_set_int(p, "lag-in-frames", 0, 0);
+        av_opt_set_int(p, "error-resilient", 1, 0);
+    }
+}
+
 inline void setFrameTiming(AVFrame* frame, int64_t pts, bool forceKey) {
     frame->pts = pts;
     frame->pict_type = forceKey ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE;

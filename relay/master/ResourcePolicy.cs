@@ -52,10 +52,20 @@ public sealed partial class AccountService
             string[] flags = ["accept", "input", "keyboard", "mouse", "ime", "clipboardRead", "clipboardWrite",
                 "upload", "download", "browse", "delete", "rename", "createDirectory", "audio", "hevc", "h264",
                 "chroma444", "chroma420", "originalResolution", "customQuality", "customFps", "lanEnabled",
-                "p2pEnabled", "relayEnabled", "lanAudio", "p2pAudio", "relayAudio"];
+                "p2pEnabled", "relayEnabled", "lanAudio", "p2pAudio", "relayAudio", "av1", "vp9"];
+            // New codec permissions default to whether any legacy codec is
+            // allowed, so a plan that explicitly forbids both H.264 and HEVC
+            // cannot silently grant AV1/VP9 by omitting the new keys. Hosts
+            // receiving old signed policies (bits absent) deny both as well.
+            bool legacyCodecAllowed = (limits["h264"]?.GetValue<bool>() ?? true) ||
+                                      (limits["hevc"]?.GetValue<bool>() ?? true);
             uint permissions = 0;
             for (int i = 0; i < flags.Length; i++)
-                if (limits[flags[i]]?.GetValue<bool>() ?? true) permissions |= 1u << i;
+            {
+                bool allowed = limits[flags[i]]?.GetValue<bool>() ??
+                               (flags[i] is "av1" or "vp9" ? legacyCodecAllowed : true);
+                if (allowed) permissions |= 1u << i;
+            }
             writer.Write(permissions);
             foreach (string path in new[] { "lan", "p2p", "relay" })
                 foreach (string field in new[] { "VideoKbps", "Fps", "Width", "Height", "FileKbps" })

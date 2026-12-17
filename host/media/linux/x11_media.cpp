@@ -404,7 +404,7 @@ private:
 
 // ---------------------------------------------------------------- encoder
 
-enum class EncoderKind { Nvenc, Vaapi, X264, X265 };
+enum class EncoderKind { Nvenc, Vaapi, X264, X265, LibAom, LibVpx };
 
 struct Candidate {
     const char* name;
@@ -412,9 +412,17 @@ struct Candidate {
 };
 
 std::vector<Candidate> candidatesFor(Codec codec) {
-    if (codec == Codec::Hevc)
+    switch (codec) {
+    case Codec::Hevc:
         return {{"hevc_nvenc", EncoderKind::Nvenc}, {"hevc_vaapi", EncoderKind::Vaapi}, {"libx265", EncoderKind::X265}};
-    return {{"h264_nvenc", EncoderKind::Nvenc}, {"h264_vaapi", EncoderKind::Vaapi}, {"libx264", EncoderKind::X264}};
+    case Codec::H264:
+        return {{"h264_nvenc", EncoderKind::Nvenc}, {"h264_vaapi", EncoderKind::Vaapi}, {"libx264", EncoderKind::X264}};
+    case Codec::Av1:
+        return {
+            {"av1_nvenc", EncoderKind::Nvenc}, {"av1_vaapi", EncoderKind::Vaapi}, {"libaom-av1", EncoderKind::LibAom}};
+    case Codec::Vp9: return {{"vp9_vaapi", EncoderKind::Vaapi}, {"libvpx-vp9", EncoderKind::LibVpx}};
+    }
+    return {};
 }
 
 class LinuxFfmpegEncoder final : public VideoEncoder {
@@ -441,15 +449,19 @@ public:
         if (!codec)
             return false;
         const bool yuv444 = config.chroma == ChromaMode::Yuv444;
-        if (c.kind == EncoderKind::Vaapi && yuv444)
+        if (yuv444 && (!isLegacyCodec(config.codec) || c.kind == EncoderKind::Vaapi))
             return false;
         kind_ = c.kind;
         width_ = config.width;
         height_ = config.height;
-        swFormat_ = yuv444                                                         ? AV_PIX_FMT_YUV444P
-                    : (c.kind == EncoderKind::X264 || c.kind == EncoderKind::X265) ? AV_PIX_FMT_YUV420P
-                                                                                   : AV_PIX_FMT_NV12;
+        swFormat_ = yuv444 ? AV_PIX_FMT_YUV444P
+                    : (c.kind == EncoderKind::X264 || c.kind == EncoderKind::X265 || c.kind == EncoderKind::LibAom ||
+                       c.kind == EncoderKind::LibVpx)
+                        ? AV_PIX_FMT_YUV420P
+                        : AV_PIX_FMT_NV12;
         ctx_ = avcodec_alloc_context3(codec);
+        if (!ctx_)
+            return false;
         // No periodic key frames; they are sent on demand.
         ffmpeg::configureVideo(ctx_, config, swFormat_, c.kind == EncoderKind::Nvenc ? INT_MAX : INT16_MAX);
         void* p = ctx_->priv_data;
@@ -491,6 +503,8 @@ public:
                     av_opt_set(p, "profile", "high444", 0);
             }
             break;
+        case EncoderKind::LibAom:
+        case EncoderKind::LibVpx: ffmpeg::configureSoftwareEncoder(p, config.codec); break;
         }
         if (int err = avcodec_open2(ctx_, codec, nullptr); err < 0) {
             if (log)
@@ -513,6 +527,7 @@ public:
     }
 
     FramePtr acquireFrame() override { return ffmpeg::acquireCpuFrame(swFormat_, width_, height_); }
+    bool usesCpuFrames() const override { return true; }
 
     bool submit(Frame& frame, bool forceKey, uint64_t captureTsUs) override {
         return submitWithRoi(frame, forceKey, captureTsUs, {});
@@ -644,8 +659,13 @@ EncoderCaps probeEncoderCaps(unsigned vendorId) {
         caps.codecs |= kCodecCapH264;
     if (canEncode(Codec::Hevc, ChromaMode::Yuv420))
         caps.codecs |= kCodecCapHevc;
+    if (canEncode(Codec::Av1, ChromaMode::Yuv420))
+        caps.codecs |= kCodecCapAv1;
+    if (canEncode(Codec::Vp9, ChromaMode::Yuv420))
+        caps.codecs |= kCodecCapVp9;
     caps.chroma444 = (!(caps.codecs & kCodecCapH264) || canEncode(Codec::H264, ChromaMode::Yuv444)) &&
-                     (!(caps.codecs & kCodecCapHevc) || canEncode(Codec::Hevc, ChromaMode::Yuv444)) && caps.codecs;
+                     (!(caps.codecs & kCodecCapHevc) || canEncode(Codec::Hevc, ChromaMode::Yuv444)) &&
+                     (caps.codecs & (kCodecCapH264 | kCodecCapHevc));
     caps.chromaGray = true;
     return caps;
 }

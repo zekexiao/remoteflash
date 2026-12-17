@@ -69,6 +69,42 @@ public sealed class PolicySigningTests
     }
 
     [Fact]
+    public void NewCodecPermissionsDefaultFromLegacyCodecsAndAllowExplicitOverride()
+    {
+        Databases.Each(open =>
+        {
+            using var dir = new TempDirectory();
+            using var store = open("new-codec-permissions");
+            var account = new AccountService(dir.Root, store) { Iterations = 1000 };
+            string owner = AdminServer.ProvisionEnterpriseUser(account, "new-codec-permissions", "codecs@example.com",
+                "password123", "member", "", "").User.Id;
+            string device = account.ClaimDevice(owner, "pc", TestKeys.HostKey(), new EnterpriseDirectory(store)).DeviceId;
+            uint Flags(byte[] packet) => BinaryPrimitives.ReadUInt32LittleEndian(packet.AsSpan(69));
+            var defaults = Flags(account.MakeResourcePolicy(device));
+            Assert.True((defaults & (1u << 27)) != 0);
+            Assert.True((defaults & (1u << 28)) != 0);
+            // Omitting av1/vp9 must not grant them when both legacy codecs are
+            // explicitly denied.
+            account.Plans.Apply(new JsonObject
+            {
+                ["action"] = "override", ["scope"] = "device", ["targetId"] = device,
+                ["limits"] = new JsonObject { ["h264"] = false, ["hevc"] = false }
+            });
+            var denied = Flags(account.MakeResourcePolicy(device));
+            Assert.False((denied & (1u << 27)) != 0);
+            Assert.False((denied & (1u << 28)) != 0);
+            account.Plans.Apply(new JsonObject
+            {
+                ["action"] = "override", ["scope"] = "device", ["targetId"] = device,
+                ["limits"] = new JsonObject { ["h264"] = false, ["hevc"] = false, ["av1"] = true }
+            });
+            var explicitAv1 = Flags(account.MakeResourcePolicy(device));
+            Assert.True((explicitAv1 & (1u << 27)) != 0);
+            Assert.False((explicitAv1 & (1u << 28)) != 0);
+        });
+    }
+
+    [Fact]
     public void ReloadAdvancesPastFutureDeliveryAndCapsSignatureAtScheduledOverride()
     {
         Databases.Each(open =>

@@ -45,8 +45,7 @@ public:
             return false;
         }
         codec_ = codec;
-        log::info("client: %s decoder (%s)\n", codec == Codec::Hevc ? "HEVC" : "H.264",
-                  hwDevice_ ? "VAAPI" : "software");
+        log::info("client: %s decoder (%s)\n", codecDisplayName(codec), hwDevice_ ? "VAAPI" : "software");
         return true;
     }
 
@@ -129,7 +128,7 @@ void LinuxDecoder::loop() {
                     if (hw != reportedHw || codecVal != reportedCodec) {
                         reportedHw = hw;
                         reportedCodec = codecVal;
-                        client_.setDecoderInfo(hw ? "VAAPI" : "Software", in.codec == Codec::Hevc ? "HEVC" : "H.264");
+                        client_.setDecoderInfo(hw ? "VAAPI" : "Software", codecDisplayName(in.codec));
                     }
                 }
                 return out;

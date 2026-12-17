@@ -45,7 +45,25 @@ inline constexpr size_t kMaxFrameSize = 64u * 1024 * 1024;
 
 enum class Channel : uint8_t { Control = 0, Video = 1, Audio = 2, Input = 3 };
 enum class FrameType : uint8_t { Delta = 0, Key = 1 };
-enum class Codec : uint8_t { H264 = 0, Hevc = 1 };
+// Wire codec values. H264/Hevc keep their original values; Av1/Vp9 are
+// additive and only ever sent to clients that explicitly advertise the
+// matching kCodecCap* bit. New codecs are 8-bit 4:2:0 first (Gray is neutral
+// 4:2:0); 4:4:4 is not signalled for them.
+enum class Codec : uint8_t { H264 = 0, Hevc = 1, Av1 = 2, Vp9 = 3 };
+
+inline constexpr bool isLegacyCodec(Codec codec) {
+    return codec == Codec::H264 || codec == Codec::Hevc;
+}
+
+inline constexpr const char* codecDisplayName(Codec codec) {
+    switch (codec) {
+    case Codec::H264: return "H.264";
+    case Codec::Hevc: return "HEVC";
+    case Codec::Av1: return "AV1";
+    case Codec::Vp9: return "VP9";
+    }
+    return "?";
+}
 
 // Control channel message types. v3 removes the old bulk Input channel (5):
 // input now runs as the ordered reliable InputOp stream plus a realtime
@@ -245,9 +263,10 @@ struct AllowUpdateMsg {
 };
 inline constexpr size_t kAllowUpdateBodySize = 12;
 
-// Preference values. Codec values mirror Codec (H264 = 0, Hevc = 1); the
-// 0xFF sentinel is "let the host pick". Chroma is explicit because gray is a
-// client requirement (low-latency mode), not a host policy.
+// Preference values. Codec values mirror Codec (H264 = 0, Hevc = 1,
+// Av1 = 2, Vp9 = 3); the 0xFF sentinel is "let the host pick". Chroma is
+// explicit because gray is a client requirement (low-latency mode), not a host
+// policy.
 inline constexpr uint8_t kMediaCodecAuto = 0xFF;
 inline constexpr uint8_t kMediaChromaAuto = 0;     // host picks 4:2:0
 inline constexpr uint8_t kMediaChromaYuv420 = 1;
@@ -269,7 +288,7 @@ struct SessionConfigMsg {
 };
 inline constexpr size_t kSessionConfigBodySize = 16;
 
-// Host media capabilities (MediaInfo). Codec bits reuse kCodecCapH264/Hevc;
+// Host media capabilities (MediaInfo). Codec bits reuse kCodecCap*;
 // chroma bits use their own mask because the encoder cap is reported as a
 // single chroma capability rather than per-codec.
 inline constexpr uint8_t kChromaCapYuv420 = 1 << 0;
@@ -759,11 +778,46 @@ inline constexpr uint8_t kCodecCapHevc = 1 << 1;
 // H.264 4:4:4 and vice versa.
 inline constexpr uint8_t kCodecCapH264Chroma444 = 1 << 3;
 inline constexpr uint8_t kCodecCapHevcChroma444 = 1 << 4;
+// New codecs are explicit opt-in: a legacy client (caps == 0) or an older
+// client that does not know these bits must never be sent them.
+inline constexpr uint8_t kCodecCapAv1 = 1 << 5;
+inline constexpr uint8_t kCodecCapVp9 = 1 << 6;
+inline constexpr uint8_t kCodecCapNewCodecs = kCodecCapAv1 | kCodecCapVp9;
+
+inline constexpr uint8_t codecCapBit(Codec codec) {
+    switch (codec) {
+    case Codec::H264: return kCodecCapH264;
+    case Codec::Hevc: return kCodecCapHevc;
+    case Codec::Av1: return kCodecCapAv1;
+    case Codec::Vp9: return kCodecCapVp9;
+    }
+    return 0;
+}
+
+// Whether a client capability mask allows the codec. For H.264/HEVC a zero
+// mask preserves the legacy "unadvertised / unrestricted" meaning. AV1/VP9
+// require the explicit bit because old peers cannot decode or even parse them.
+inline constexpr bool codecCapsAllowCodec(uint8_t caps, Codec codec) {
+    const uint8_t bit = codecCapBit(codec);
+    if (!bit)
+        return false;
+    if (isLegacyCodec(codec))
+        return caps == 0 || (caps & bit) != 0;
+    return (caps & bit) != 0;
+}
+
+// First version of AV1/VP9 is 8-bit 4:2:0 (including neutral-chroma Gray);
+// their streams are never advertised as 4:4:4.
+inline constexpr bool codecSupports444(Codec codec) {
+    return codec == Codec::H264 || codec == Codec::Hevc;
+}
 
 // Whether a client capability mask allows 4:4:4 for the selected codec.
 // Zero means the client did not advertise codec capabilities and is treated
-// as unrestricted.
+// as unrestricted for the legacy codecs only.
 inline constexpr bool codecCapsSupport444(uint8_t caps, Codec codec) {
+    if (!codecSupports444(codec))
+        return false;
     if (caps == 0)
         return true;
     return (caps & (codec == Codec::Hevc ? kCodecCapHevcChroma444 : kCodecCapH264Chroma444)) != 0;

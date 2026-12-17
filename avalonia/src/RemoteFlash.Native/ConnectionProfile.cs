@@ -31,7 +31,8 @@ public sealed class ConnectionProfile
     public Func<string, Uri?>? ResolveRelayProxy { get; init; }
     // kCodecCap* bitmask advertised to the host (0 = platform default).
     // Include kCodecCapH264Chroma444/kCodecCapHevcChroma444 for the codecs
-    // whose 4:4:4 profile the platform decoder supports.
+    // whose 4:4:4 profile the platform decoder supports, and
+    // kCodecCapAv1/kCodecCapVp9 (bits 5/6) for explicit 8-bit 4:2:0 support.
     public int CodecCaps { get; init; }
     public byte[]? AccountTicket { get; init; }
 }

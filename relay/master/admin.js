@@ -1387,6 +1387,7 @@ const limitSections = [
   ['功能权限', { control: '主控', accept: '被控', input: '输入', keyboard: '键盘', mouse: '鼠标', ime: '输入法',
     clipboardRead: '读取剪贴板', clipboardWrite: '写入剪贴板', upload: '上传', download: '下载', browse: '浏览',
     delete: '删除', rename: '重命名', createDirectory: '新建目录', audio: '音频', hevc: 'HEVC', h264: 'H.264',
+    av1: 'AV1', vp9: 'VP9',
     chroma444: '4:4:4', chroma420: '4:2:0', originalResolution: '原始分辨率', customQuality: '自定义画质',
     customFps: '自定义帧率', share: '共享' }],
 ];

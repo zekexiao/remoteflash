@@ -92,7 +92,14 @@ bool parseArgs(int argc, char** argv, Options& o) {
         if (key == "--codec") {
             if (!service::validCodec(value))
                 return false;
-            o.selectedCodec = value == "h264" ? Codec::H264 : Codec::Hevc;
+            if (value == "h264")
+                o.selectedCodec = Codec::H264;
+            else if (value == "hevc")
+                o.selectedCodec = Codec::Hevc;
+            else if (value == "av1")
+                o.selectedCodec = Codec::Av1;
+            else
+                o.selectedCodec = Codec::Vp9;
         }
         return true;
     };
@@ -228,6 +235,9 @@ struct HostPipeline {
     // Set when a 4:4:4 pipeline failed to open at runtime, so the requirement
     // resolver stops asking for it instead of rebuilding forever.
     bool chroma444Unavailable = false;
+    // kCodecCap* bits of AV1/VP9 encoders that failed to open at runtime; the
+    // resolver then falls back to another legal codec (typically HEVC/H.264).
+    uint8_t codecUnavailableMask = 0;
     // Key frame production cooldown. A stalled client re-asks constantly; each
     // key frame is tens of times larger than a delta frame, so answering every
     // request floods the exact link whose congestion caused the stall - a
@@ -260,6 +270,8 @@ struct HostPipeline {
     AdaptiveConfig adaptiveCfg;
     std::unordered_map<uint64_t, SessionAdapt> sessionAdapt;
     ClientMediaNeed aggregatedMedia;
+    bool loggedCodecConflict = false;
+    uint8_t loggedConflictCodecCaps = 0;
     uint64_t targetBitrate;
     int targetFps;
     uint16_t fecGroupSize = 0;  // 0 = no parity; data fragments per parity group
@@ -910,6 +922,8 @@ struct HostPipeline {
             }
             if (targets.empty()) {
                 hadClient = false;
+                loggedCodecConflict = false;
+                loggedConflictCodecCaps = 0;
             } else {
                 hadClient = true;
                 if (std::exchange(state.keyRequested, false))
@@ -938,13 +952,31 @@ struct HostPipeline {
         }
         if (targets.size() == 1) {
             aggregatedMedia = targets.front().media;
-            return true;
+        } else {
+            std::vector<ClientMediaNeed> needs;
+            needs.reserve(targets.size());
+            for (const auto& t : targets)
+                needs.push_back(t.media);
+            aggregatedMedia = aggregateMediaNeeds(needs);
         }
-        std::vector<ClientMediaNeed> needs;
-        needs.reserve(targets.size());
-        for (const auto& t : targets)
-            needs.push_back(t.media);
-        aggregatedMedia = aggregateMediaNeeds(needs);
+        // Multiple clients without a common codec cannot all receive video:
+        // the resolver keeps one supported codec and per-target filtering
+        // skips clients that did not advertise it. Log only the transition so
+        // a persistent disagreement does not flood the log every loop.
+        if (aggregatedMedia.codecCapsConflict != loggedCodecConflict ||
+            (aggregatedMedia.codecCapsConflict && aggregatedMedia.codecCaps != loggedConflictCodecCaps)) {
+            loggedCodecConflict = aggregatedMedia.codecCapsConflict;
+            loggedConflictCodecCaps = aggregatedMedia.codecCaps;
+            if (loggedCodecConflict) {
+                remoteflash::log::warn(
+                    "media: %zu active clients have no common codec mask (0x%x); per-target filtering skips "
+                    "unsupported clients\n",
+                    targets.size(), static_cast<unsigned>(aggregatedMedia.codecCaps));
+            } else {
+                remoteflash::log::info("media: active clients share codec mask 0x%x (%zu clients)\n",
+                                       static_cast<unsigned>(aggregatedMedia.codecCaps), targets.size());
+            }
+        }
         return true;
     }
 
@@ -974,9 +1006,8 @@ struct HostPipeline {
         adaptiveCfg = makeAdaptiveConfig(wantBitrate, wantFps);
         uint16_t strongestFec = 0;
 
-        const uint8_t codecBit = encoderCfg.codec == Codec::Hevc ? kCodecCapHevc : kCodecCapH264;
         for (const auto& t : targets) {
-            if (pipelineReady && t.media.codecCaps != 0 && !(t.media.codecCaps & codecBit))
+            if (pipelineReady && !codecCapsAllowCodec(t.media.codecCaps, encoderCfg.codec))
                 continue;
             auto [it, inserted] = sessionAdapt.try_emplace(t.sessionId, adaptiveCfg);
             SessionAdapt& sa = it->second;
@@ -1246,42 +1277,67 @@ struct HostPipeline {
             return false;
         cfg.bitrate = static_cast<int64_t>(targetBitrate);
         cfg.fps = targetFps;
-        if (!mediaRequirement(cfg.codec, cfg.chroma))
-            return false;
-        const auto initialize = [&] {
-            return converter->initialize(*capture, cfg.width, cfg.height, cfg.fps, cfg.chroma) &&
-                   encoder->initialize(*capture, cfg);
-        };
-        bool ok = initialize();
-        if (!ok && cfg.chroma == ChromaMode::Yuv444 && restrictions.has(ResourcePolicy::Chroma420)) {
-            // Either the GPU cannot produce AYUV or the installed encoder has
-            // no 4:4:4 profile. Keep sharing instead of failing.
-            remoteflash::log::warn("4:4:4 is not available on this GPU, falling back to 4:2:0\n");
-            chroma444Unavailable = true;
-            cfg.chroma = ChromaMode::Yuv420;
-            ok = initialize();
-        }
-        if (!ok)
-            return false;
-        roiEnabled = encoder->supportsRegionOfInterest() && !std::getenv("REMOTEFLASH_DISABLE_ROI");
-        damageTracked = capture->setDamageTracking(roiEnabled);
-        encoderCfg = cfg;
-        encoderBitrate = targetBitrate;
-        encoderFps = targetFps;
-        lastEncoderReinitUs = nowUs();
-        keyRequest.request();
-        capture->requestRefresh();
-        {
-            std::lock_guard lk(state.m);
-            const std::string cap = capture->captureMethod();
-            const std::string enc = encoder->name();
-            if (state.hostInfo.capture != cap || state.hostInfo.encoder != enc) {
-                state.hostInfo.capture = cap;
-                state.hostInfo.encoder = enc;
-                ++state.hostInfoRev;
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            if (!mediaRequirement(cfg.codec, cfg.chroma))
+                return false;
+            const auto initialize = [&] {
+                if (!converter->initialize(*capture, cfg.width, cfg.height, cfg.fps, cfg.chroma) ||
+                    !encoder->initialize(*capture, cfg))
+                    return false;
+                // Feed the converter the encoder's actual input layout: AV1
+                // may have tried a vendor encoder and fallen back to libaom.
+                if (!converter->prepareForEncoder(encoder->usesCpuFrames(), cfg.chroma)) {
+                    encoder->close();
+                    converter->reset();
+                    return false;
+                }
+                return true;
+            };
+            bool ok = initialize();
+            if (!ok && cfg.chroma == ChromaMode::Yuv444 && restrictions.has(ResourcePolicy::Chroma420)) {
+                // Either the GPU cannot produce AYUV or the installed encoder has
+                // no 4:4:4 profile. Keep sharing instead of failing.
+                remoteflash::log::warn("4:4:4 is not available on this GPU, falling back to 4:2:0\n");
+                chroma444Unavailable = true;
+                cfg.chroma = ChromaMode::Yuv420;
+                ok = initialize();
             }
+            if (!ok) {
+                // AV1/VP9 are optional runtime backends. If opening the chosen
+                // encoder fails (unsupported GPU, missing runtime library),
+                // retry resolution without it so HEVC/H.264 continues instead
+                // of rebuilding forever.
+                if (!isLegacyCodec(cfg.codec) && !(codecUnavailableMask & codecCapBit(cfg.codec))) {
+                    codecUnavailableMask |= codecCapBit(cfg.codec);
+                    remoteflash::log::warn("encoder for %s failed to open, falling back to another codec\n",
+                                           codecDisplayName(cfg.codec));
+                    encoder->close();
+                    converter->reset();
+                    continue;
+                }
+                return false;
+            }
+            roiEnabled = encoder->supportsRegionOfInterest() && !std::getenv("REMOTEFLASH_DISABLE_ROI");
+            damageTracked = capture->setDamageTracking(roiEnabled);
+            encoderCfg = cfg;
+            encoderBitrate = targetBitrate;
+            encoderFps = targetFps;
+            lastEncoderReinitUs = nowUs();
+            keyRequest.request();
+            capture->requestRefresh();
+            {
+                std::lock_guard lk(state.m);
+                const std::string cap = capture->captureMethod();
+                const std::string enc = encoder->name();
+                if (state.hostInfo.capture != cap || state.hostInfo.encoder != enc) {
+                    state.hostInfo.capture = cap;
+                    state.hostInfo.encoder = enc;
+                    ++state.hostInfoRev;
+                }
+            }
+            return true;
         }
-        return true;
+        return false;
     }
 
     bool reinitEncoder() {
@@ -1297,10 +1353,14 @@ struct HostPipeline {
         remoteflash::host::MediaNegotiationPolicy policy;
         policy.allowH264 = restrictions.has(ResourcePolicy::H264);
         policy.allowHevc = restrictions.has(ResourcePolicy::Hevc);
+        policy.allowAv1 = restrictions.has(ResourcePolicy::Av1);
+        policy.allowVp9 = restrictions.has(ResourcePolicy::Vp9);
         policy.allowChroma420 = restrictions.has(ResourcePolicy::Chroma420);
         policy.allowChroma444 = !chroma444Unavailable && restrictions.has(ResourcePolicy::Chroma444);
+        auto effectiveCaps = encoderCaps;
+        effectiveCaps.codecs = static_cast<uint8_t>(effectiveCaps.codecs & ~codecUnavailableMask);
         const auto requirement = remoteflash::host::resolveMediaRequirement(
-            opt.codec != "auto", opt.selectedCodec, opt.chroma != "auto", opt.selectedChroma, encoderCaps,
+            opt.codec != "auto", opt.selectedCodec, opt.chroma != "auto", opt.selectedChroma, effectiveCaps,
             aggregatedMedia.codecCaps, aggregatedMedia.codecPref, aggregatedMedia.chromaPref, policy);
         if (!requirement)
             return false;
@@ -1320,8 +1380,14 @@ struct HostPipeline {
                 return false;
             }
             if (wantCodec != encoderCfg.codec || wantChroma != encoderCfg.chroma) {
-                remoteflash::log::info("client media requirement changed, reopening the encoder\n");
+                remoteflash::log::info("client media requirement changed (%s %s -> %s %s), reopening the encoder\n",
+                                       codecDisplayName(encoderCfg.codec), chromaModeName(encoderCfg.chroma),
+                                       codecDisplayName(wantCodec), chromaModeName(wantChroma));
                 resetEncodeOverload("encoder-config");
+                // Never leave queued or retransmittable frames of the old
+                // codec around for the new stream; the reopened encoder emits
+                // a fresh key frame for the new requirement.
+                discardDisplayFrames();
                 if (!reinitEncoder()) {
                     remoteflash::log::error("encoder requirement change failed, rebuilding the pipeline\n");
                     pipelineReady = false;
@@ -1393,10 +1459,11 @@ struct HostPipeline {
             }
 #endif
             remoteflash::log::event("state", "streaming");
-            remoteflash::log::info("streaming %dx%d @ %d fps, %.1f Mbps (host ceiling %.1f Mbps), %s %s\n",
+            remoteflash::log::info("streaming %dx%d @ %d fps, %.1f Mbps (host ceiling %.1f Mbps), %s %s %s\n",
                                    encoderCfg.width, encoderCfg.height, encoderCfg.fps,
                                    static_cast<double>(targetBitrate) / 1e6, static_cast<double>(maxBitrate) / 1e6,
-                                   encoder->name().c_str(), chromaModeName(encoderCfg.chroma));
+                                   encoder->name().c_str(), codecDisplayName(encoderCfg.codec),
+                                   chromaModeName(encoderCfg.chroma));
             pipelineReady = true;
         }
 
@@ -1484,9 +1551,8 @@ struct HostPipeline {
             keyRequest.produced(nowUs());
         ++statFrames;
         statBytes += data.size();
-        const uint8_t sentCodecBit = encoderCfg.codec == Codec::Hevc ? kCodecCapHevc : kCodecCapH264;
         for (const auto& t : targets) {
-            if (t.media.codecCaps != 0 && !(t.media.codecCaps & sentCodecBit))
+            if (!codecCapsAllowCodec(t.media.codecCaps, encoderCfg.codec))
                 continue;
             if (auto it = sessionAdapt.find(t.sessionId); it != sessionAdapt.end()) {
                 auto& sa = it->second;
@@ -1528,7 +1594,6 @@ struct HostPipeline {
                 }
                 const uint64_t intervalUs =
                     static_cast<uint64_t>(d.size() + kAeadTagSize) * 8 * 1'000'000 / pf.paceRate;
-                const uint8_t codecBit = pf.info.codec == Codec::Hevc ? kCodecCapHevc : kCodecCapH264;
                 while (nextSendUs > nowUs() + 10'000) {
                     if (sendStop.load(std::memory_order_relaxed) || abortedByGeneration()) {
                         aborted = true;
@@ -1542,7 +1607,7 @@ struct HostPipeline {
                     return;
                 }
                 for (const auto& t : pf.targets) {
-                    if (t.media.codecCaps != 0 && !(t.media.codecCaps & codecBit))
+                    if (!codecCapsAllowCodec(t.media.codecCaps, pf.info.codec))
                         continue;
                     while (!t.budget->reserve(d.size() + kAeadTagSize, nowUs())) {
                         if (sendStop.load(std::memory_order_relaxed) || abortedByGeneration()) {
@@ -1799,7 +1864,7 @@ int main(int argc, char** argv) {
     Options opt;
     if (!parseArgs(argc, argv, opt)) {
         remoteflash::log::error(
-            "usage: remoteflash_host [--port N] [--fps N] [--bitrate Mbps] [--codec hevc|h264] [--monitor N] "
+            "usage: remoteflash_host [--port N] [--fps N] [--bitrate Mbps] [--codec hevc|h264|av1|vp9] [--monitor N] "
             "[--password xxxxxx] [--permanent-password pw] [--temp-password-mode after-use|daily] [--id 9digits] "
             "[--relay host[:port]] [--relay-key key] [--account-cert file] [--state-dir dir] [--force-relay] "
             "[--server-mode direct-ip|forward|enterprise] [--issuer-key hex] [--deployment-id id] "
@@ -2021,9 +2086,11 @@ int main(int argc, char** argv) {
     mediaInfo.maxVideoKbps = static_cast<uint32_t>(opt.bitrateMbps) * 1000;
     remoteflash::log::info("capturing %s (%dx%d @ %d Hz)\n", format.description.c_str(), format.width, format.height,
                            format.refreshHz);
-    remoteflash::log::info("encoder caps: %s%s, 444 %s, gray %s\n", (encoderCaps.codecs & kCodecCapH264) ? "h264 " : "",
-                           (encoderCaps.codecs & kCodecCapHevc) ? "hevc" : "", encoderCaps.chroma444 ? "yes" : "no",
-                           encoderCaps.chromaGray ? "yes" : "no");
+    remoteflash::log::info(
+        "encoder caps: %s%s%s%s, 444 %s, gray %s\n", (encoderCaps.codecs & kCodecCapH264) ? "h264 " : "",
+        (encoderCaps.codecs & kCodecCapHevc) ? "hevc " : "", (encoderCaps.codecs & kCodecCapAv1) ? "av1 " : "",
+        (encoderCaps.codecs & kCodecCapVp9) ? "vp9 " : "", encoderCaps.chroma444 ? "yes" : "no",
+        encoderCaps.chromaGray ? "yes" : "no");
     remoteflash::log::event("state", "capturing");
 
     UvSocket sock;

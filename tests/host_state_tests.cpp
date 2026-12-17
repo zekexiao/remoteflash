@@ -1945,6 +1945,13 @@ static void testResourceLimits() {
     CHECK(p.audio(0) && !p.audio(2));
     p.paths[2] = {2500, 24, 1280, 720, 800};
     const MediaInfoMsg info{kCodecCapH264 | kCodecCapHevc, kChromaCapYuv420 | kChromaCapYuv444, 60, 10};
+    const MediaInfoMsg infoNew{kCodecCapH264 | kCodecCapHevc | kCodecCapAv1 | kCodecCapVp9,
+                               kChromaCapYuv420 | kChromaCapYuv444, 60, 10};
+    CHECK((p.media(infoNew, 0).codecCaps & kCodecCapNewCodecs) == kCodecCapNewCodecs);
+    P noNew;
+    noNew.flags &= ~((1u << P::Av1) | (1u << P::Vp9));
+    CHECK((noNew.media(infoNew, 0).codecCaps & kCodecCapNewCodecs) == 0);
+    CHECK((noNew.media(infoNew, 0).codecCaps & (kCodecCapH264 | kCodecCapHevc)) == (kCodecCapH264 | kCodecCapHevc));
     CHECK(p.media(info, 0).maxFps == 60 && p.media(info, 0).maxBitrateMbps == 10);
     const auto capped = p.media(info, 2);
     CHECK(capped.maxFps == 24 && capped.maxBitrateMbps == 2);
@@ -2018,10 +2025,13 @@ static void testMediaNegotiation() {
     using media::ChromaMode;
     const media::EncoderCaps full{kCodecCapH264 | kCodecCapHevc, true, true};
     const media::EncoderCaps no444{kCodecCapH264 | kCodecCapHevc, false, true};
+    const media::EncoderCaps withNew{kCodecCapH264 | kCodecCapHevc | kCodecCapAv1 | kCodecCapVp9, true, true};
     const uint8_t android = kCodecCapH264 | kCodecCapHevc | kCodecCapH264Chroma444;
     const uint8_t reserved444 = kCodecCapH264 | kCodecCapHevc | (1u << 2);
     const uint8_t desktop = kCodecCapH264 | kCodecCapHevc | kCodecCapH264Chroma444 | kCodecCapHevcChroma444;
     const uint8_t no444Caps = kCodecCapH264 | kCodecCapHevc;
+    const uint8_t newDesktop =
+        kCodecCapH264 | kCodecCapHevc | kCodecCapH264Chroma444 | kCodecCapHevcChroma444 | kCodecCapAv1 | kCodecCapVp9;
     MediaNegotiationPolicy all;
     MediaNegotiationPolicy no420;
     no420.allowChroma420 = false;
@@ -2106,6 +2116,54 @@ static void testMediaNegotiation() {
     req = resolve(android, kMediaCodecAuto, kMediaChromaAuto, emptyProbe, all);
     CHECK(req && req->codec == Codec::Hevc && req->chroma == ChromaMode::Yuv420);
     CHECK(!resolve(android, kMediaCodecAuto, kMediaChromaAuto, emptyProbe, no420).has_value());
+
+    // AV1/VP9 are only selected for an explicit requirement; automatic stays
+    // HEVC/H.264. Legacy caps==0 clients never imply the new explicit bits.
+    req = resolve(newDesktop, kMediaCodecAuto, kMediaChromaAuto, withNew, all);
+    CHECK(req && req->codec == Codec::Hevc && req->chroma == ChromaMode::Yuv420);
+    req = resolve(newDesktop, static_cast<uint8_t>(Codec::Av1), kMediaChromaAuto, withNew, all);
+    CHECK(req && req->codec == Codec::Av1 && req->chroma == ChromaMode::Yuv420);
+    req = resolve(newDesktop, static_cast<uint8_t>(Codec::Vp9), kMediaChromaAuto, withNew, all);
+    CHECK(req && req->codec == Codec::Vp9 && req->chroma == ChromaMode::Yuv420);
+    req = host::resolveMediaRequirement(true, Codec::Av1, false, ChromaMode::Yuv420, withNew, newDesktop,
+                                        kMediaCodecAuto, kMediaChromaAuto, all);
+    CHECK(req && req->codec == Codec::Av1);
+    // Unadvertised new codec requests fall back to a legal legacy codec,
+    // and a legacy caps==0 client never receives a new codec.
+    req = resolve(0, static_cast<uint8_t>(Codec::Av1), kMediaChromaYuv444, withNew, all);
+    CHECK(req && req->codec == Codec::Hevc && req->chroma == ChromaMode::Yuv444);
+    req = resolve(android, static_cast<uint8_t>(Codec::Av1), kMediaChromaAuto, withNew, all);
+    CHECK(req && req->codec == Codec::Hevc);
+    req = resolve(kCodecCapH264, static_cast<uint8_t>(Codec::Av1), kMediaChromaAuto, withNew, all);
+    CHECK(req && req->codec == Codec::H264);
+    // New codecs are 4:2:0 only: 4:4:4 request clamps to 4:2:0 when allowed;
+    // without 4:2:0 policy the codec is not deliverable (unless Gray).
+    req = resolve(newDesktop, static_cast<uint8_t>(Codec::Av1), kMediaChromaYuv444, withNew, all);
+    CHECK(req && req->codec == Codec::Av1 && req->chroma == ChromaMode::Yuv420);
+    req = resolve(newDesktop, static_cast<uint8_t>(Codec::Av1), kMediaChromaAuto, withNew, no420);
+    CHECK(req && req->codec == Codec::Hevc && req->chroma == ChromaMode::Yuv444);
+    CHECK(!resolve(kCodecCapAv1, static_cast<uint8_t>(Codec::Av1), kMediaChromaAuto, withNew, no420).has_value());
+    req = resolve(kCodecCapVp9, static_cast<uint8_t>(Codec::Vp9), kMediaChromaGray, withNew, no420);
+    CHECK(req && req->codec == Codec::Vp9 && req->chroma == ChromaMode::Gray);
+    // Policy codec permissions gate new codecs like legacy ones.
+    MediaNegotiationPolicy noNew = all;
+    noNew.allowAv1 = false;
+    req = resolve(newDesktop, static_cast<uint8_t>(Codec::Av1), kMediaChromaAuto, withNew, noNew);
+    CHECK(req && req->codec == Codec::Hevc);
+    MediaNegotiationPolicy noNew2 = all;
+    noNew2.allowVp9 = false;
+    req = resolve(newDesktop, static_cast<uint8_t>(Codec::Vp9), kMediaChromaAuto, withNew, noNew2);
+    CHECK(req && req->codec == Codec::Hevc);
+    // Host probe bits must be real: a host without AV1 never selects it.
+    req = resolve(newDesktop, static_cast<uint8_t>(Codec::Av1), kMediaChromaAuto, full, all);
+    CHECK(req && req->codec == Codec::Hevc);
+    // Auto falls through to new codecs only when neither legacy codec can
+    // deliver (explicit av1-only policy/client). Old caps==0 still stays legacy.
+    MediaNegotiationPolicy av1Only = all;
+    av1Only.allowH264 = av1Only.allowHevc = false;
+    req = resolve(kCodecCapAv1, kMediaCodecAuto, kMediaChromaAuto, withNew, av1Only);
+    CHECK(req && req->codec == Codec::Av1 && req->chroma == ChromaMode::Yuv420);
+    CHECK(!resolve(0, kMediaCodecAuto, kMediaChromaAuto, withNew, av1Only).has_value());
 }
 
 void testMonitorList() {

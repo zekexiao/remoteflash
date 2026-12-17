@@ -90,8 +90,9 @@ RF_API void rf_release_all(void* h);
 RF_API void rf_post_text(void* h, const char* utf8);
 
 // Session media requirement. bitrate_mbps = 0 and fps = 0 mean "no client
-// cap"; codec/chroma take -1 for "host picks", codec 0 = H.264, 1 = HEVC, and
-// chroma 0 = 4:2:0, 1 = 4:4:4, 2 = gray (low-latency mode). The host clamps
+// cap"; codec/chroma take -1 for "host picks", codec 0 = H.264, 1 = HEVC,
+// 2 = AV1, 3 = VP9, and chroma 0 = 4:2:0, 1 = 4:4:4, 2 = gray (low-latency
+// mode). AV1/VP9 are 8-bit 4:2:0 first (including gray). The host clamps
 // these against the capabilities it reports in rf_fill_media_info.
 RF_API void rf_set_config(void* h, int bitrate_mbps, int fps, int codec, int chroma);
 RF_API void rf_set_clipboard_sync_enabled(void* h, int enabled);

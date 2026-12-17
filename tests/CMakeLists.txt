@@ -23,6 +23,25 @@ if(WIN32)
 endif()
 add_test(NAME remoteflash_host_state_tests COMMAND remoteflash_host_state_tests)
 
+if(TARGET remoteflash_ffmpeg)
+  # Real FFmpeg encode/decode round-trip for the AV1/VP9 host backends and
+  # desktop decoders; needs no capture, display or network.
+  add_executable(remoteflash_codec_tests codec_roundtrip_test.cpp)
+  target_include_directories(remoteflash_codec_tests PRIVATE ../host/media)
+  target_link_libraries(remoteflash_codec_tests PRIVATE remoteflash_ffmpeg remoteflash_core)
+  add_test(NAME remoteflash_codec_tests COMMAND remoteflash_codec_tests)
+endif()
+
+if(WIN32 AND TARGET remoteflash_windows_media)
+  # Headless synthetic D3D11 texture read-back for the NV12/AYUV CPU paths;
+  # no desktop capture, host process or GUI needed.
+  add_executable(remoteflash_d3d11_converter_test d3d11_converter_test.cpp)
+  target_include_directories(remoteflash_d3d11_converter_test PRIVATE ../host ../host/media)
+  target_link_libraries(remoteflash_d3d11_converter_test PRIVATE remoteflash_windows_media remoteflash_ffmpeg
+                                                             remoteflash_core)
+  add_test(NAME remoteflash_d3d11_converter_test COMMAND remoteflash_d3d11_converter_test)
+endif()
+
 add_executable(remoteflash_service_restart_tests service_restart_tests.cpp)
 target_include_directories(remoteflash_service_restart_tests PRIVATE ../host)
 add_test(NAME remoteflash_service_restart_tests COMMAND remoteflash_service_restart_tests)

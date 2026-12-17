@@ -5,6 +5,10 @@
 #include <memory>
 #include <string>
 
+extern "C" {
+#include <libavutil/pixfmt.h>
+}
+
 #include "media.h"
 
 struct AVBufferRef;
@@ -26,6 +30,7 @@ public:
     bool initialize(const FrameSource& source, const EncoderConfig& config) override;
     void close() override;
     FramePtr acquireFrame() override;
+    bool usesCpuFrames() const override { return cpuFrames_; }
     bool submit(Frame& frame, bool forceKey, uint64_t captureTsUs) override;
     bool poll(const Output& output) override;
     int inFlight() const override { return static_cast<int>(timestampCount_); }
@@ -61,6 +66,7 @@ private:
     bool warnedTimestampMismatch_ = false;
     std::string name_;
     bool cpuFrames_ = false;
+    AVPixelFormat cpuFormat_ = AV_PIX_FMT_YUV420P;
     int width_ = 0;
     int height_ = 0;
 };
