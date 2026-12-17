@@ -11,6 +11,7 @@ public partial class IncomingConnectionsWindow : Window, IDisposable
     private readonly HostManager? _host;
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly List<(IncomingSession Session, TextBlock Label)> _durations = [];
+    private readonly IncomingPermissionState _permissionState = new();
     private IncomingConnectionsDetailsWindow? _details;
     private int? _preferredY;
     private IPointer? _dragPointer;
@@ -57,6 +58,7 @@ public partial class IncomingConnectionsWindow : Window, IDisposable
             SetExpanded(false);
             _details?.Cards.Clear();
             _durations.Clear();
+            _permissionState.Clear();
             Hide();
             return;
         }
@@ -165,6 +167,7 @@ public partial class IncomingConnectionsWindow : Window, IDisposable
 
     private void PopulateRows(IReadOnlyList<IncomingSession> sessions)
     {
+        _permissionState.Reconcile(sessions);
         var cards = _details!.Cards;
         cards.Clear();
         _durations.Clear();
@@ -176,8 +179,34 @@ public partial class IncomingConnectionsWindow : Window, IDisposable
                 FontWeight = FontWeight.SemiBold,
                 TextWrapping = TextWrapping.Wrap,
             };
-            var permissions = new TextBlock { Text = session.Permissions, TextWrapping = TextWrapping.Wrap };
+            var permissions = new TextBlock
+            {
+                Text = Strings.Format(Strings.IncomingEffectivePermissions, session.Permissions),
+                TextWrapping = TextWrapping.Wrap,
+            };
             permissions.Classes.Add("muted");
+            var body = new StackPanel { Spacing = 5 };
+            body.Children.Add(peer);
+            body.Children.Add(permissions);
+            if (session.SupportsLocalSwitches)
+            {
+                var hostPermissions = new TextBlock
+                {
+                    Text = Strings.IncomingHostPermissions,
+                    TextWrapping = TextWrapping.Wrap,
+                    FontSize = 12,
+                };
+                hostPermissions.Classes.Add("muted");
+                var toggles = new WrapPanel { Orientation = Orientation.Horizontal };
+                AddPermissionToggle(toggles, session, IncomingPermission.Control, Strings.IncomingControlPermission);
+                AddPermissionToggle(toggles, session, IncomingPermission.Clipboard, Strings.IncomingClipboardPermission);
+                AddPermissionToggle(toggles, session, IncomingPermission.Upload, Strings.IncomingUploadPermission);
+                AddPermissionToggle(toggles, session, IncomingPermission.Browse, Strings.IncomingBrowsePermission);
+                AddPermissionToggle(toggles, session, IncomingPermission.Modify, Strings.IncomingModifyPermission);
+                AddPermissionToggle(toggles, session, IncomingPermission.Display, Strings.IncomingDisplayPermission);
+                body.Children.Add(hostPermissions);
+                body.Children.Add(toggles);
+            }
             var duration = new TextBlock { VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center };
             duration.Classes.Add("muted");
             _durations.Add((session, duration));
@@ -196,17 +225,45 @@ public partial class IncomingConnectionsWindow : Window, IDisposable
             Grid.SetColumn(disconnect, 1);
             footer.Children.Add(duration);
             footer.Children.Add(disconnect);
+            body.Children.Add(footer);
 
             var card = new Border
             {
                 Padding = new Thickness(10, 8),
-                Child = new StackPanel { Spacing = 5, Children = { peer, permissions, footer } },
+                Child = body,
             };
             card.Bind(Border.BackgroundProperty, card.GetResourceObservable("SurfaceRaisedBrush"));
             card.Bind(Border.CornerRadiusProperty, card.GetResourceObservable("ControlRadius"));
             cards.Add(card);
         }
         RefreshDurations();
+    }
+
+    private void AddPermissionToggle(WrapPanel row, IncomingSession session, IncomingPermission permission, string label)
+    {
+        var toggle = new CheckBox
+        {
+            Content = label,
+            IsChecked = _permissionState.Displayed(session, permission),
+            MinHeight = 28,
+            Margin = new Thickness(0, 0, 8, 0),
+        };
+        AutomationProperties.SetName(toggle, label);
+        toggle.Click += (_, _) =>
+        {
+            // Track the target locally so repeated clicks flip the pending
+            // target instead of re-sending the previous value. Commands are
+            // sent in click order and the host's revisioned snapshot confirms
+            // each applied target (including a no-op merged on+off pair).
+            var enabled = _permissionState.ToggleTarget(session, permission);
+            toggle.IsChecked = enabled;
+            if (_host is null || !_host.SetIncomingSessionPermission(session.Id, permission, enabled))
+            {
+                _permissionState.CommandFailed(session.Id, permission);
+                toggle.IsChecked = _permissionState.Displayed(session, permission);
+            }
+        };
+        row.Children.Add(toggle);
     }
 
     private void RefreshDurations()

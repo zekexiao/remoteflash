@@ -17,6 +17,7 @@
 #include "ended_grants.h"
 #include "file_receiver.h"
 #include "host_network.h"
+#include "incoming_permissions.h"
 #include "session_iteration.h"
 #include "input_backend.h"
 #include "media_negotiation.h"
@@ -375,6 +376,55 @@ void testServiceSettings() {
     consumeLines(pending, "ial\r\n\nnext", onLine);
     CHECK(lines == (std::vector<std::string>{"partial\r", ""}));
     CHECK(pending == "next");
+
+    HostPermissionCommand request;
+    CHECK(parsePermissionCommand("permission 42 control off", request));
+    CHECK(request.sessionId == 42 && request.group == kPermissionControl && !request.enabled);
+    CHECK(serializePermissionCommand(request) == "permission 42 control off");
+    CHECK(parsePermissionCommand("permission 43 display on", request));
+    CHECK(request.group == kPermissionDisplay && request.enabled);
+    CHECK(!parsePermissionCommand("permission 0 control on", request));
+    CHECK(!parsePermissionCommand("permission 42 all off", request));
+    CHECK(!parsePermissionCommand("permission 42 control maybe", request));
+    CHECK(!parsePermissionCommand("permission 42 control on extra", request));
+    CHECK(!parsePermissionCommand("permission -1 control on", request));
+    CHECK(!parsePermissionCommand("disconnect 42", request));
+    CHECK(serializePermissionCommand({0, kPermissionControl, true}).empty());
+    CHECK(serializePermissionCommand({1, kPermissionAll, true}).empty());
+    CHECK(sessionCommandAuthorized(2, 2) && !sessionCommandAuthorized(2, 3));
+    CHECK(!sessionCommandAuthorized(kInvalidConsoleSession, kInvalidConsoleSession));
+
+    using host::applyLocalPermissions;
+    using host::localPermissionAllowBits;
+    using host::virtualDisplayEffective;
+    const uint32_t allBits = kCapsDefined;
+    CHECK(applyLocalPermissions(allBits, kPermissionAll) == allBits);
+    // Local switches only restrict: absent capability/policy/grant bits stay absent.
+    const uint32_t policyRestricted = kCapKeyPhysical | kCapClipFromHost | kCapFileBrowse;
+    CHECK(applyLocalPermissions(policyRestricted, kPermissionAll) == policyRestricted);
+    const uint32_t noControl = kPermissionAll & ~kPermissionControl;
+    CHECK((localPermissionAllowBits(noControl) & (kCapKeyPhysical | kCapTextEdit | kCapPointer)) == 0);
+    CHECK((localPermissionAllowBits(noControl) & kCapPasteVersioned) == 0);
+    CHECK((localPermissionAllowBits(noControl) & (kCapClipToHost | kCapClipFromHost)) ==
+          (kCapClipToHost | kCapClipFromHost));
+    const uint32_t noClipboard = kPermissionAll & ~kPermissionClipboard;
+    CHECK((localPermissionAllowBits(noClipboard) & kCapClipToHost) == 0);
+    CHECK((localPermissionAllowBits(noClipboard) & kCapClipFromHost) == 0);
+    CHECK((localPermissionAllowBits(noClipboard) & kCapPasteVersioned) == 0);
+    CHECK((localPermissionAllowBits(noClipboard) & kCapFileUpload) != 0);
+    // Display depends on the display switch and effective keyboard+pointer.
+    constexpr uint32_t displayControl = kCapKeyPhysical | kCapPointer;
+    CHECK(virtualDisplayEffective(kPermissionAll, displayControl));
+    CHECK(!virtualDisplayEffective(kPermissionAll & ~kPermissionDisplay, displayControl));
+    CHECK(!virtualDisplayEffective(kPermissionAll, displayControl & ~kCapPointer));
+    CHECK(!virtualDisplayEffective(kPermissionAll, kCapClipToHost | kCapFileBrowse));
+    const uint32_t noBrowse = kPermissionAll & ~kPermissionBrowse;
+    CHECK((localPermissionAllowBits(noBrowse) & kCapFileBrowse) == 0);
+    CHECK((localPermissionAllowBits(noBrowse) & (kCapFileModify | kCapFileUpload)) ==
+          (kCapFileModify | kCapFileUpload));
+    const uint32_t noModify = kPermissionAll & ~kPermissionModify;
+    CHECK((localPermissionAllowBits(noModify) & kCapFileModify) == 0);
+    CHECK((localPermissionAllowBits(noModify) & kCapFileBrowse) != 0);
 }
 
 }  // namespace

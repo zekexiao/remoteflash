@@ -1,13 +1,41 @@
 
 namespace RemoteFlash.App.Services;
 
-internal sealed record IncomingSession(ulong Id, long OpenedAt, uint Allow, string Peer)
+[Flags]
+internal enum IncomingPermission
+{
+    None = 0,
+    Control = 1 << 0,
+    Clipboard = 1 << 1,
+    Upload = 1 << 2,
+    Browse = 1 << 3,
+    Modify = 1 << 4,
+    Display = 1 << 5,
+    All = Control | Clipboard | Upload | Browse | Modify | Display,
+}
+
+internal sealed record IncomingSession(ulong Id, long OpenedAt, uint Allow, string Peer,
+    IncomingPermission Local = IncomingPermission.All, ulong LocalRevision = 0,
+    bool SupportsLocalSwitches = false)
 {
     internal string DisplayPeer => Peer switch
     {
         "relay" => Strings.IncomingRelayClient,
         _ when Peer.StartsWith("account:", StringComparison.Ordinal) => Peer[8..],
         _ => Peer,
+    };
+
+    internal bool IsEnabled(IncomingPermission permission) => (Local & permission) == permission;
+
+    internal static string? GroupName(IncomingPermission permission) => permission switch
+    {
+        IncomingPermission.Control => "control",
+        IncomingPermission.Clipboard => "clipboard",
+        IncomingPermission.Upload => "upload",
+        IncomingPermission.Browse => "browse",
+        IncomingPermission.Modify => "modify",
+        IncomingPermission.Display => "display",
+        _ => null,
     };
 
     internal string Permissions
@@ -47,7 +75,7 @@ internal sealed record IncomingSession(ulong Id, long OpenedAt, uint Allow, stri
         foreach (var row in rows)
         {
             var fields = row.Split(',');
-            if (fields.Length != 4 ||
+            if (fields.Length is not (4 or 5) ||
                 !ulong.TryParse(fields[0], NumberStyles.None, CultureInfo.InvariantCulture, out var id) ||
                 id == 0 || !ids.Add(id) ||
                 !long.TryParse(fields[1], NumberStyles.None, CultureInfo.InvariantCulture, out var opened) ||
@@ -55,7 +83,23 @@ internal sealed record IncomingSession(ulong Id, long OpenedAt, uint Allow, stri
                 !uint.TryParse(fields[2], NumberStyles.None, CultureInfo.InvariantCulture, out var allow) ||
                 !ValidPeer(fields[3]))
                 return false;
-            parsed.Add(new IncomingSession(id, opened, allow, fields[3]));
+            var local = IncomingPermission.All;
+            var localRevision = 0UL;
+            var supportsLocalSwitches = false;
+            if (fields.Length == 5)
+            {
+                var localFields = fields[4].Split(':');
+                if (localFields.Length is not (1 or 2) ||
+                    !uint.TryParse(localFields[0], NumberStyles.None, CultureInfo.InvariantCulture, out var localMask) ||
+                    (localMask & ~(uint)IncomingPermission.All) != 0)
+                    return false;
+                if (localFields.Length == 2 &&
+                    !ulong.TryParse(localFields[1], NumberStyles.None, CultureInfo.InvariantCulture, out localRevision))
+                    return false;
+                local = (IncomingPermission)localMask;
+                supportsLocalSwitches = true;
+            }
+            parsed.Add(new IncomingSession(id, opened, allow, fields[3], local, localRevision, supportsLocalSwitches));
         }
         sessions = parsed;
         return true;

@@ -1878,6 +1878,8 @@ RTT {3} ms · {4} · quality {5}/1000 · loss {6:F1}%
   <data name="IncomingBrowsePermission" xml:space="preserve"><value>Browse files</value></data>
   <data name="IncomingModifyPermission" xml:space="preserve"><value>Modify files</value></data>
   <data name="IncomingDisplayPermission" xml:space="preserve"><value>Virtual display</value></data>
+  <data name="IncomingEffectivePermissions" xml:space="preserve"><value>Effective permissions: {0}</value></data>
+  <data name="IncomingHostPermissions" xml:space="preserve"><value>Allow on this host (applies only to this session)</value></data>
   <data name="DisconnectedByHost" xml:space="preserve"><value>The host ended the session.</value></data>
   <data name="ScanQrCode" xml:space="preserve"><value>Scan QR code</value></data>
   <data name="QrCodeNoResult" xml:space="preserve"><value>No QR code was found in the selected image.</value></data>

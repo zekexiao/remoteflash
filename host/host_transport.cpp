@@ -251,7 +251,11 @@ void HostNetwork::handleEncrypted(HostPath& p, const Endpoint* from, size_t plai
             HostPath* old = owner->activePath;
             // Keep the old path alive as a standby so the client can move back
             // if the new one turns out worse. The app epoch restarts with the
-            // SessionOpen that follows.
+            // SessionOpen that follows. Host-local permission switches belong
+            // to this session, not the transport path, so hand them over to
+            // the next activation of the same nonce.
+            if (owner->nonce)
+                savedLocalPermissions[owner->nonce] = {owner->localPermissions, owner->localPermissionsRev, nowUs()};
             endSession(*owner, "path switch", /*announce=*/false, /*keepFiles=*/true);
             if (old)
                 old->ch.rtx.reset();

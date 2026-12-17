@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <charconv>
 #include <cstdint>
 #include <cstdlib>
 #include <sstream>
@@ -28,6 +29,8 @@
 //    sends what it actually wants over SessionConfig.)
 //   stop
 //   rotate
+//   disconnect <sessionId>
+//   permission <sessionId> <control|clipboard|upload|browse|modify|display> <on|off>
 //   permanent <password>          (bare "permanent" clears it)
 //   tempmode after-use|daily
 //   account-pubkey                 (replies with the host ed25519 public key)
@@ -83,6 +86,64 @@ inline constexpr std::uint32_t kInvalidConsoleSession = 0xFFFFFFFFu;
 
 inline bool consoleSessionValid(std::uint32_t session) {
     return session != kInvalidConsoleSession;
+}
+
+// Per-session local host switches. These are host-local UI groups, not the
+// remote Allow bits; each maps to an allow group where the host intersects it
+// with capabilities, the client's request and enterprise policy.
+inline constexpr std::uint32_t kPermissionControl = 1u << 0;
+inline constexpr std::uint32_t kPermissionClipboard = 1u << 1;
+inline constexpr std::uint32_t kPermissionUpload = 1u << 2;
+inline constexpr std::uint32_t kPermissionBrowse = 1u << 3;
+inline constexpr std::uint32_t kPermissionModify = 1u << 4;
+inline constexpr std::uint32_t kPermissionDisplay = 1u << 5;
+inline constexpr std::uint32_t kPermissionAll = 0x3Fu;
+
+struct HostPermissionCommand {
+    std::uint64_t sessionId = 0;
+    std::uint32_t group = 0;  // one kPermission* bit
+    bool enabled = false;
+};
+
+inline bool validPermissionGroup(std::uint32_t group) {
+    return group != 0 && (group & (group - 1)) == 0 && (group & ~kPermissionAll) == 0;
+}
+
+inline std::string_view permissionGroupName(std::uint32_t group) {
+    switch (group) {
+    case kPermissionControl: return "control";
+    case kPermissionClipboard: return "clipboard";
+    case kPermissionUpload: return "upload";
+    case kPermissionBrowse: return "browse";
+    case kPermissionModify: return "modify";
+    case kPermissionDisplay: return "display";
+    default: return {};
+    }
+}
+
+inline std::uint32_t permissionGroupFromName(std::string_view name) {
+    if (name == "control")
+        return kPermissionControl;
+    if (name == "clipboard")
+        return kPermissionClipboard;
+    if (name == "upload")
+        return kPermissionUpload;
+    if (name == "browse")
+        return kPermissionBrowse;
+    if (name == "modify")
+        return kPermissionModify;
+    if (name == "display")
+        return kPermissionDisplay;
+    return 0;
+}
+
+inline bool parsePermissionCommand(std::string_view line, HostPermissionCommand& out);
+inline std::string serializePermissionCommand(const HostPermissionCommand& command);
+
+// Session-control commands originate from a control center on the active
+// console session, matching the pipe admission rule.
+inline bool sessionCommandAuthorized(std::uint32_t senderSession, std::uint32_t consoleSession) {
+    return consoleSessionValid(consoleSession) && senderSession == consoleSession;
 }
 
 struct HostExitDecision {
@@ -316,6 +377,34 @@ inline std::vector<std::string> splitTokens(const std::string& line) {
         start = space + 1;
     }
     return tokens;
+}
+
+inline bool parsePermissionCommand(std::string_view line, HostPermissionCommand& out) {
+    if (line.rfind("permission ", 0) != 0)
+        return false;
+    const std::vector<std::string> tokens = splitTokens(std::string(line));
+    if (tokens.size() != 4 || tokens[0] != "permission")
+        return false;
+    std::uint64_t id = 0;
+    const char* first = tokens[1].data();
+    const char* last = first + tokens[1].size();
+    const auto [ptr, error] = std::from_chars(first, last, id);
+    if (error != std::errc{} || ptr != last || id == 0)
+        return false;
+    const std::uint32_t group = permissionGroupFromName(tokens[2]);
+    if (!validPermissionGroup(group))
+        return false;
+    if (tokens[3] != "on" && tokens[3] != "off")
+        return false;
+    out = {id, group, tokens[3] == "on"};
+    return true;
+}
+
+inline std::string serializePermissionCommand(const HostPermissionCommand& command) {
+    if (command.sessionId == 0 || !validPermissionGroup(command.group))
+        return {};
+    return "permission " + std::to_string(command.sessionId) + " " + std::string(permissionGroupName(command.group)) +
+           (command.enabled ? " on" : " off");
 }
 
 // Parses a start command; unknown or malformed assignments reject the whole

@@ -100,9 +100,11 @@ struct SecureChannel {
 
     // Feeds one received ReliableChunk. The ack payload (sent even for
     // duplicates of completed messages, so the sender can stop) goes out
-    // through send(span); a completed message is returned.
+    // through send(span); a completed message is returned, with its sender
+    // message id in completedId when supplied.
     template <typename Send>
-    std::optional<std::vector<uint8_t>> receiveChunk(ByteReader& reader, uint64_t nowUs, Send&& send) {
+    std::optional<std::vector<uint8_t>> receiveChunk(ByteReader& reader, uint64_t nowUs, Send&& send,
+                                                     uint32_t* completedId = nullptr) {
         const ReliableChunk chunk = readReliableChunk(reader);
         if (!reader.ok())
             return std::nullopt;
@@ -113,6 +115,8 @@ struct SecureChannel {
             send(std::span<const uint8_t>(ack, n));
         if (message && message->empty())
             message.reset();
+        if (message && completedId)
+            *completedId = chunk.messageId;
         return message;
     }
 

@@ -282,6 +282,11 @@ inline constexpr uint8_t kChromaCapGray = 1 << 2;
 inline constexpr uint8_t kMediaOriginal = 1 << 0;
 inline constexpr uint8_t kMediaCustomQuality = 1 << 1;
 inline constexpr uint8_t kMediaCustomFps = 1 << 2;
+// Additive host policy note: the host's local switch (or grant) currently
+// blocks virtual-display requests for this session. Older hosts never set it;
+// older clients ignore unknown policy bits. Keyboard + pointer still gate the
+// capability on the client side, so this bit is only about virtual display.
+inline constexpr uint8_t kMediaVirtualDisplayBlocked = 1 << 3;
 struct MediaInfoMsg {
     uint8_t codecCaps = 0;
     uint8_t chromaCaps = 0;

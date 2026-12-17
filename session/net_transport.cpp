@@ -588,8 +588,10 @@ void StreamClient::NetSession::dispatchControlRecord(Candidate& c, const uint8_t
     case ControlType::ReliableChunk: {
         if (&c != active && &c != pending)
             break;
-        if (auto message = c.ch.receiveChunk(r, nowUs(), [&](std::span<const uint8_t> ack) { sendRecord(c, ack); }))
-            dispatchReliable(c, *message);
+        uint32_t messageId = 0;
+        if (auto message =
+                c.ch.receiveChunk(r, nowUs(), [&](std::span<const uint8_t> ack) { sendRecord(c, ack); }, &messageId))
+            dispatchReliable(c, *message, messageId);
         break;
     }
     case ControlType::ReliableAck: {

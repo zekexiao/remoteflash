@@ -479,7 +479,7 @@ bool HostNetwork::canManageMonitors(const HostSession& s) const {
 
 #ifdef _WIN32
 bool HostNetwork::canSwitchDisplay(const HostSession& s) const {
-    return canManageMonitors(s);
+    return canManageMonitors(s) && host::localVirtualDisplayAllowed(s.localPermissions);
 }
 
 void HostNetwork::requestDisplay(HostSession& s, VirtualDisplayRequestMsg request) {
@@ -831,6 +831,8 @@ void HostNetwork::handleSessionOpen(HostPath& p, std::vector<uint8_t>& msg) {
     }
 #endif
     uint64_t switchOpened = 0, switchActivity = 0, switchBytes = 0;
+    uint32_t switchLocalPermissions = host::kLocalPermissionsDefault;
+    uint64_t switchLocalPermissionsRev = 0;
     if (auto* prior = sessionForNonce(request.nonce)) {
         // A managed switch needs a fresh proof bound to the candidate's KEM
         // transcript. A bare nonce or a replay of the old proof is insufficient.
@@ -849,6 +851,8 @@ void HostNetwork::handleSessionOpen(HostPath& p, std::vector<uint8_t>& msg) {
             return;
         }
         switchBytes = prior->batchBytes;
+        switchLocalPermissions = prior->localPermissions;
+        switchLocalPermissionsRev = prior->localPermissionsRev;
         auto* old = prior->activePath;
         const auto opened = prior->openedUs, activity = prior->activityUs;
         endSession(*prior, "authenticated path switch", false, true);
@@ -873,6 +877,12 @@ void HostNetwork::handleSessionOpen(HostPath& p, std::vector<uint8_t>& msg) {
         created->batchBytes = switchBytes;
         created->openedUs = switchOpened;
         created->activityUs = switchActivity;
+        created->localPermissions = switchLocalPermissions;
+        created->localPermissionsRev = switchLocalPermissionsRev;
+    } else if (auto saved = savedLocalPermissions.find(request.nonce); saved != savedLocalPermissions.end()) {
+        created->localPermissions = saved->second.permissions;
+        created->localPermissionsRev = saved->second.revision;
+        savedLocalPermissions.erase(saved);
     }
     created->grant = grant;
     created->leaseDeadlineUs = deadline;
@@ -947,7 +957,7 @@ void HostNetwork::handleSessionOpen(HostPath& p, std::vector<uint8_t>& msg) {
     // Capabilities follow the SessionOpen reply in the same ordered stream, so
     // the client has them before it picks its first media requirement.
     uint8_t info[1 + kMediaInfoBodySize];
-    if (const size_t infoLen = buildMediaInfo(info, policy.media(mediaInfo, s->route)); infoLen)
+    if (const size_t infoLen = buildMediaInfo(info, sessionMediaInfo(*s)); infoLen)
         p.ch.rtx.queue({info, infoLen});
     queueHostInfo(*s, p);
     flushPendingApps(*s);
@@ -1018,31 +1028,7 @@ void HostNetwork::handleAllowUpdate(HostPath& p, std::vector<uint8_t>& msg) {
                                upd.allow);
     }
     if (reset) {
-#ifdef _WIN32
-        if (!canSwitchDisplay(*s))
-            revokeDisplay(s->id);
-#endif
-        if (!canManageMonitors(*s))
-            revokeMonitor(s->id);
-        onInputAuthorizationChanged(*s);
-        s->clipPngRx.reset();
-        s->clipPngTx.reset();
-        p.ch.rtx.discardPayloadTag(static_cast<uint8_t>(ReliableApp::ClipUpdate));
-        invalidateClipAuth(*s);
-        if (!(effective(*s) & kCapFileUpload)) {
-            const UploadOwner uploads = uploadOwner(s->nonce, s->id);
-            cancelFileAdmissions(s->id, 0, uploads);
-            closeUploadBatches(uploads, 3);
-            closeIncomingFiles(files, uploads);
-            uploadStateDirty = true;
-        }
-        // Losing the browse permission closes the download handles and drops
-        // the running listing of this session.
-        if (!(effective(*s) & kCapFileBrowse)) {
-            cancelFileAdmissions(s->id, 1);
-            closeDownloadBatches(s->id, 3);
-            browser.closeSession(s->id);
-        }
+        revokeUnauthorizedResources(*s);
         flushPendingApps(*s);
     }
 }

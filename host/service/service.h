@@ -95,7 +95,7 @@ private:
     void reapClients();
     void closeAllClients();
 
-    void handleCommand(const std::string& line, bool elevated);
+    void handleCommand(const std::string& line, bool elevated, DWORD session);
     void handleHostLine(const std::string& line);
     void restartHostForAccountChange();
 
@@ -137,6 +137,7 @@ private:
     struct Command {
         std::string line;
         bool elevated = false;
+        DWORD session = kInvalidConsoleSession;
     };
     std::deque<Command> commands_;
 

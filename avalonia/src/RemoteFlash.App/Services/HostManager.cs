@@ -227,6 +227,21 @@ public sealed class HostManager : IDisposable
         }
     }
 
+    internal bool SetIncomingSessionPermission(ulong id, IncomingPermission permission, bool enabled)
+    {
+        var group = IncomingSession.GroupName(permission);
+        if (group is null)
+            return false;
+        var command = "permission " + id.ToString(CultureInfo.InvariantCulture) + " " + group +
+                      (enabled ? " on" : " off");
+        lock (_gate)
+        {
+            if (!_incomingSessions.Any(session => session.Id == id))
+                return false;
+            return _service is { } service ? service.TryWriteLine(command) : WriteLineLocked(command);
+        }
+    }
+
     public void SetPermanentPassword(string password)
     {
         password ??= "";
@@ -1208,18 +1223,20 @@ public sealed class HostManager : IDisposable
         return delay;
     }
 
-    private void WriteLineLocked(string line)
+    private bool WriteLineLocked(string line)
     {
         var process = _process;
         if (process is null || process.HasExited)
-            return;
+            return false;
         try
         {
             process.StandardInput.WriteLine(line);
             process.StandardInput.Flush();
+            return true;
         }
         catch (Exception error) when (error is IOException or InvalidOperationException)
         {
+            return false;
         }
     }
 

@@ -20,6 +20,7 @@
 #include "remoteflash/hid_keyboard.h"
 #include "remoteflash/known_hosts.h"
 #include "remoteflash/mailbox.h"
+#include "remoteflash/media_info_order.h"
 #include "remoteflash/nat_probe.h"
 #include "remoteflash/packetizer.h"
 #include "remoteflash/path_quality.h"
@@ -533,7 +534,8 @@ static void testSecureChannel() {
 
     // A reliable message crosses as chunks, and every chunk is acked.
     const std::vector<uint8_t> message = makeData(2 * kReliableFragPayload + 5, 3);
-    CHECK(client.rtx.queue(message));
+    const auto messageId = client.rtx.queue(message);
+    CHECK(messageId.has_value());
     std::vector<std::vector<uint8_t>> chunks;
     client.pumpReliable(g_now, -1, true, [&](std::span<const uint8_t> c) {
         chunks.emplace_back(c.begin(), c.end());
@@ -545,16 +547,22 @@ static void testSecureChannel() {
     for (const auto& c : chunks) {
         ByteReader r(c);
         CHECK(static_cast<ControlType>(r.get<uint8_t>()) == ControlType::ReliableChunk);
-        auto done = host.receiveChunk(r, g_now, [&](std::span<const uint8_t> ack) {
-            ByteReader ar(ack);
-            CHECK(static_cast<ControlType>(ar.get<uint8_t>()) == ControlType::ReliableAck);
-            client.receiveAck(ar);
-            CHECK(ar.ok());
-            ++acks;
-        });
+        uint32_t completedId = 0;
+        auto done = host.receiveChunk(
+            r, g_now,
+            [&](std::span<const uint8_t> ack) {
+                ByteReader ar(ack);
+                CHECK(static_cast<ControlType>(ar.get<uint8_t>()) == ControlType::ReliableAck);
+                client.receiveAck(ar);
+                CHECK(ar.ok());
+                ++acks;
+            },
+            &completedId);
         CHECK(r.ok());
-        if (done)
+        if (done) {
+            CHECK(completedId == *messageId);
             delivered = std::move(done);
+        }
     }
     CHECK(acks == 3);
     CHECK(delivered && *delivered == message);
@@ -788,6 +796,40 @@ static void testReliableLossReorderDuplicate() {
     CHECK(!dupe.has_value());
     // ...but its ack mask is still complete so retransmissions stop.
     CHECK(rx.ackMask(wire.frags[0].id) == ((1ull << 6) - 1));
+}
+
+static void testMediaInfoReliableOrder() {
+    MediaInfoOrder order;
+    MediaInfoMsg open{};
+    open.policyOptions = 7;
+    MediaInfoMsg blocked{};
+    blocked.policyOptions = 7 | kMediaVirtualDisplayBlocked;
+    // Two MediaInfo updates complete before the SessionOpen reply (id 5):
+    // only the newest one survives into the new epoch; an older completion
+    // after it must not overwrite the policy.
+    CHECK(order.stage(6, open));
+    CHECK(!order.stage(5, blocked));
+    CHECK(order.stage(8, blocked));
+    auto activation = order.beginEpoch(5);
+    CHECK(activation.has_value() && activation->policyOptions == blocked.policyOptions);
+    CHECK(order.policyOptions() == blocked.policyOptions);
+    bool changed = true;
+    CHECK(!order.accept(7, open, changed));  // older in-flight MediaInfo
+    CHECK(!changed && order.policyOptions() == blocked.policyOptions);
+    CHECK(order.accept(9, open, changed));
+    CHECK(changed && order.policyOptions() == open.policyOptions);
+    CHECK(!order.accept(9, blocked, changed));  // duplicate completion ignored
+    CHECK(!changed && order.policyOptions() == open.policyOptions);
+
+    // A staged MediaInfo at or below the SessionOpen reply belongs to the old
+    // epoch and is dropped; the next update starts strictly above the reply id.
+    MediaInfoOrder nextEpoch;
+    CHECK(nextEpoch.stage(4, blocked));
+    CHECK(!nextEpoch.beginEpoch(5).has_value());
+    CHECK(nextEpoch.policyOptions() == 0);
+    CHECK(!nextEpoch.accept(5, blocked, changed));
+    CHECK(nextEpoch.accept(6, blocked, changed));
+    CHECK(changed && nextEpoch.policyOptions() == blocked.policyOptions);
 }
 
 static void testReliableCaps() {
@@ -3932,6 +3974,7 @@ int main() {
     testUvSocket();
     testReliableSimpleRoundTrip();
     testReliableLossReorderDuplicate();
+    testMediaInfoReliableOrder();
     testReliableCaps();
     testReliableTcpBackpressureRetry();
     testReliableRxBounds();

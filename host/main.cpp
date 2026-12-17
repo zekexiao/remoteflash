@@ -1524,6 +1524,18 @@ int main(int argc, char** argv) {
                     if (requests.size() < 32)
                         requests.push_back(id);
                 }
+            } else if (line.starts_with("permission ")) {
+                remoteflash::service::HostPermissionCommand request;
+                if (remoteflash::service::parsePermissionCommand(line, request)) {
+                    std::lock_guard lk(g_shared.permissionMutex);
+                    auto& requests = g_shared.permissionRequests;
+                    // Absolute per-group commands are idempotent: under a burst
+                    // keep the newest commands (and thus the final states) rather
+                    // than dropping them behind an old backlog.
+                    if (requests.size() >= 64)
+                        requests.erase(requests.begin());
+                    requests.push_back(request);
+                }
             } else if (passwordless) {
                 return;
             } else if (line == "rotate") {

@@ -313,7 +313,7 @@ void ServiceRuntime::run() {
             commands.swap(commands_);
         }
         for (const Command& command : commands)
-            handleCommand(command.line, command.elevated);
+            handleCommand(command.line, command.elevated, command.session);
         reapClients();
         reconcile();
     }
@@ -452,7 +452,7 @@ void ServiceRuntime::clientReader(PipeClient* client) {
             line = trimLine(std::move(line));
             if (!line.empty()) {
                 std::lock_guard lk(commandsMutex_);
-                commands_.push_back({std::move(line), client->elevated});
+                commands_.push_back({std::move(line), client->elevated, client->session});
             }
         });
         if (pending.size() > 64 * 1024)
@@ -627,7 +627,7 @@ void ServiceRuntime::closeAllClients() {
 // Commands and host output
 // ---------------------------------------------------------------------------
 
-void ServiceRuntime::handleCommand(const std::string& line, bool elevated) {
+void ServiceRuntime::handleCommand(const std::string& line, bool elevated, DWORD session) {
     if (line.empty())
         return;
     if (line == "account-pubkey" || line == "account-init-identity") {
@@ -755,7 +755,20 @@ void ServiceRuntime::handleCommand(const std::string& line, bool elevated) {
         return;
     }
     if (line.starts_with("disconnect ")) {
+        if (!sessionCommandAuthorized(session, WTSGetActiveConsoleSessionId()))
+            return;
         writeHostStdin(line + "\n");
+        return;
+    }
+    if (line.starts_with("permission ")) {
+        if (!sessionCommandAuthorized(session, WTSGetActiveConsoleSessionId()))
+            return;
+        HostPermissionCommand command;
+        if (!parsePermissionCommand(line, command))
+            return;
+        const std::string normalized = serializePermissionCommand(command);
+        if (!normalized.empty())
+            writeHostStdin(normalized + "\n");
         return;
     }
     if (line.rfind("permanent ", 0) == 0) {

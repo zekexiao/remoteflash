@@ -36,6 +36,7 @@
 #include "remoteflash/clipboard_transfer.h"
 #include "remoteflash/handshake.h"
 #include "remoteflash/known_hosts.h"
+#include "remoteflash/media_info_order.h"
 #include "remoteflash/nat_probe.h"
 #include "remoteflash/net_path.h"
 #include "remoteflash/path_quality.h"
@@ -106,6 +107,7 @@ private:
         uint64_t cooldownUntilUs = 0;  // no switch onto this path before then
         bool validSinceKeys = false;
         RemoteAuthz host;  // the host's caps/allow/revision as we know them
+        MediaInfoOrder mediaInfoOrder;  // orders MediaInfo by reliable message id per epoch
         ClipPngRx clipPngRx;
         ClipPngTx clipPngTx;
         std::optional<AllowUpdateMsg> stagedAllow;  // updates before activation
@@ -610,7 +612,7 @@ private:
     void dispatchControlRecord(Candidate& c, const uint8_t* buf, size_t n);
 
     // --- Reliable application messages (net_app.cpp) -----------------------
-    void dispatchReliable(Candidate& c, std::vector<uint8_t>& msg);
+    void dispatchReliable(Candidate& c, std::vector<uint8_t>& msg, uint32_t messageId = 0);
     bool stageApp(Candidate& c, std::vector<uint8_t>& msg);
     void replayStaged(Candidate& c);
     void pumpActiveSession(uint64_t now);

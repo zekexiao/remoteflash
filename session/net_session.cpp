@@ -12,6 +12,7 @@
 #include "remoteflash/clock.h"
 #include "remoteflash/host_status_state.h"
 #include "remoteflash/log.h"
+#include "remoteflash/media_info_order.h"
 
 namespace remoteflash {
 
@@ -95,7 +96,9 @@ void StreamClient::NetSession::updateEffective() {
     if (!clipFilesFrom)
         client.dropIncomingClipboardFiles();
     constexpr auto required = kCapKeyPhysical | kCapPointer;
-    client.setDisplayAllowed((active->host.snapshot().caps & kCapVirtualDisplay) && (effective & required) == required);
+    const bool displayBlocked = (active->mediaInfoOrder.policyOptions() & kMediaVirtualDisplayBlocked) != 0;
+    client.setDisplayAllowed((active->host.snapshot().caps & kCapVirtualDisplay) && !displayBlocked &&
+                             (effective & required) == required);
     client.setMonitorAllowed((active->host.snapshot().caps & kCapMonitorSwitch) && (effective & required) == required);
     publish(effective);
 }

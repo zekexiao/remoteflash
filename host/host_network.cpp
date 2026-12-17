@@ -72,6 +72,8 @@ bool HostNetwork::policyAllows(const HostSession& s, uint64_t now) const {
 }
 
 void HostNetwork::publishPolicy(HostSession& s) {
+    if (!s.activePath)
+        return;
     auto& tx = s.activePath->ch.rtx;
     uint8_t buf[1 + std::max(kAllowUpdateBodySize, kMediaInfoBodySize)];
     if (tx.inFlight() > 6)
@@ -79,7 +81,7 @@ void HostNetwork::publishPolicy(HostSession& s) {
     const size_t n = buildAllowUpdate(buf, s.hostAllowRev, s.hostAllow);
     if (!tx.queue({buf, n}))
         return;
-    const size_t len = buildMediaInfo(buf, policy.media(mediaInfo, s.route));
+    const size_t len = buildMediaInfo(buf, sessionMediaInfo(s));
     if (len && tx.queue({buf, len}))
         s.notifyPolicy = false;
 }
@@ -91,6 +93,62 @@ unsigned HostNetwork::routeFor(const HostPath& p) const {
     return p.kind == HostPath::Kind::Tcp || relay.isForwarder(p.udp) ? 2 : local ? 0 : 1;
 }
 
+uint32_t HostNetwork::baseHostAllow(const HostSession& s) const {
+    uint32_t allow = kHostAllow;
+    if (s.grant)
+        allow &= grantAllow(s.grant->permissions);
+    if (managed)
+        allow &= policy.allow();
+    return allow;
+}
+
+bool HostNetwork::localDisplayRestricted(const HostSession& s) const {
+    if (!host::localVirtualDisplayAllowed(s.localPermissions))
+        return true;
+    return managed && (!s.grant || !(s.grant->permissions & kGrantView));
+}
+
+MediaInfoMsg HostNetwork::sessionMediaInfo(const HostSession& s) const {
+    MediaInfoMsg info = policy.media(mediaInfo, s.route);
+    if ((hostCaps & kCapVirtualDisplay) && localDisplayRestricted(s))
+        info.policyOptions |= kMediaVirtualDisplayBlocked;
+    return info;
+}
+
+void HostNetwork::revokeUnauthorizedResources(HostSession& s) {
+    onInputAuthorizationChanged(s);
+#ifdef _WIN32
+    if (!canSwitchDisplay(s))
+        revokeDisplay(s.id);
+#endif
+    if (!canManageMonitors(s))
+        revokeMonitor(s.id);
+    s.clipPngRx.reset();
+    s.clipPngTx.reset();
+    if (s.activePath)
+        s.activePath->ch.rtx.discardPayloadTag(static_cast<uint8_t>(ReliableApp::ClipUpdate));
+    // Re-check authorization before any already queued OS clipboard write:
+    // the worker skips it and reports Denied for that version.
+    invalidateClipAuth(s);
+    const uint32_t eff = effective(s);
+    if (!(eff & kCapFileUpload)) {
+        const UploadOwner owner = uploadOwner(s.nonce, s.id);
+        cancelFileAdmissions(s.id, 0, owner);
+        closeUploadBatches(owner, 3);
+        closeIncomingFiles(files, owner);
+        uploadStateDirty = true;
+    }
+    if (!(eff & kCapFileBrowse)) {
+        if (s.activePath) {
+            for (auto tag : {ReliableApp::DirListResult, ReliableApp::FileData, ReliableApp::FileGetMeta})
+                s.activePath->ch.rtx.discardPayloadTag(static_cast<uint8_t>(tag));
+        }
+        cancelFileAdmissions(s.id, 1);
+        closeDownloadBatches(s.id, 3);
+        browser.closeSession(s.id);
+    }
+}
+
 bool HostNetwork::configurePolicy(HostSession& s, const ResourcePolicy* previous) {
     auto& p = *s.activePath;
     s.route = routeFor(p);
@@ -99,31 +157,13 @@ bool HostNetwork::configurePolicy(HostSession& s, const ResourcePolicy* previous
         return false;
     }
     const auto oldAllow = s.hostAllow;
-    s.hostAllow = kHostAllow & grantAllow(s.grant->permissions) & policy.allow();
+    uint32_t nextAllow = host::applyLocalPermissions(baseHostAllow(s), s.localPermissions);
     if (!policy.paths[s.route].file)
-        s.hostAllow &= ~kCapFileUpload;
+        nextAllow &= ~kCapFileUpload;
+    s.hostAllow = nextAllow;
     if (!s.slot.reply().empty() && oldAllow != s.hostAllow) {
         ++s.hostAllowRev;
-        onInputAuthorizationChanged(s);
-#ifdef _WIN32
-        if (!canSwitchDisplay(s))
-            revokeDisplay(s.id);
-#endif
-        if (!canManageMonitors(s))
-            revokeMonitor(s.id);
-        s.clipPngRx.reset();
-        s.clipPngTx.reset();
-        // Re-check authorization before any already queued OS clipboard write:
-        // the worker skips it and reports Denied for that version.
-        invalidateClipAuth(s);
-        p.ch.rtx.discardPayloadTag(static_cast<uint8_t>(ReliableApp::ClipUpdate));
-        if (!(s.hostAllow & kCapFileUpload)) {
-            const UploadOwner owner = uploadOwner(s.nonce, s.id);
-            cancelFileAdmissions(s.id, 0, owner);
-            closeUploadBatches(owner, 3);
-            closeIncomingFiles(files, owner);
-            uploadStateDirty = true;
-        }
+        revokeUnauthorizedResources(s);
     }
     if (!s.slot.reply().empty()) {
         using P = ResourcePolicy;
@@ -191,6 +231,42 @@ uint32_t HostNetwork::effective(const HostSession& s) const {
         return 0;
     const AuthzSnapshot local{hostCaps, s.hostAllow, s.hostAllowRev};
     return remoteflash::effectiveAllow(local, s.clientAuthz.snapshot());
+}
+
+void HostNetwork::applyLocalPermission(HostSession& s, uint32_t group, bool enabled) {
+    if (!remoteflash::service::validPermissionGroup(group))
+        return;
+    ++s.localPermissionsRev;
+    const uint32_t oldGroups = s.localPermissions;
+    const uint32_t nextGroups = enabled ? (oldGroups | group) : (oldGroups & ~group);
+    if (nextGroups == oldGroups)
+        return;
+    const uint32_t oldHostAllow = s.hostAllow;
+    const bool oldDisplayRestricted = localDisplayRestricted(s);
+    s.localPermissions = nextGroups;
+    uint32_t nextAllow = host::applyLocalPermissions(baseHostAllow(s), s.localPermissions);
+    if (managed && !policy.paths[s.route].file)
+        nextAllow &= ~kCapFileUpload;
+    const bool allowChanged = nextAllow != oldHostAllow;
+    s.hostAllow = nextAllow;
+    if (allowChanged && !s.slot.reply().empty()) {
+        ++s.hostAllowRev;
+        revokeUnauthorizedResources(s);
+    }
+    const bool displayRestricted = localDisplayRestricted(s);
+    const bool displayChanged = displayRestricted != oldDisplayRestricted;
+#ifdef _WIN32
+    if (displayChanged && !canSwitchDisplay(s))
+        revokeDisplay(s.id);
+#endif
+    if (!s.activePath || s.slot.reply().empty() || s.activePath->drop || !s.activePath->ch.encrypted)
+        return;
+    if (allowChanged || displayChanged) {
+        s.activePath->ch.rtx.discardPayloadTag(static_cast<uint8_t>(ReliableApp::AllowUpdate));
+        s.activePath->ch.rtx.discardPayloadTag(static_cast<uint8_t>(ReliableApp::MediaInfo));
+        s.notifyPolicy = true;
+        publishPolicy(s);
+    }
 }
 
 HostSession* HostNetwork::sessionForPath(const HostPath& p) {
@@ -358,6 +434,8 @@ void HostNetwork::endSession(HostSession& s, const char* why, bool announce, boo
         else
             retireIncomingFiles(files, owner, nowUs());
         uploadStateDirty = true;
+        if (nonce)
+            savedLocalPermissions.erase(nonce);
     }
     revokeClipboardFilesForSession(sid, false);
     // Downloads and directory listings do not survive the session: the
@@ -448,8 +526,28 @@ void HostNetwork::pumpLocalDisconnects() {
     }
 }
 
-void HostNetwork::publishIncomingSessions(uint64_t now) {
-    if (now - lastIncomingPollUs < 200'000)
+void HostNetwork::pumpLocalPermissionRequests(uint64_t now) {
+    std::vector<remoteflash::service::HostPermissionCommand> requests;
+    {
+        std::lock_guard lk(g_shared.permissionMutex);
+        requests.swap(g_shared.permissionRequests);
+    }
+    bool any = false;
+    for (const auto& request : requests) {
+        if (!request.sessionId || !remoteflash::service::validPermissionGroup(request.group))
+            continue;
+        HostSession* s = sessionById(request.sessionId);
+        if (!s || !s->activePath || s->activePath->drop || s->slot.reply().empty())
+            continue;
+        applyLocalPermission(*s, request.group, request.enabled);
+        any = true;
+    }
+    if (any)
+        publishIncomingSessions(now, /*force=*/true);
+}
+
+void HostNetwork::publishIncomingSessions(uint64_t now, bool force) {
+    if (!force && now - lastIncomingPollUs < 200'000)
         return;
     lastIncomingPollUs = now;
     std::string snapshot;
@@ -481,6 +579,7 @@ void HostNetwork::publishIncomingSessions(uint64_t now) {
         } else {
             snapshot += p->udp.toString();
         }
+        snapshot += ',' + std::to_string(s->localPermissions) + ':' + std::to_string(s->localPermissionsRev);
     }
     if (snapshot != incomingSnapshot) {
         incomingSnapshot = std::move(snapshot);
@@ -507,7 +606,8 @@ bool HostNetwork::activatePath(HostSession& s, HostPath& p, const SessionOpenMsg
             return false;
         }
     }
-    s.hostAllow = s.grant ? kHostAllow & grantAllow(s.grant->permissions) : kHostAllow;
+    s.hostAllow = host::applyLocalPermissions(s.grant ? kHostAllow & grantAllow(s.grant->permissions) : kHostAllow,
+                                              s.localPermissions);
     s.hostAllowRev = 1;
     s.media.codecCaps = p.hello.codecCaps;
     s.inputPipe.reset();
@@ -542,7 +642,9 @@ bool HostNetwork::activatePath(HostSession& s, HostPath& p, const SessionOpenMsg
 void HostNetwork::housekeeping() {
     const uint64_t now = nowUs();
     pumpLocalDisconnects();
+    pumpLocalPermissionRequests(now);
     std::erase_if(grantReplay, [now](const auto& entry) { return entry.second <= now; });
+    std::erase_if(savedLocalPermissions, [now](const auto& entry) { return now - entry.second.savedUs > 30'000'000; });
 
     relay.pump(now);
     pumpFileAdmissions(now);

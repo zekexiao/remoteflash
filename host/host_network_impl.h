@@ -33,6 +33,7 @@
 #include "host_network.h"
 #include "host_path.h"
 #include "host_relay.h"
+#include "incoming_permissions.h"
 #include "passwords.h"
 #include "system_status.h"
 #include "remoteflash/host_status_delivery.h"
@@ -110,6 +111,11 @@ struct HostSession {
     RemoteAuthz clientAuthz;
     uint32_t hostAllow = kHostAllow;
     uint64_t hostAllowRev = 1;
+    // Host-local switches for this session only (service::kPermission* bits).
+    // They restrict hostAllow and the virtual display capability, and survive
+    // a path switch without affecting any other or new session.
+    uint32_t localPermissions = host::kLocalPermissionsDefault;
+    uint64_t localPermissionsRev = 0;  // advances for every accepted local switch command
     uint64_t lastConfigRev = 0;
 #ifdef _WIN32
     std::deque<VirtualDisplayResultMsg> displayReplies;
@@ -211,6 +217,11 @@ public:
 private:
     // --- Shared helpers (host_network.cpp) ---------------------------------
     uint32_t effective(const HostSession& s) const;
+    uint32_t baseHostAllow(const HostSession& s) const;
+    bool localDisplayRestricted(const HostSession& s) const;
+    MediaInfoMsg sessionMediaInfo(const HostSession& s) const;
+    void revokeUnauthorizedResources(HostSession& s);
+    void applyLocalPermission(HostSession& s, uint32_t group, bool enabled);
     HostSession* sessionForPath(const HostPath& p);
     HostSession* sessionById(uint64_t id);
     HostSession* sessionForNonce(uint64_t nonce);
@@ -241,7 +252,8 @@ private:
     void dropPath(HostPath& p, const char* why);
     void terminatePath(HostPath& p, const char* why, bool disconnectedByHost = false);
     void pumpLocalDisconnects();
-    void publishIncomingSessions(uint64_t now);
+    void pumpLocalPermissionRequests(uint64_t now);
+    void publishIncomingSessions(uint64_t now, bool force = false);
     bool activatePath(HostSession& s, HostPath& p, const SessionOpenMsg& request);
 
     // --- Receive path: handshake and control channel (host_transport.cpp) --
@@ -419,6 +431,12 @@ private:
     std::vector<std::unique_ptr<HostSession>> sessions;
     uint64_t nextSessionId = nowUs() | 1;
     std::deque<uint64_t> locallyDisconnected;
+    struct SavedLocalPermissions {
+        uint32_t permissions = host::kLocalPermissionsDefault;
+        uint64_t revision = 0;
+        uint64_t savedUs = 0;
+    };
+    std::unordered_map<uint64_t, SavedLocalPermissions> savedLocalPermissions;
     const uint64_t wallClockOffsetSec = relay::authNowSec() - nowUs() / 1'000'000;
     uint64_t lastIncomingPollUs = 0;
     std::string incomingSnapshot;

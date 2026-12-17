@@ -80,7 +80,7 @@ void StreamClient::NetSession::replayStaged(Candidate& c) {
     }
 }
 
-void StreamClient::NetSession::dispatchReliable(Candidate& c, std::vector<uint8_t>& msg) {
+void StreamClient::NetSession::dispatchReliable(Candidate& c, std::vector<uint8_t>& msg, uint32_t messageId) {
     if (msg.empty())
         return;
     const auto type = static_cast<ReliableApp>(msg[0]);
@@ -109,8 +109,11 @@ void StreamClient::NetSession::dispatchReliable(Candidate& c, std::vector<uint8_
             break;
         }
         // Fresh epoch on this path: the host's reply is the initial snapshot
-        // for a new session, even if this path carried an older one.
+        // for a new session, even if this path carried an older one. MediaInfo
+        // message ids at or below this reply id belong to the previous epoch;
+        // a newer one that completed early is kept for activation.
         c.host.reset();
+        c.stagedMedia = c.mediaInfoOrder.beginEpoch(messageId);
         const auto verdict = c.host.installInitial(open.caps, open.allow);
         if (verdict == NegotiationVerdict::ProtocolError) {
             remoteflash::log::warn("client: SessionOpen reply violates its own caps, ending session\n");
@@ -410,13 +413,19 @@ void StreamClient::NetSession::dispatchReliable(Candidate& c, std::vector<uint8_
         if (!parseMediaInfo(msg, info))
             break;
         if (&c == pending && &c != active) {
-            c.stagedMedia = info;
+            if (c.mediaInfoOrder.stage(messageId, info))
+                c.stagedMedia = info;
             break;
         }
+        bool policyChanged = false;
+        if (!c.mediaInfoOrder.accept(messageId, info, policyChanged))
+            break;  // older reliable completion: keep the newer policy snapshot
         {
             std::lock_guard lk(client.mediaMutex_);
             client.mediaInfo_ = info;
         }
+        if (policyChanged)
+            updateEffective();
         std::string codecs;
         if (info.codecCaps & kCodecCapHevc)
             codecs += "hevc ";
