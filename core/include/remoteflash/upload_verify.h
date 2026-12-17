@@ -15,7 +15,7 @@ namespace remoteflash {
 // and the file-level verification result can arrive in either order: both
 // are remembered independently and the upload finishes only once both hold.
 struct UploadVerifyState {
-    enum class Action : uint8_t { None, Finish, Fail };
+    enum class Action : uint8_t { Pending, Finish, Fail };
 
     bool hashSent = false;
     bool verifiedOk = false;
@@ -27,19 +27,19 @@ struct UploadVerifyState {
             return Action::Fail;
         verifiedOk = true;
         awaiting = false;
-        return finished ? Action::Finish : Action::None;
+        return finished ? Action::Finish : Action::Pending;
     }
 
     Action onProgress(bool uploadFinished) {
         if (!uploadFinished)
-            return Action::None;
+            return Action::Pending;
         finished = true;
         if (!hashSent || verifiedOk) {
             awaiting = false;
             return Action::Finish;
         }
         awaiting = true;
-        return Action::None;
+        return Action::Pending;
     }
 
     void resetResult() {

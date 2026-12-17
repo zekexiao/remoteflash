@@ -3796,8 +3796,8 @@ static void testClientCapsAndVerifyOrdering() {
     // success independently and finish only when progress is also complete.
     UploadVerifyState verifiedEarly;
     verifiedEarly.hashSent = true;
-    CHECK(verifiedEarly.onProgress(false) == UploadVerifyState::Action::None);
-    CHECK(verifiedEarly.onResult(0) == UploadVerifyState::Action::None);
+    CHECK(verifiedEarly.onProgress(false) == UploadVerifyState::Action::Pending);
+    CHECK(verifiedEarly.onResult(0) == UploadVerifyState::Action::Pending);
     CHECK(verifiedEarly.verifiedOk);
     CHECK(verifiedEarly.onProgress(true) == UploadVerifyState::Action::Finish);
     CHECK(!verifiedEarly.awaiting);
@@ -3805,14 +3805,14 @@ static void testClientCapsAndVerifyOrdering() {
     // Normal order: chunks complete first, then the verification result.
     UploadVerifyState progressFirst;
     progressFirst.hashSent = true;
-    CHECK(progressFirst.onProgress(true) == UploadVerifyState::Action::None);
+    CHECK(progressFirst.onProgress(true) == UploadVerifyState::Action::Pending);
     CHECK(progressFirst.awaiting);
     CHECK(progressFirst.onResult(0) == UploadVerifyState::Action::Finish);
     CHECK(!progressFirst.awaiting);
     // Mismatch fails regardless of order.
     UploadVerifyState mismatch;
     mismatch.hashSent = true;
-    CHECK(mismatch.onProgress(true) == UploadVerifyState::Action::None);
+    CHECK(mismatch.onProgress(true) == UploadVerifyState::Action::Pending);
     CHECK(mismatch.onResult(1) == UploadVerifyState::Action::Fail);
     // Older/no-hash uploads finish on progress without waiting.
     UploadVerifyState plain;

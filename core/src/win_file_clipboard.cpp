@@ -1002,6 +1002,6 @@ bool winClipboardReadLocalHtml(std::string& plain, std::string& html) {
     return ok;
 }
 
-#endif  // _WIN32
-
 }  // namespace remoteflash
+
+#endif  // _WIN32
