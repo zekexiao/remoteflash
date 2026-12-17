@@ -39,6 +39,8 @@ public sealed partial class SessionViewModel : ObservableObject
     private bool _everConnected;
     private bool _connected;
     private bool _closing;
+    private Task? _closeTask;
+    private readonly TaskCompletionSource _removed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private string? _autoAcceptedFingerprint;
     private bool _inputSelfTestStarted;
     private ConnectionProfile? _activeProfile;
@@ -285,6 +287,20 @@ public sealed partial class SessionViewModel : ObservableObject
         _cancelPending = true;
         _leaseOwner?.Release();
     }
+
+    internal bool IsClosing => _closing || _closeTask is not null;
+
+    internal Task Removed => _removed.Task;
+
+    internal Task CloseForMinimizeAsync()
+    {
+        if (InSession || IsClosing)
+            return CloseSessionAsync(false);
+        CancelPendingConnect();
+        return Removed;
+    }
+
+    internal void NotifyRemoved() => _removed.TrySetResult();
 
     internal void RequestSendFile()
     {
@@ -821,6 +837,7 @@ public sealed partial class SessionViewModel : ObservableObject
         {
             if (!InSession)
             {
+                IsBusy = false;
                 _leaseOwner?.Release();
                 _leaseOwner = null;
             }
@@ -1365,53 +1382,79 @@ public sealed partial class SessionViewModel : ObservableObject
         }
     }
 
-    internal async Task CloseSessionAsync(bool keepError, SessionFail initialFailure = SessionFail.None)
+    internal Task CloseSessionAsync(bool keepError, SessionFail initialFailure = SessionFail.None)
     {
+        if (_closeTask is { } closing)
+            return closing;
         if (_closing)
-            return;
+            return Task.CompletedTask;
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _closeTask = completion.Task;
         _closing = true;
-        if (!InSession) _cancelPending = true;
-        _leaseOwner?.Release();
-        _leaseOwner = null;
-        // The disconnect confirmation belongs to the session, so whatever ends
-        // it (the sheet button, a timeout or an auth failure) must take the
-        // sheet down too; otherwise it stays over the device list.
-        Main.DismissDisconnectConfirmation(this);
-        StopPolling();
-        IsBusy = false;
-        PromptVisible = false;
-        // The file transfer page browses this session, so it goes with it.
-        CloseFileTransfer();
-        if (FileTransfer is { } transferPage)
-            await transferPage.PrepareSessionCloseAsync();
-        await FileTransferWindow.PrepareSessionCloseAsync(this);
-        _connected = false;
-        SessionConnected = false;
-        _serverTicketInUse = false;
-        _managedController = null;
-        _managedGrant = null;
-        RemotePointer = null;
-        StatsText = "";
-        ResetHudMetrics();
-        WatchMode = false;
-        ResetConnectMode();
-        Session.SetKeyboardCapture(false);
-        Session.ReleaseAll();
-        // Leaving the session releases the video surface on the UI thread.
-        // Stop the decoder first so it can finish presenting while that thread pumps messages.
-        await Session.StopAsync();
-        FileTransfer?.CompleteAfterNativeStop();
-        FileTransferWindow.CompleteAfterNativeStop(this);
-        FileTransfer?.Dispose();
-        FileTransfer = null;
-        InSession = false;
-        _activeSessionTarget = null;
-        Status = keepError ? Strings.Disconnected : Strings.NotConnected;
-        if (!keepError)
-            Error = "";
-        ResetReconnectState();
-        _closing = false;
-        Main.RemoveSession(this, keepError, initialFailure);
+        _ = CloseSessionCoreAsync(completion, keepError, initialFailure);
+        return completion.Task;
+    }
+
+    private async Task CloseSessionCoreAsync(TaskCompletionSource completion, bool keepError, SessionFail initialFailure)
+    {
+        Exception? error = null;
+        try
+        {
+            if (!InSession) _cancelPending = true;
+            _leaseOwner?.Release();
+            _leaseOwner = null;
+            // The disconnect confirmation belongs to the session, so whatever ends
+            // it (the sheet button, a timeout or an auth failure) must take the
+            // sheet down too; otherwise it stays over the device list.
+            Main.DismissDisconnectConfirmation(this);
+            StopPolling();
+            IsBusy = false;
+            PromptVisible = false;
+            // The file transfer page browses this session, so it goes with it.
+            CloseFileTransfer();
+            if (FileTransfer is { } transferPage)
+                await transferPage.PrepareSessionCloseAsync();
+            await FileTransferWindow.PrepareSessionCloseAsync(this);
+            _connected = false;
+            SessionConnected = false;
+            _serverTicketInUse = false;
+            _managedController = null;
+            _managedGrant = null;
+            RemotePointer = null;
+            StatsText = "";
+            ResetHudMetrics();
+            WatchMode = false;
+            ResetConnectMode();
+            Session.SetKeyboardCapture(false);
+            Session.ReleaseAll();
+            // Leaving the session releases the video surface on the UI thread.
+            // Stop the decoder first so it can finish presenting while that thread pumps messages.
+            await Session.StopAsync();
+            FileTransfer?.CompleteAfterNativeStop();
+            FileTransferWindow.CompleteAfterNativeStop(this);
+            FileTransfer?.Dispose();
+            FileTransfer = null;
+            InSession = false;
+            _activeSessionTarget = null;
+            Status = keepError ? Strings.Disconnected : Strings.NotConnected;
+            if (!keepError)
+                Error = "";
+            ResetReconnectState();
+            Main.RemoveSession(this, keepError, initialFailure);
+        }
+        catch (Exception ex)
+        {
+            error = ex;
+        }
+        finally
+        {
+            _closing = false;
+            _closeTask = null;
+        }
+        if (error is not null)
+            completion.TrySetException(error);
+        else
+            completion.TrySetResult();
     }
 
     private void ResetHudMetrics()

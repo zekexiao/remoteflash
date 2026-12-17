@@ -280,7 +280,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     }
 
     internal async Task ConnectNewSessionAsync(string displayName = "",
-        (DeviceEntry Entry, DeviceConnectMode Mode)? rememberedDevice = null)
+        (DeviceEntry Entry, DeviceConnectMode Mode)? rememberedDevice = null,
+        Func<SessionViewModel, Task>? connect = null)
     {
         if (BlockRemoteOthers())
             return;
@@ -310,10 +311,28 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         ClearEnterpriseRecovery();
         Sessions.Add(session);
         ActiveSession = session;
-        await session.ConnectAsync();
-        if (!session.InSession)
-            RemoveSession(session, keepError: true);
+        try
+        {
+            await (connect ?? (static target => target.ConnectAsync()))(session);
+        }
+        catch (Exception error)
+        {
+            Trace.TraceError($"remoteflash: connection start failed: {error}");
+            if (session.Error.Length == 0)
+                session.Error = DescribeException(error);
+        }
+        finally
+        {
+            if (!session.InSession)
+                RemoveSession(session, keepError: true);
+        }
     }
+
+    private static string DescribeException(Exception error) =>
+        string.IsNullOrWhiteSpace(error.Message) ? error.GetType().Name : error.Message;
+
+    internal void ReportCloseError(Exception error) =>
+        RemoteSession.Error = DescribeException(error);
 
     // Called once a session has stopped: drop its tab and release its native
     // handle. A failure moves to the control center so the reason stays visible.
@@ -357,6 +376,32 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             ConnectDevice(device.Entry, device.Mode, showOptions: true);
             SheetError = Strings.PasswordMayHaveChanged;
+        }
+        session.NotifyRemoved();
+    }
+
+    // The main window's confirmed close: disconnect running sessions, but let
+    // a still-connecting session finish its existing cancellation path so a
+    // late enterprise grant is still released before the tab is removed.
+    internal async Task<bool> CloseAllSessionsForMinimizeAsync()
+    {
+        var sessions = Sessions.ToList();
+        await Task.WhenAll(sessions.Select(DisconnectForMinimizeAsync));
+        return sessions.All(session => !Sessions.Contains(session));
+    }
+
+    private async Task DisconnectForMinimizeAsync(SessionViewModel session)
+    {
+        try
+        {
+            await session.CloseForMinimizeAsync();
+        }
+        catch (Exception error)
+        {
+            Trace.TraceError($"remoteflash: failed to disconnect session {session.TabTitle}: {error}");
+            session.Error = DescribeException(error);
+            if (Sessions.Contains(session))
+                RemoteSession.ShowEndedSession(session);
         }
     }
 

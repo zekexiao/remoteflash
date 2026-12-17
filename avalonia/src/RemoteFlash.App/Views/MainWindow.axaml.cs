@@ -4,24 +4,64 @@ namespace RemoteFlash.App.Views;
 public partial class MainWindow : Window
 {
     private bool _exitRequested;
+    private bool _closed;
     private IInputElement? _focusBeforeExitConfirmation;
+    private readonly DisconnectAndMinimizeFlow _closeFlow = new();
 
     public MainWindow()
     {
         InitializeComponent();
+        Closed += (_, _) => _closed = true;
     }
 
     private MainViewModel? ViewModel => DataContext as MainViewModel;
 
+    // Confirming the close disconnects every session and then minimizes this
+    // window while the process keeps running. Explicit exits and OS shutdown
+    // still close normally.
+    internal sealed class DisconnectAndMinimizeFlow
+    {
+        private bool _running;
+
+        internal bool IsRunning => _running;
+
+        internal async Task RunAsync(Func<Task<bool>> disconnectAll, Action minimize, Func<bool> skipMinimize)
+        {
+            if (_running)
+                return;
+            _running = true;
+            try
+            {
+                var allDisconnected = await disconnectAll();
+                if (allDisconnected && !skipMinimize())
+                    minimize();
+            }
+            finally
+            {
+                _running = false;
+            }
+        }
+    }
+
     protected override void OnClosing(WindowClosingEventArgs e)
     {
         // Logoff, system shutdown and RequestExit (tray, update or installer)
-        // must go through even while the confirmation is open.
+        // must go through even while the confirmation is open or a confirmed
+        // disconnect is still running.
         if (!IsUserClose(e.CloseReason, _exitRequested))
         {
             if (ExitConfirmOverlay.IsVisible)
                 HideExitConfirmation(restoreFocus: false);
             base.OnClosing(e);
+            return;
+        }
+        // A repeated close request while the confirmed disconnect is still
+        // running must not prompt again or bypass the pending minimize.
+        if (_closeFlow.IsRunning)
+        {
+            if (ExitConfirmOverlay.IsVisible)
+                HideExitConfirmation(restoreFocus: false);
+            e.Cancel = true;
             return;
         }
         // A repeated close request must not stack another prompt or bypass the
@@ -97,12 +137,28 @@ public partial class MainWindow : Window
             target.Focus();
     }
 
-    private void ExitConfirm_Click(object? sender, RoutedEventArgs e)
+    private async void ExitConfirm_Click(object? sender, RoutedEventArgs e)
     {
-        if (!ExitConfirmOverlay.IsVisible)
+        if (!ExitConfirmOverlay.IsVisible || _closeFlow.IsRunning)
             return;
         HideExitConfirmation(restoreFocus: false);
-        RequestExit();
+        try
+        {
+            await _closeFlow.RunAsync(
+                DisconnectAllSessionsAsync,
+                () => WindowState = WindowState.Minimized,
+                () => _exitRequested || _closed);
+        }
+        catch (Exception error)
+        {
+            ViewModel?.ReportCloseError(error);
+            Trace.TraceError($"remoteflash: close flow failed: {error}");
+        }
+    }
+
+    private async Task<bool> DisconnectAllSessionsAsync()
+    {
+        return ViewModel is not { } viewModel || await viewModel.CloseAllSessionsForMinimizeAsync();
     }
 
     private void ExitCancel_Click(object? sender, RoutedEventArgs e)
