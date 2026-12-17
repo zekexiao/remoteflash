@@ -21,7 +21,8 @@ public sealed record SessionHudState(
     string HostSummary,
     string LocalSummary = "",
     string RemoteSummary = "",
-    string SystemSummary = "")
+    string SystemSummary = "",
+    string OverloadNotice = "")
 {
     public bool IsPending => Phase == ConnectionPhase.Pending;
     public bool IsConnected => Phase == ConnectionPhase.Connected;
@@ -30,6 +31,7 @@ public sealed record SessionHudState(
     public bool HasResolution => ResolutionText.Length > 0;
     public bool HasLocalSummary => LocalSummary.Length > 0;
     public bool HasRemoteSummary => RemoteSummary.Length > 0;
+    public bool HasOverloadNotice => OverloadNotice.Length > 0;
     public bool IsRttWarn => RttLevel == MetricLevel.Warn;
     public bool IsRttBad => RttLevel == MetricLevel.Bad;
     public bool IsLossWarn => LossLevel == MetricLevel.Warn;

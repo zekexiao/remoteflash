@@ -138,6 +138,10 @@
                 IsVisible="{Binding RestrictionText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
           <TextBlock Text="{Binding RestrictionText}" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource SessionTextBrush}" />
         </Border>
+        <Border Background="{DynamicResource SessionBarBrush}" Padding="12,5"
+                IsVisible="{Binding ShowOverloadNoticeInBar}">
+          <TextBlock Text="{Binding HudState.OverloadNotice}" TextWrapping="Wrap" FontSize="12" Classes="hudWarn" />
+        </Border>
         <Border Background="{DynamicResource SessionBarBrush}" Padding="12,6" IsVisible="{Binding VirtualDisplayVisible}">
           <StackPanel Spacing="4">
             <WrapPanel>

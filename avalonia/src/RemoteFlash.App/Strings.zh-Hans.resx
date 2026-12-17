@@ -1891,4 +1891,6 @@
   <data name="QrCodeNoResult" xml:space="preserve"><value>图片中没有识别到二维码。</value></data>
   <data name="QrCodeInvalidLink" xml:space="preserve"><value>二维码不是 remoteflash 分享链接或注册链接。</value></data>
   <data name="RegistrationLinkReady" xml:space="preserve"><value>注册链接已填入，请确认后点击“加入服务器”。</value></data>
+  <data name="ClientDecodeSlow" xml:space="preserve"><value>本机解码偏慢，画面可能卡顿。</value></data>
+  <data name="ClientDecodeSlowLimited" xml:space="preserve"><value>本机解码偏慢，帧率已临时限制为 {0} fps；已保存的画质预设保持不变，恢复后会自动还原。</value></data>
 </root>

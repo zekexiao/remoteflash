@@ -182,10 +182,23 @@ void StreamClient::NetSession::resetSessionEpoch() {
     reassembler = Reassembler();
     videoSession.reset();
     nextVideoSeq = 0;
+    resetNetworkDiagnostics(nowUs());
 }
 
 void StreamClient::NetSession::deactivateSession(const char* why) {
-    remoteflash::log::info("client: session down (%s)\n", why);
+    if (active) {
+        remoteflash::log::info(
+            "event=session_down reason=%s path=%s candidate=%llu rtt_ms=%.1f srtt_ms=%.1f jitter_ms=%.1f "
+            "loss_permille=%u quality_score=%d\n",
+            clientDiagToken(why).c_str(), clientPathToken(active->kind == Xport::Tcp, active->direct),
+            static_cast<unsigned long long>(active->id),
+            static_cast<double>(std::max<int64_t>(0, client.stats.rttUs.load())) / 1000.0,
+            static_cast<double>(active->quality.srttUs()) / 1000.0,
+            static_cast<double>(active->quality.jitterUs()) / 1000.0, active->quality.lossPermille(),
+            active->quality.score());
+    } else {
+        remoteflash::log::info("event=session_down reason=%s path=none candidate=0\n", clientDiagToken(why).c_str());
+    }
     if (active) {
         active->active = false;
         active->quiet = false;
@@ -278,8 +291,15 @@ void StreamClient::NetSession::activateSession(Candidate& c) {
             std::lock_guard lk(client.moveMutex_);
             client.moveDirty_ = false;
         }
-        remoteflash::log::info("client: session moved to the %s path\n",
-                               c.kind == Xport::Tcp ? "tcp" : (c.direct ? "direct udp" : "relay udp"));
+        remoteflash::log::info(
+            "event=path_moved from_path=%s from_candidate=%llu from_rtt_ms=%.1f from_srtt_ms=%.1f "
+            "from_jitter_ms=%.1f from_loss_permille=%u from_score=%d to_path=%s to_candidate=%llu to_score=%d "
+            "reason=activation_handover\n",
+            clientPathToken(old->kind == Xport::Tcp, old->direct), static_cast<unsigned long long>(old->id),
+            static_cast<double>(std::max<int64_t>(0, client.stats.rttUs.load())) / 1000.0,
+            static_cast<double>(old->quality.srttUs()) / 1000.0, static_cast<double>(old->quality.jitterUs()) / 1000.0,
+            old->quality.lossPermille(), old->quality.score(), clientPathToken(c.kind == Xport::Tcp, c.direct),
+            static_cast<unsigned long long>(c.id), c.quality.score());
     }
     active = &c;
     {
@@ -332,8 +352,13 @@ void StreamClient::NetSession::activateSession(Candidate& c) {
     client.decoderNeedsKey_ = true;
     publishPathStats();
     publishConnectStage();
-    remoteflash::log::info("client: session activated on candidate %llu (%s)\n", static_cast<unsigned long long>(c.id),
-                           c.kind == Xport::Tcp ? "tcp" : (c.direct ? "direct udp" : "relay udp"));
+    remoteflash::log::info(
+        "event=session_activated path=%s candidate=%llu rtt_ms=%.1f srtt_ms=%.1f jitter_ms=%.1f "
+        "loss_permille=%u quality_score=%d\n",
+        clientPathToken(c.kind == Xport::Tcp, c.direct), static_cast<unsigned long long>(c.id),
+        static_cast<double>(std::max<int64_t>(0, client.stats.rttUs.load())) / 1000.0,
+        static_cast<double>(c.quality.srttUs()) / 1000.0, static_cast<double>(c.quality.jitterUs()) / 1000.0,
+        c.quality.lossPermille(), c.quality.score());
     // Other proofed paths stay as standbys: they are the candidates a quality
     // switch or a network change picks from. Unproved candidates age out.
     // Media config is re-published by the housekeeping pump on the first
@@ -520,21 +545,38 @@ void StreamClient::NetSession::beginSwitch(Candidate& target, const char* why) {
         switchPhase = SwitchPhase::WaitOpen;
         pending = &target;
         openOnPending();
-        remoteflash::log::info("client: opening session on %s path (%s)\n",
-                               target.kind == Xport::Tcp ? "tcp" : (target.direct ? "direct udp" : "relay udp"), why);
+        remoteflash::log::info("event=path_open path=%s candidate=%llu reason=%s rtt_ms=%.1f loss_permille=%u\n",
+                               clientPathToken(target.kind == Xport::Tcp, target.direct),
+                               static_cast<unsigned long long>(target.id), clientDiagToken(why).c_str(),
+                               static_cast<double>(target.quality.srttUs()) / 1000.0, target.quality.lossPermille());
         return;
     }
     switchPhase = SwitchPhase::WaitAck;
-    remoteflash::log::info("client: switching session to the %s path (%s, q%d vs q%d)\n",
-                           target.kind == Xport::Tcp ? "tcp" : (target.direct ? "direct udp" : "relay udp"), why,
-                           target.quality.score(), active->quality.score());
+    remoteflash::log::info(
+        "event=path_switch from_path=%s from_candidate=%llu from_rtt_ms=%.1f from_srtt_ms=%.1f from_jitter_ms=%.1f "
+        "from_loss_permille=%u from_score=%d to_path=%s to_candidate=%llu to_rtt_ms=%.1f to_srtt_ms=%.1f "
+        "to_jitter_ms=%.1f to_loss_permille=%u to_score=%d reason=%s\n",
+        clientPathToken(active ? active->kind == Xport::Tcp : false, active ? active->direct : false),
+        static_cast<unsigned long long>(active ? active->id : 0),
+        active ? static_cast<double>(std::max<int64_t>(0, client.stats.rttUs.load())) / 1000.0 : 0.0,
+        active ? static_cast<double>(active->quality.srttUs()) / 1000.0 : 0.0,
+        active ? static_cast<double>(active->quality.jitterUs()) / 1000.0 : 0.0,
+        active ? active->quality.lossPermille() : 0, active ? active->quality.score() : 0,
+        clientPathToken(target.kind == Xport::Tcp, target.direct), static_cast<unsigned long long>(target.id),
+        static_cast<double>(target.quality.srttUs()) / 1000.0, static_cast<double>(target.quality.srttUs()) / 1000.0,
+        static_cast<double>(target.quality.jitterUs()) / 1000.0, target.quality.lossPermille(), target.quality.score(),
+        clientDiagToken(why).c_str());
     sendMessage(target, SwitchPathMsg{sessionNonce});
 }
 
 void StreamClient::NetSession::cancelSwitch(const char* why) {
     if (switchPhase == SwitchPhase::None)
         return;
-    remoteflash::log::warn("client: path switch cancelled (%s)\n", why);
+    remoteflash::log::warn("event=path_switch_cancelled reason=%s target_path=%s target_candidate=%llu\n",
+                           clientDiagToken(why).c_str(),
+                           clientPathToken(switchTarget ? switchTarget->kind == Xport::Tcp : false,
+                                           switchTarget ? switchTarget->direct : false),
+                           static_cast<unsigned long long>(switchTarget ? switchTarget->id : 0));
     if (switchTarget)
         switchTarget->cooldownUntilUs = nowUs() + 15'000'000;
     if (pending == switchTarget)
@@ -552,7 +594,10 @@ void StreamClient::NetSession::cancelSwitch(const char* why) {
 // look unusable so the next selection prefers a TCP standby (or starts looking
 // for one).
 void StreamClient::NetSession::requestTcpFailover(const char* why) {
-    remoteflash::log::warn("client: %s -> prefer tcp\n", why);
+    remoteflash::log::warn(
+        "event=path_failover from_path=%s to_path=tcp reason=%s action=prefer_tcp probe_fail_rounds=%d\n",
+        clientPathToken(active ? active->kind == Xport::Tcp : false, active ? active->direct : false),
+        clientDiagToken(why).c_str(), pathProbe.fullFailRounds);
     udpMediaStalled = true;
     nextTcpStandbyUs = 0;  // start a lookup on this tick
 }

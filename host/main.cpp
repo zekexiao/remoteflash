@@ -47,6 +47,7 @@
 #include "remoteflash/log.h"
 #include "remoteflash/adaptive.h"
 #include "remoteflash/clock.h"
+#include "remoteflash/encoder_overload.h"
 #include "remoteflash/crypto.h"
 #include "remoteflash/packetizer.h"
 #include "remoteflash/protocol.h"
@@ -192,9 +193,25 @@ struct HostPipeline {
         AdaptiveController adaptive;
         uint64_t seenFeedbackSeq = 0;
         uint64_t hostBytesSinceFeedback = 0;
+        uint64_t hostBytesStartUs = 0;
         uint16_t fecGroupSize = 0;
         unsigned fecWeakerWindows = 0;
-        explicit SessionAdapt(const AdaptiveConfig& cfg) : adaptive(cfg) {}
+        // Bounded host_feedback logging state (classification transitions are
+        // immediate; repeated action-only windows are rate-limited).
+        bool feedbackLogged = false;
+        bool loggedCongested = false;
+        bool loggedSevere = false;
+        bool loggedQueueing = false;
+        bool loggedSevereQueueing = false;
+        bool loggedRepeatedFrameLoss = false;
+        uint64_t loggedBitrate = 0;
+        int loggedFps = 0;
+        uint64_t lastFeedbackLogUs = 0;
+        unsigned pendingAdaptActions = 0;
+        explicit SessionAdapt(const AdaptiveConfig& cfg) : adaptive(cfg) {
+            loggedBitrate = adaptive.bitrate();
+            loggedFps = adaptive.fps();
+        }
     };
 
     const Options& opt;
@@ -256,11 +273,53 @@ struct HostPipeline {
     uint64_t encoderBitrate = 0;
     int encoderFps = 0;
 
-    uint64_t statFrames = 0, statBytes = 0, statConvertUs = 0, statStartUs = nowUs();
+    // Cumulative capture-loop stage counters. Snapshots feed the overload
+    // guard and the per-second diagnostic log; the sender thread's paced
+    // capture->sent time is intentionally not part of these stage metrics.
+    struct MediaWorkTotals {
+        uint64_t acquireUs = 0, acquireCount = 0;
+        uint64_t convertUs = 0, convertCount = 0;
+        uint64_t submitUs = 0, submitCount = 0;
+        uint64_t encodeLatencyUs = 0, encodeCount = 0;
+        uint64_t pollUs = 0, pollCount = 0;
+        uint64_t poolMisses = 0;
+        uint64_t senderBackpressureUs = 0;
+        uint64_t encoderSaturationUs = 0;
+
+        static MediaWorkTotals between(const MediaWorkTotals& now, const MediaWorkTotals& before) {
+            MediaWorkTotals d;
+            d.acquireUs = now.acquireUs - before.acquireUs;
+            d.acquireCount = now.acquireCount - before.acquireCount;
+            d.convertUs = now.convertUs - before.convertUs;
+            d.convertCount = now.convertCount - before.convertCount;
+            d.submitUs = now.submitUs - before.submitUs;
+            d.submitCount = now.submitCount - before.submitCount;
+            d.encodeLatencyUs = now.encodeLatencyUs - before.encodeLatencyUs;
+            d.encodeCount = now.encodeCount - before.encodeCount;
+            d.pollUs = now.pollUs - before.pollUs;
+            d.pollCount = now.pollCount - before.pollCount;
+            d.poolMisses = now.poolMisses - before.poolMisses;
+            d.senderBackpressureUs = now.senderBackpressureUs - before.senderBackpressureUs;
+            d.encoderSaturationUs = now.encoderSaturationUs - before.encoderSaturationUs;
+            return d;
+        }
+    };
+    MediaWorkTotals mediaTotals;
+    MediaWorkTotals lastLoadTotals;
+    MediaWorkTotals lastLogTotals;
+    uint64_t lastLoadSampleUs = nowUs();
+    static constexpr uint64_t kOverloadWindowUs = 500'000;
+    static constexpr uint64_t kFeedbackActionLogIntervalUs = 2'000'000;
+    int baseTargetFps;
+    HostEncodeOverloadController encodeOverload;
+
+    uint64_t statFrames = 0, statBytes = 0, statStartUs = nowUs();
     // Cross-thread counters: the sender thread adds, the capture loop reads
     // and resets once a second.
     std::atomic<uint64_t> statDrops{0};
-    std::atomic<uint64_t> statEncodeUs{0};
+    // Sender-side capture->sent time includes queueing and pacing and is only
+    // a transport diagnostic; host overload uses mediaTotals above.
+    std::atomic<uint64_t> statCaptureToSentUs{0};
     std::atomic<uint64_t> statSendFailures{0};
 
     // Encoded frames handed to the sender thread, which paces the fragments
@@ -295,6 +354,13 @@ struct HostPipeline {
         return adaptiveCfg;
     }
 
+    static HostEncodeOverloadConfig makeOverloadConfig(int maxFps) {
+        HostEncodeOverloadConfig cfg;
+        cfg.maxFps = maxFps;
+        cfg.minFps = std::min(30, maxFps);
+        return cfg;
+    }
+
     HostPipeline(const Options& options, std::unique_ptr<FrameSource> capture_,
                  std::unique_ptr<PixelConverter> converter_, std::unique_ptr<VideoEncoder> encoder_, UvSocket& sock_,
                  ClientState& state_, SendStore& store_, uint16_t session_, EncoderCaps caps, int maxFps)
@@ -312,7 +378,84 @@ struct HostPipeline {
           adaptiveCfg(makeAdaptiveConfig(maxBitrate, maxFps)),
           targetBitrate(opt.adaptive ? adaptiveCfg.initialBitrate : maxBitrate),
           targetFps(hostMaxFps),
-          frameIntervalUs(1'000'000 / static_cast<uint64_t>(targetFps)) {}
+          frameIntervalUs(1'000'000 / static_cast<uint64_t>(targetFps)),
+          baseTargetFps(hostMaxFps),
+          encodeOverload(makeOverloadConfig(maxFps)) {}
+
+    void resetEncodeOverload(const char* reason) {
+        const bool wasActive = encodeOverload.overloaded() || encodeOverload.fpsCap() != 0;
+        encodeOverload.reset();
+        lastLoadTotals = mediaTotals;
+        lastLoadSampleUs = nowUs();
+        if (baseTargetFps > 0 && targetFps != baseTargetFps) {
+            targetFps = baseTargetFps;
+            frameIntervalUs = 1'000'000 / static_cast<uint64_t>(targetFps);
+            nextCaptureUs = 0;
+        }
+        if (wasActive) {
+            remoteflash::log::info("encoder_overload state=reset reason=%s fps_cap=0 target_fps=%d\n", reason,
+                                   targetFps);
+        }
+    }
+
+    void applyEncodeOverloadCap() {
+        const int base = baseTargetFps > 0 ? baseTargetFps : targetFps;
+        const int capped = encodeOverload.applyFps(base);
+        if (capped <= 0 || capped == targetFps)
+            return;
+        const int oldFps = targetFps;
+        targetFps = capped;
+        frameIntervalUs = 1'000'000 / static_cast<uint64_t>(targetFps);
+        nextCaptureUs = 0;
+        remoteflash::log::info("media target: %.1f Mbps @ %d -> %d fps (host overload %s)\n",
+                               static_cast<double>(targetBitrate) / 1e6, oldFps, targetFps,
+                               encodeOverload.fpsCap() != 0 ? "cap" : "cleared");
+    }
+
+    void sampleEncodeOverload(uint64_t now) {
+        if (now < lastLoadSampleUs || now - lastLoadSampleUs < kOverloadWindowUs)
+            return;
+        const uint64_t windowUs = now - lastLoadSampleUs;
+        lastLoadSampleUs = now;
+        const MediaWorkTotals d = MediaWorkTotals::between(mediaTotals, lastLoadTotals);
+        lastLoadTotals = mediaTotals;
+
+        HostEncodeLoadSample sample;
+        sample.windowUs = windowUs;
+        sample.targetFps = targetFps;
+        sample.submittedFrames =
+            static_cast<uint32_t>(std::min<uint64_t>(d.submitCount, static_cast<uint64_t>(UINT32_MAX)));
+        sample.encodedFrames =
+            static_cast<uint32_t>(std::min<uint64_t>(d.encodeCount, static_cast<uint64_t>(UINT32_MAX)));
+        sample.poolMisses = static_cast<uint32_t>(std::min<uint64_t>(d.poolMisses, static_cast<uint64_t>(UINT32_MAX)));
+        sample.convertUs = d.convertUs;
+        sample.submitUs = d.submitUs;
+        sample.encodeLatencyUs = d.encodeLatencyUs;
+        sample.senderBackpressureUs = d.senderBackpressureUs;
+        sample.encoderSaturationUs = d.encoderSaturationUs;
+        const int base = baseTargetFps > 0 ? baseTargetFps : targetFps;
+        const auto update = encodeOverload.observe(sample, base);
+        if (update.changed) {
+            const double acquireMs = d.acquireCount ? static_cast<double>(d.acquireUs) / 1000.0 / d.acquireCount : 0.0;
+            const double convertMs = d.convertCount ? static_cast<double>(d.convertUs) / 1000.0 / d.convertCount : 0.0;
+            const double submitMs = d.submitCount ? static_cast<double>(d.submitUs) / 1000.0 / d.submitCount : 0.0;
+            const double encodeMs =
+                d.encodeCount ? static_cast<double>(d.encodeLatencyUs) / 1000.0 / d.encodeCount : 0.0;
+            remoteflash::log::info(
+                "encoder_overload state=%s verdict=%s fps_cap=%d base_fps=%d target_fps=%d active_frames=%llu "
+                "encoded_frames=%llu pool_misses=%llu sender_backpressure_ms=%.1f encoder_saturation_ms=%.1f "
+                "acquire_ms=%.2f convert_ms=%.2f submit_ms=%.2f encode_ms=%.2f\n",
+                update.overloaded ? "on" : "off", hostEncodeWindowName(update.window), update.fpsCap, base,
+                sample.targetFps,
+                static_cast<unsigned long long>(static_cast<uint64_t>(sample.submittedFrames) + sample.poolMisses),
+                static_cast<unsigned long long>(sample.encodedFrames),
+                static_cast<unsigned long long>(sample.poolMisses),
+                static_cast<double>(sample.senderBackpressureUs) / 1000.0,
+                static_cast<double>(sample.encoderSaturationUs) / 1000.0, acquireMs, convertMs, submitMs, encodeMs);
+            if (update.capChanged)
+                applyEncodeOverloadCap();
+        }
+    }
 
     void discardDisplayFrames() {
         nextCaptureUs = 0;
@@ -370,6 +513,7 @@ struct HostPipeline {
     bool installCaptureSource(std::unique_ptr<FrameSource> source, int index) {
         pipelineReady = false;
         resetEncoder();
+        resetEncodeOverload("capture");
         auto previous = std::move(capture);
         const auto previousCaps = encoderCaps;
         capture = std::move(source);
@@ -613,6 +757,7 @@ struct HostPipeline {
             }
             captureAndSubmit();
             drainEncoder(targets);
+            sampleEncodeOverload(nowUs());
             printStats();
         }
         sendStop.store(true);
@@ -749,6 +894,7 @@ struct HostPipeline {
                 policyGeneration = generation;
                 pipelineReady = false;
                 sessionAdapt.clear();
+                resetEncodeOverload("policy");
                 nextCaptureUs = 0;
                 keyRequest.request(true);
                 std::lock_guard qlk(sendM);
@@ -786,6 +932,7 @@ struct HostPipeline {
         if (!hadClient || targets.empty()) {
             sessionAdapt.clear();
             detailRefresh.reset();
+            resetEncodeOverload("no-clients");
             sleepMs(20);
             return false;
         }
@@ -837,21 +984,117 @@ struct HostPipeline {
                 sa.seenFeedbackSeq = t.feedbackSeq;
                 Feedback sample = t.feedback;
                 const uint64_t reportedTotal = static_cast<uint64_t>(sample.packetsReceived) + sample.packetsLost;
-                if (reportedTotal < 10 && sa.hostBytesSinceFeedback > 100'000) {
+                bool silenceLoss = false;
+                if (reportedTotal < 10 && sample.rttUs != 0 && sa.hostBytesSinceFeedback > 100'000) {
                     // A static screen and a blackholed video path both look like
                     // "no packets" on the client. The host knows whether it actually
                     // emitted video; if it did, treat the silence as severe loss.
-                    sample.packetsReceived = static_cast<uint32_t>(reportedTotal);
-                    sample.packetsLost = static_cast<uint32_t>(reportedTotal + 100);
+                    // Feedback reflects client state one RTT ago, so keep bytes
+                    // accumulating until at least a full RTT plus margin has passed;
+                    // high RTT alone can otherwise race the first feedback with video
+                    // still in flight.
+                    const uint64_t rttUs = sample.rttUs;
+                    const uint64_t bytesAgeUs = sa.hostBytesStartUs ? nowUs() - sa.hostBytesStartUs : 0;
+                    if (bytesAgeUs > rttUs + 100'000) {
+                        sample.packetsReceived = static_cast<uint32_t>(reportedTotal);
+                        sample.packetsLost = static_cast<uint32_t>(reportedTotal + 100);
+                        silenceLoss = true;
+                    }
                 }
-                sa.hostBytesSinceFeedback = 0;
-                sa.adaptive.update(sample, nowUs());
+                if (reportedTotal >= 10 || silenceLoss || sa.hostBytesSinceFeedback <= 100'000) {
+                    sa.hostBytesSinceFeedback = 0;
+                    sa.hostBytesStartUs = 0;
+                }
+                const uint64_t feedbackNow = nowUs();
+                const AdaptiveUpdate decision = sa.adaptive.update(sample, feedbackNow);
+                const bool adaptiveAction = decision.bitrateChanged || decision.fpsChanged;
+                const bool classChanged = !sa.feedbackLogged || decision.congested != sa.loggedCongested ||
+                                          decision.severe != sa.loggedSevere ||
+                                          decision.queueing != sa.loggedQueueing ||
+                                          decision.severeQueueing != sa.loggedSevereQueueing ||
+                                          decision.repeatedFrameLoss != sa.loggedRepeatedFrameLoss || silenceLoss;
+                bool emitFeedback = false;
+                if (decision.sampled) {
+                    if (classChanged || decision.fpsChanged) {
+                        emitFeedback = true;
+                    } else if (adaptiveAction) {
+                        if (feedbackNow - sa.lastFeedbackLogUs >= kFeedbackActionLogIntervalUs)
+                            emitFeedback = true;
+                        else
+                            ++sa.pendingAdaptActions;
+                    }
+                }
+                if (emitFeedback) {
+                    // The client-reported latency is an aggregate
+                    // capture->decoded end-to-end value; it can include client
+                    // decode preemption and is not by itself a bandwidth
+                    // conclusion. Log its raw value, the one-way RTT baseline
+                    // and the explicit queueing excess separately.
+                    const uint64_t rawTotal =
+                        static_cast<uint64_t>(t.feedback.packetsReceived) + t.feedback.packetsLost;
+                    const double rawLossPermille =
+                        rawTotal ? static_cast<double>(t.feedback.packetsLost) * 1000.0 / rawTotal : 0.0;
+                    const double decisionLossPermille = decision.lossRatio * 1000.0;
+                    const double oneWayMs = static_cast<double>(decision.oneWayUs) / 1000.0;
+                    const double queueingMs = decision.latencyValid && decision.latencyUs > decision.oneWayUs
+                                                  ? static_cast<double>(decision.latencyUs - decision.oneWayUs) / 1000.0
+                                                  : 0.0;
+                    std::string reasons;
+                    const auto addReason = [&](const char* token) {
+                        if (!reasons.empty())
+                            reasons.push_back('|');
+                        reasons += token;
+                    };
+                    if (silenceLoss)
+                        addReason("silence_loss");
+                    if (decision.lossRatio > 0.20)
+                        addReason("severe_packet_loss");
+                    else if (decision.lossRatio > 0.08)
+                        addReason("packet_loss");
+                    if (decision.repeatedFrameLoss)
+                        addReason("repeated_frame_loss");
+                    if (decision.severeQueueing)
+                        addReason("severe_queueing");
+                    else if (decision.queueing)
+                        addReason("queueing_delay");
+                    if (decision.bitrateIncreased || decision.fpsIncreased)
+                        addReason("stable_growth");
+                    if (reasons.empty())
+                        reasons = decision.congested ? "congested" : "clean";
+                    const unsigned actions = (adaptiveAction ? 1u : 0u) + sa.pendingAdaptActions;
+                    sa.pendingAdaptActions = 0;
+                    remoteflash::log::info(
+                        "event=host_feedback session=%llu window_ms=%u fb_packets_rx=%u fb_packets_lost=%u "
+                        "fb_frames_lost=%u fb_loss_permille=%.1f fb_rtt_ms=%.1f fb_e2e_capture_to_decoded_ms=%.1f "
+                        "fb_latency_valid=%d decision_loss_permille=%.1f rtt_ms=%.1f one_way_ms=%.1f "
+                        "queueing_ms=%.1f reasons=%s congested=%d severe=%d silence_loss=%d "
+                        "from_bitrate_mbps=%.1f to_bitrate_mbps=%.1f from_fps=%d to_fps=%d actions=%u\n",
+                        static_cast<unsigned long long>(t.sessionId), t.feedback.windowMs, t.feedback.packetsReceived,
+                        t.feedback.packetsLost, t.feedback.framesLost, rawLossPermille,
+                        static_cast<double>(t.feedback.rttUs) / 1000.0,
+                        static_cast<double>(t.feedback.latencyUs) / 1000.0, t.feedback.latencyUs != 0 ? 1 : 0,
+                        decisionLossPermille, static_cast<double>(decision.rttUs) / 1000.0, oneWayMs, queueingMs,
+                        reasons.c_str(), decision.congested ? 1 : 0, decision.severe ? 1 : 0, silenceLoss ? 1 : 0,
+                        static_cast<double>(sa.loggedBitrate) / 1e6, static_cast<double>(decision.bitrate) / 1e6,
+                        sa.loggedFps, decision.fps, actions);
+                    sa.feedbackLogged = true;
+                    sa.loggedCongested = decision.congested;
+                    sa.loggedSevere = decision.severe;
+                    sa.loggedQueueing = decision.queueing;
+                    sa.loggedSevereQueueing = decision.severeQueueing;
+                    sa.loggedRepeatedFrameLoss = decision.repeatedFrameLoss;
+                    sa.loggedBitrate = decision.bitrate;
+                    sa.loggedFps = decision.fps;
+                    sa.lastFeedbackLogUs = feedbackNow;
+                }
                 // FEC level follows the downlink loss the client reports. Parity
                 // repairs isolated loss without waiting the retransmit RTT, which
                 // is what latency-sensitive input on a lossy link needs.
                 const uint64_t reported = static_cast<uint64_t>(sample.packetsReceived) + sample.packetsLost;
                 const uint32_t permille =
                     reported ? static_cast<uint32_t>(static_cast<uint64_t>(sample.packetsLost) * 1000 / reported) : 0;
+                const uint16_t oldFec = sa.fecGroupSize;
+                const char* fecTrigger = "";
                 const uint16_t targetFec = permille >= 100 ? 4 : permille >= 40 ? 6 : permille >= 10 ? 10 : 0;
                 // Raising protection reacts immediately; weakening it waits
                 // for a few clean windows so one 0-loss sample at a low steady
@@ -860,13 +1103,22 @@ struct HostPipeline {
                 if (stronger) {
                     sa.fecGroupSize = targetFec;
                     sa.fecWeakerWindows = 0;
+                    fecTrigger = "feedback_loss";
                 } else if (targetFec != sa.fecGroupSize) {
                     if (++sa.fecWeakerWindows >= 4) {
                         sa.fecGroupSize = targetFec;
                         sa.fecWeakerWindows = 0;
+                        fecTrigger = "clean_windows";
                     }
                 } else {
                     sa.fecWeakerWindows = 0;
+                }
+                if (sa.fecGroupSize != oldFec) {
+                    remoteflash::log::info(
+                        "event=host_fec session=%llu from_group=%u to_group=%u loss_permille=%u window_ms=%u "
+                        "trigger=%s\n",
+                        static_cast<unsigned long long>(t.sessionId), oldFec, sa.fecGroupSize, permille,
+                        sample.windowMs, fecTrigger);
                 }
             }
             if (opt.adaptive) {
@@ -877,8 +1129,9 @@ struct HostPipeline {
             }
         }
         if (strongestFec != fecGroupSize) {
+            const uint16_t oldFec = fecGroupSize;
             fecGroupSize = strongestFec;
-            remoteflash::log::info("media fec group size: %s\n",
+            remoteflash::log::info("media fec group size: %s -> %s\n", oldFec ? std::to_string(oldFec).c_str() : "off",
                                    fecGroupSize ? std::to_string(fecGroupSize).c_str() : "off");
         }
 
@@ -888,16 +1141,23 @@ struct HostPipeline {
         const int capFps = aggregatedMedia.capFps;
         const int fpsCeiling = capFps > 0 ? std::min(hostMaxFps, capFps) : hostMaxFps;
         const uint64_t newBitrate = std::min(wantBitrate, bitrateCeiling());
-        const int newFps = std::min(wantFps, fpsCeiling);
+        const int wantedFps = std::min(wantFps, fpsCeiling);
+        baseTargetFps = wantedFps;
+        // Host encoder overload is an additional runtime ceiling over the
+        // existing client/policy aggregation; it never changes those inputs.
+        const int newFps = encodeOverload.applyFps(wantedFps);
         if (newBitrate != targetBitrate || newFps != targetFps) {
+            const uint64_t oldBitrate = targetBitrate;
+            const int oldFps = targetFps;
             targetBitrate = newBitrate;
             if (targetFps != newFps)
                 nextCaptureUs = 0;
             targetFps = newFps;
             frameIntervalUs = 1'000'000 / static_cast<uint64_t>(targetFps);
-            remoteflash::log::info("media target: %.1f Mbps @ %d fps (client ceiling %u Mbps / %d fps, %zu clients)\n",
-                                   static_cast<double>(targetBitrate) / 1e6, targetFps, capMbps, capFps,
-                                   targets.size());
+            remoteflash::log::info(
+                "media target: %.1f -> %.1f Mbps @ %d -> %d fps (client ceiling %u Mbps / %d fps, %zu clients)\n",
+                static_cast<double>(oldBitrate) / 1e6, static_cast<double>(targetBitrate) / 1e6, oldFps, targetFps,
+                capMbps, capFps, targets.size());
         }
     }
 
@@ -929,18 +1189,43 @@ struct HostPipeline {
         return keyRequest.ready(ts, lastEncoderReinitUs, outstanding, keyRequestBypassesCooldown());
     }
 
+    struct DeltaGate {
+        bool canEncode = true;
+        bool senderBackpressure = false;
+        bool encoderSaturation = false;
+    };
+
     // Keep encoder submissions bounded by the queue plus frames already in the
     // encoder, so an in-flight key that serializes slowly cannot let waiting
     // deltas overflow the queue and drop an encoded delta (which would break
-    // the dependency chain and request another key).
-    bool canEncodeDelta() {
+    // the dependency chain and request another key). The blocked state is
+    // attributed separately: sendQueue and inFlight share the pending budget,
+    // and a dominating encoder side is encoder saturation, not network/sender
+    // backpressure.
+    DeltaGate deltaGate() {
         std::lock_guard lk(sendM);
+        constexpr size_t limit = remoteflash::host::kMaxPendingVideoFrames;
+        const size_t queued = sendQueue.size();
         const size_t inEncoder = static_cast<size_t>(std::max(0, encoder->inFlight()));
+        DeltaGate gate;
         // A stuck encoder must still reach its own submit failure/rebuild path
         // instead of being throttled forever here.
-        if (inEncoder >= remoteflash::host::kMaxPendingVideoFrames)
-            return sendQueue.size() < remoteflash::host::kMaxPendingVideoFrames;
-        return sendQueue.size() + inEncoder < remoteflash::host::kMaxPendingVideoFrames;
+        if (inEncoder >= limit)
+            gate.canEncode = queued < limit;
+        else
+            gate.canEncode = queued + inEncoder < limit;
+        if (!gate.canEncode) {
+            const bool senderFull = queued >= limit;
+            const bool encoderFull = inEncoder >= limit;
+            if (senderFull || encoderFull) {
+                gate.senderBackpressure = senderFull;
+                gate.encoderSaturation = encoderFull;
+            } else {
+                gate.senderBackpressure = queued >= inEncoder;
+                gate.encoderSaturation = inEncoder >= queued;
+            }
+        }
+        return gate;
     }
 
     void resetEncoder() {
@@ -1036,6 +1321,7 @@ struct HostPipeline {
             }
             if (wantCodec != encoderCfg.codec || wantChroma != encoderCfg.chroma) {
                 remoteflash::log::info("client media requirement changed, reopening the encoder\n");
+                resetEncodeOverload("encoder-config");
                 if (!reinitEncoder()) {
                     remoteflash::log::error("encoder requirement change failed, rebuilding the pipeline\n");
                     pipelineReady = false;
@@ -1058,13 +1344,15 @@ struct HostPipeline {
             }
             const bool significant =
                 targetFps != encoderFps || needsEncoderBitrateReopen(targetBitrate, encoderBitrate);
-            const bool downward = targetBitrate < encoderBitrate;
+            const bool downward = targetBitrate < encoderBitrate || targetFps < encoderFps;
             const uint64_t sinceReinit = now - lastEncoderReinitUs;
             // Reopening an AMF encoder forces a large keyframe and drops the
-            // in-flight delta chain. Batch target changes instead of following
-            // every 500 ms control update, while still reacting within a
-            // couple of seconds when the target is going down.
-            const bool due = downward ? sinceReinit > 2'000'000 : sinceReinit > 6'000'000;
+            // in-flight delta chain. A downward bitrate or frame-rate change
+            // must not wait while the old encoder keeps feeding an overloaded
+            // host/link (the pacer otherwise uses max(target, encoderBitrate)).
+            // Upward changes stay batched so target growth cannot jump several
+            // steps past the encoder's configured bitrate at once.
+            const bool due = downward || sinceReinit > 6'000'000;
             if (significant && due && !reinitEncoder()) {
                 remoteflash::log::error("encoder adaptation failed, rebuilding the pipeline\n");
                 pipelineReady = false;
@@ -1078,6 +1366,7 @@ struct HostPipeline {
     bool ensurePipeline() {
         if (!pipelineReady) {
             resetEncoder();
+            resetEncodeOverload("pipeline");
             // A desktop switch (lock screen, UAC) invalidates the duplication
             // object; the thread must be attached to the new input desktop
             // before it can duplicate it. Failures keep the old desktop for a
@@ -1199,8 +1488,12 @@ struct HostPipeline {
         for (const auto& t : targets) {
             if (t.media.codecCaps != 0 && !(t.media.codecCaps & sentCodecBit))
                 continue;
-            if (auto it = sessionAdapt.find(t.sessionId); it != sessionAdapt.end())
-                it->second.hostBytesSinceFeedback += data.size();
+            if (auto it = sessionAdapt.find(t.sessionId); it != sessionAdapt.end()) {
+                auto& sa = it->second;
+                if (sa.hostBytesSinceFeedback == 0)
+                    sa.hostBytesStartUs = enqueuedUs;
+                sa.hostBytesSinceFeedback += data.size();
+            }
         }
         sendCv.notify_one();
     }
@@ -1289,7 +1582,7 @@ struct HostPipeline {
         lastSentFrame.store(pf.info.frameId + 1, std::memory_order_relaxed);
         const uint64_t doneUs = nowUs();
         lastSendUsAtomic.store(doneUs, std::memory_order_relaxed);
-        statEncodeUs.fetch_add(doneUs - pf.info.captureTsUs, std::memory_order_relaxed);
+        statCaptureToSentUs.fetch_add(doneUs - pf.info.captureTsUs, std::memory_order_relaxed);
         return TransmitResult::Completed;
     }
 
@@ -1299,19 +1592,40 @@ struct HostPipeline {
         const bool busy = encoder->inFlight() > 0;
         if (nowUs() + 1000 < nextCaptureUs) {
             sleepMs(1);
-        } else if (!keyRequestReady(nowUs()) && !canEncodeDelta()) {
-            // The paced sender is saturated (for example behind a long key
-            // frame). Leave the desktop capture pending instead of acquiring
+            return;
+        }
+        bool waitForDelta = false;
+        DeltaGate gate;
+        if (!keyRequestReady(nowUs())) {
+            gate = deltaGate();
+            waitForDelta = !gate.canEncode;
+        }
+        if (waitForDelta) {
+            // The paced sender or the shared pending budget is saturated (for
+            // example behind a long key frame or an encoder backpressure
+            // window). Leave the desktop capture pending instead of acquiring
             // and dropping it, so the latest image is encoded once the queue
-            // drains and no encoded delta falls out of the dependency chain.
+            // drains. Record real elapsed wait duration and its attribution
+            // (not loop iterations, which busy polling would distort).
+            const uint64_t waitStartUs = nowUs();
             sleepMs(1);
-        } else {
+            const uint64_t waitedUs = nowUs() - waitStartUs;
+            if (gate.senderBackpressure)
+                mediaTotals.senderBackpressureUs += waitedUs;
+            if (gate.encoderSaturation)
+                mediaTotals.encoderSaturationUs += waitedUs;
+            return;
+        }
+        {
             FramePtr desktop;
             // Capture coalesces updates: however long we were busy, the next
             // acquire returns only the newest desktop image.
+            const uint64_t acquireStartUs = nowUs();
             switch (capture->acquire(busy ? 1 : 50, desktop)) {
             case CaptureStatus::Captured: {
                 const uint64_t ts = nowUs();
+                mediaTotals.acquireUs += ts - acquireStartUs;
+                ++mediaTotals.acquireCount;
                 // Follow a fixed cadence instead of adding wake-up jitter to
                 // every interval. Re-anchor after idle or a missed frame.
                 if (ts >= nextCaptureUs + frameIntervalUs)
@@ -1325,10 +1639,15 @@ struct HostPipeline {
                     desktop.reset();
                     capture->release();
                     detailRefresh.reset();
+                    ++mediaTotals.poolMisses;
                     statDrops.fetch_add(1, std::memory_order_relaxed);
                     break;
                 }
+                const uint64_t convertStartUs = nowUs();
                 const bool ok = converter->convert(*desktop, *frame);
+                const uint64_t convertEndUs = nowUs();
+                mediaTotals.convertUs += convertEndUs - convertStartUs;
+                ++mediaTotals.convertCount;
                 if (ok) {
                     const auto damage = capture->damageRects();
                     detailRefresh.captured(ts, !damageTracked || !damage.empty());
@@ -1340,7 +1659,6 @@ struct HostPipeline {
                 }
                 desktop.reset();
                 capture->release();
-                statConvertUs += nowUs() - ts;
                 if (!ok || !submitCaptured(*frame, consumeKeyRequest(ts), ts)) {
                     remoteflash::log::error("convert/encode failed, rebuilding the pipeline\n");
                     pipelineReady = false;
@@ -1357,7 +1675,11 @@ struct HostPipeline {
                     const uint64_t ts = nowUs();
                     if (consumeKeyRequest(ts)) {
                         detailRefresh.reset();
-                        if (!encoder->submit(*lastFrame, true, ts))
+                        const uint64_t submitStartUs = nowUs();
+                        const bool submitted = encoder->submit(*lastFrame, true, ts);
+                        mediaTotals.submitUs += nowUs() - submitStartUs;
+                        ++mediaTotals.submitCount;
+                        if (!submitted)
                             pipelineReady = false;
                     }
                 } else if (lastFrame && !busy && !keyRequest.pending() &&
@@ -1365,11 +1687,14 @@ struct HostPipeline {
                            lastSentFrame.load() == nextFrameId && !chainBroken()) {
                     const uint64_t ts = nowUs();
                     if (detailRefresh.take(ts, true)) {
+                        const uint64_t submitStartUs = nowUs();
                         const bool submitted =
                             roiEnabled
                                 ? encoder->submitWithRoi(*lastFrame, false, ts,
                                                          makeStillRoi(lastRoi, encoderCfg.width, encoderCfg.height))
                                 : encoder->submit(*lastFrame, false, ts);
+                        mediaTotals.submitUs += nowUs() - submitStartUs;
+                        ++mediaTotals.submitCount;
                         if (submitted) {
                             nextCaptureUs = ts + frameIntervalUs;
                             detailRefreshTs = ts;
@@ -1389,11 +1714,21 @@ struct HostPipeline {
     }
 
     bool submitCaptured(Frame& frame, bool forceKey, uint64_t ts) {
-        return roiEnabled ? encoder->submitWithRoi(frame, forceKey, ts, lastRoi) : encoder->submit(frame, forceKey, ts);
+        const uint64_t submitStartUs = nowUs();
+        const bool submitted =
+            roiEnabled ? encoder->submitWithRoi(frame, forceKey, ts, lastRoi) : encoder->submit(frame, forceKey, ts);
+        mediaTotals.submitUs += nowUs() - submitStartUs;
+        ++mediaTotals.submitCount;
+        return submitted;
     }
 
     void drainEncoder(const std::vector<VideoTarget>& targets) {
         const auto onPacket = [&](std::span<const uint8_t> data, bool key, uint64_t captureTsUs) {
+            const uint64_t emittedUs = nowUs();
+            if (captureTsUs && emittedUs >= captureTsUs) {
+                mediaTotals.encodeLatencyUs += emittedUs - captureTsUs;
+                ++mediaTotals.encodeCount;
+            }
             const bool stillRefresh = detailRefreshTs && captureTsUs == detailRefreshTs;
             if (stillRefresh) {
                 remoteflash::log::info("encoder: still detail refresh encoded (%s, %zu bytes)\n", key ? "key" : "delta",
@@ -1407,32 +1742,52 @@ struct HostPipeline {
             }
             sendPacket(data, key, captureTsUs, stillRefresh, targets);
         };
-        if (pipelineReady && !encoder->poll(onPacket))
-            pipelineReady = false;
+        if (pipelineReady) {
+            const uint64_t pollStartUs = nowUs();
+            const bool polled = encoder->poll(onPacket);
+            mediaTotals.pollUs += nowUs() - pollStartUs;
+            ++mediaTotals.pollCount;
+            if (!polled)
+                pipelineReady = false;
+        }
     }
 
     void printStats() {
         if (const uint64_t now = nowUs(); now - statStartUs >= 1'000'000) {
-            const uint64_t encodeUs = statEncodeUs.exchange(0, std::memory_order_relaxed);
+            const uint64_t captureToSentUs = statCaptureToSentUs.exchange(0, std::memory_order_relaxed);
             const uint64_t sendFailures = statSendFailures.exchange(0, std::memory_order_relaxed);
             const uint64_t drops = statDrops.exchange(0, std::memory_order_relaxed);
+            const MediaWorkTotals d = MediaWorkTotals::between(mediaTotals, lastLogTotals);
+            lastLogTotals = mediaTotals;
             if (statFrames) {
                 const double secs = static_cast<double>(now - statStartUs) / 1e6;
+                const double acquireMs =
+                    d.acquireCount ? static_cast<double>(d.acquireUs) / 1000.0 / d.acquireCount : 0.0;
+                const double convertMs =
+                    d.convertCount ? static_cast<double>(d.convertUs) / 1000.0 / d.convertCount : 0.0;
+                const double submitMs = d.submitCount ? static_cast<double>(d.submitUs) / 1000.0 / d.submitCount : 0.0;
+                const double encodeMs =
+                    d.encodeCount ? static_cast<double>(d.encodeLatencyUs) / 1000.0 / d.encodeCount : 0.0;
+                const int cap = encodeOverload.fpsCap();
                 remoteflash::log::info(
-                    "fps %.1f  %.1f Mbps  adapt %.1f Mbps @ %d fps  convert %.2f ms  capture->sent %.2f ms  send "
-                    "failures %llu  drop %llu  rtx %llu unk %llu  inp mov/btn/key %llu/%llu/%llu\n",
+                    "fps %.1f  %.1f Mbps  adapt %.1f Mbps @ %d fps  capture %.2f ms  convert %.2f ms  submit %.2f ms  "
+                    "encode %.2f ms  capture->sent %.2f ms  in-flight %d  pool miss %llu  sender_bp_ms %.1f  "
+                    "encoder_sat_ms %.1f  overload %s cap %d  send failures %llu  drop %llu  rtx %llu unk %llu  "
+                    "inp mov/btn/key %llu/%llu/%llu\n",
                     static_cast<double>(statFrames) / secs, static_cast<double>(statBytes) * 8 / 1e6 / secs,
-                    static_cast<double>(targetBitrate) / 1e6, targetFps,
-                    static_cast<double>(statConvertUs) / 1000.0 / static_cast<double>(statFrames),
-                    static_cast<double>(encodeUs) / 1000.0 / static_cast<double>(statFrames),
-                    static_cast<unsigned long long>(sendFailures), static_cast<unsigned long long>(drops),
+                    static_cast<double>(targetBitrate) / 1e6, targetFps, acquireMs, convertMs, submitMs, encodeMs,
+                    static_cast<double>(captureToSentUs) / 1000.0 / static_cast<double>(statFrames),
+                    encoder->inFlight(), static_cast<unsigned long long>(d.poolMisses),
+                    static_cast<double>(d.senderBackpressureUs) / 1000.0,
+                    static_cast<double>(d.encoderSaturationUs) / 1000.0, encodeOverload.overloaded() ? "on" : "off",
+                    cap, static_cast<unsigned long long>(sendFailures), static_cast<unsigned long long>(drops),
                     static_cast<unsigned long long>(store.retransmits.exchange(0)),
                     static_cast<unsigned long long>(store.nacksUnknownFrame.exchange(0)),
                     static_cast<unsigned long long>(g_inpMoves.exchange(0)),
                     static_cast<unsigned long long>(g_inpButtons.exchange(0)),
                     static_cast<unsigned long long>(g_inpKeys.exchange(0)));
             }
-            statFrames = statBytes = statConvertUs = 0;
+            statFrames = statBytes = 0;
             statStartUs = now;
         }
     }

@@ -44,6 +44,7 @@
 #include "remoteflash/relay_protocol.h"
 #include "remoteflash/session_state.h"
 #include "remoteflash/uv_tcp.h"
+#include "client_diag.h"
 #include "stream_client.h"
 #include "remoteflash/session_grant.h"
 
@@ -156,6 +157,28 @@ private:
     uint64_t feedbackWindowStartUs = nowUs();
     uint64_t feedbackReceived = 0, feedbackLost = 0, feedbackLossBase = 0;
     unsigned pongSamples = 0;
+
+    // Bounded client-native network diagnostics state (net_app.cpp). Events
+    // use the existing native "client" logger and are emitted on state/strategy
+    // changes or as throttled summaries during an abnormal burst.
+    uint64_t diagKeyRequests = 0;
+    uint64_t diagLastSummaryUs = 0;
+    uint64_t diagLastNacks = 0;
+    uint64_t diagLastBacklogDrops = 0;
+    uint64_t diagLastKeyRequests = 0;
+    int diagLastQualityBand = -1;
+    int diagLastLossBand = 0;
+    int diagLastBacklogBand = 0;
+    int diagLastLatencyBand = 0;
+    bool diagHasSample = false;
+    bool diagWasAbnormal = false;
+    bool diagPending = false;
+    unsigned diagSuppressed = 0;
+    bool diagHasConfig = false;
+    uint32_t diagLastConfigBitrateMbps = 0;
+    int diagLastConfigFps = 0;
+    uint8_t diagLastConfigCodec = kMediaCodecAuto;
+    uint8_t diagLastConfigChroma = kMediaChromaAuto;
 
     // ------------------------------------------------------------------
     // Candidates
@@ -616,6 +639,8 @@ private:
     bool stageApp(Candidate& c, std::vector<uint8_t>& msg);
     void replayStaged(Candidate& c);
     void pumpActiveSession(uint64_t now);
+    void resetNetworkDiagnostics(uint64_t now);
+    void logNetworkDiagnostics(uint64_t now, const Feedback& feedback);
     // File transfers, directory listings and host-side file operations.
     void pumpTransfers(uint64_t now);
     void collectTransferCommands(uint64_t now);

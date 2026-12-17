@@ -84,6 +84,9 @@
       <TextBlock Name="HudSystemSummary" Text="{Binding SystemSummary}" Classes="mono" FontSize="10"
                  Foreground="#C8FFFFFF" TextWrapping="Wrap" MaxWidth="320" HorizontalAlignment="Left"
                  IsVisible="{Binding Connected}" />
+      <TextBlock Name="HudOverloadNotice" Text="{Binding OverloadNotice}" Classes="hudWarn" FontSize="11"
+                 TextWrapping="Wrap" MaxWidth="360" HorizontalAlignment="Left"
+                 IsVisible="{Binding HasOverloadNotice}" />
       <TextBlock Name="HudStatusText" Text="{Binding StatusText}" FontSize="11" Foreground="#D8FFFFFF"
                  Classes.hudBad="{Binding IsError}"
                  TextWrapping="Wrap" MaxWidth="360"

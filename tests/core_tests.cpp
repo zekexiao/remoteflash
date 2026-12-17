@@ -16,6 +16,7 @@
 #include "remoteflash/clock.h"
 #include "remoteflash/clipboard_transfer.h"
 #include "remoteflash/crypto.h"
+#include "remoteflash/encoder_overload.h"
 #include "remoteflash/handshake.h"
 #include "remoteflash/hid_keyboard.h"
 #include "remoteflash/known_hosts.h"
@@ -295,34 +296,368 @@ static void testHighFpsVideoKeepsFramesDuringRepair() {
     std::vector<CompleteFrame> out;
     std::vector<NackRequest> nacks;
     std::atomic<uint64_t> seq{0};
-    constexpr uint64_t rttUs = 75'000;
+    constexpr uint64_t rttUs = 16'000;
     constexpr uint64_t startUs = 2'200'000;
     g_now = startUs;
     feed(r, packetize(1, FrameType::Key, makeData(100, 1), seq).front(), out);
     const auto head = packetize(2, FrameType::Delta, makeData(3 * kMaxVideoPayload, 2), seq);
     feed(r, head[0], out);
     feed(r, head[2], out);
-    r.expire(g_now, 80'000);
+    r.expire(g_now, 31'000);
     r.collectNacks(g_now, rttUs, nacks);
     CHECK(nacks.size() == 1 && nacks[0].frameId == 2);
-    for (uint32_t id = 3; id <= 20; ++id) {
+    for (uint32_t id = 3; id <= 10; ++id) {
         g_now = startUs + (id - 2) * 1'000'000 / 120;
-        if (id == 12) {
+        if (id == 4) {
             nacks.clear();  // First repair was lost.
-            r.collectNacks(startUs + 77'000, rttUs, nacks);
+            r.collectNacks(startUs + 18'000, rttUs, nacks);
             CHECK(nacks.size() == 1 && nacks[0].frameId == 2);
         }
         const auto packets = packetize(id, FrameType::Delta, makeData(2 * kMaxVideoPayload, 3), seq);
         feed(r, packets[0], out);
         feed(r, packets[1], out);
-        r.expire(g_now, 80'000);
+        r.expire(g_now, 31'000);
     }
     CHECK(out.size() == 1 && !r.needKeyFrame() && r.lossEvents() == 0);
-    g_now = startUs + 152'000;
+    g_now = startUs + 70'000;
     feed(r, head[1], out);
-    CHECK(out.size() == 20 && r.lastDelivered() == 20u);
+    CHECK(out.size() == 10 && r.lastDelivered() == 10u);
 }
 
+static void testRepairDeadlineAndConfirmedLoss() {
+    constexpr uint64_t rttUs = 16'000;
+    constexpr uint64_t repairWindowUs = 4 * (rttUs + 2'000) + 2'000;
+    std::atomic<uint64_t> seq{0};
+
+    // A repair arriving inside the fixed window still completes the chain.
+    {
+        Reassembler r;
+        std::vector<CompleteFrame> out;
+        std::vector<NackRequest> nacks;
+        constexpr uint64_t base = 4'000'000;
+        g_now = base;
+        feed(r, packetize(1, FrameType::Key, makeData(100, 1), seq).front(), out);
+        const auto f2 = packetize(2, FrameType::Delta, makeData(3 * kMaxVideoPayload, 2), seq);
+        feed(r, f2[0], out);
+        feed(r, f2[2], out);
+        r.collectNacks(base, rttUs, nacks);
+        CHECK(nacks.size() == 1 && nacks[0].bitmap == Datagram({0x02}));
+        nacks.clear();
+        r.collectNacks(base + 18'000, rttUs, nacks);
+        CHECK(nacks.size() == 1 && nacks[0].bitmap == Datagram({0x02}));
+        g_now = base + 30'000;
+        feed(r, f2[1], out);
+        CHECK(out.size() == 2 && out[1].frameId == 2);
+        CHECK(!r.needKeyFrame() && r.lossEvents() == 0);
+    }
+
+    // The deadline is anchored on the first NACK: a later fragment and later
+    // NACKs do not extend it, and a confirmed missing head recovers at once.
+    {
+        Reassembler r;
+        std::vector<CompleteFrame> out;
+        std::vector<NackRequest> nacks;
+        constexpr uint64_t base = 4'100'000;
+        g_now = base;
+        feed(r, packetize(1, FrameType::Key, makeData(100, 1), seq).front(), out);
+        const auto f2 = packetize(2, FrameType::Delta, makeData(4 * kMaxVideoPayload, 2), seq);
+        feed(r, f2[0], out);
+        feed(r, f2[2], out);  // fragment 1 is a confirmed hole, fragment 3 unseen
+        r.expire(base, 80'000);
+        r.collectNacks(base, rttUs, nacks);
+        CHECK(nacks.size() == 1 && nacks[0].bitmap == Datagram({0x02}));
+        nacks.clear();
+        g_now = base + 30'000;
+        feed(r, f2[3], out);  // new tail arrives; must not move the deadline
+        r.collectNacks(g_now, rttUs, nacks);
+        CHECK(nacks.size() == 1 && nacks[0].bitmap == Datagram({0x02}));
+        nacks.clear();
+        r.collectNacks(base + repairWindowUs, rttUs, nacks);
+        CHECK(nacks.empty());
+        r.collectNacks(base + repairWindowUs + 50'000, rttUs, nacks);
+        CHECK(nacks.empty());
+        r.expire(base + repairWindowUs, 80'000);
+        CHECK(r.needKeyFrame() && r.lossEvents() == 1);
+        g_now = base + repairWindowUs + 1'000;
+        feed(r, f2[1], out);
+        CHECK(out.size() == 1);  // late repair is ignored after loss
+    }
+
+    // A high-RTT link gets at least one useful round trip, and no extra
+    // retry is sent once the reply could not return inside the window.
+    {
+        Reassembler r;
+        std::vector<CompleteFrame> out;
+        std::vector<NackRequest> nacks;
+        constexpr uint64_t base = 4'200'000;
+        constexpr uint64_t highRttUs = 300'000;
+        constexpr uint64_t intervalUs = highRttUs + highRttUs / 10;
+        g_now = base;
+        feed(r, packetize(1, FrameType::Key, makeData(100, 1), seq).front(), out);
+        const auto f2 = packetize(2, FrameType::Delta, makeData(3 * kMaxVideoPayload, 2), seq);
+        feed(r, f2[0], out);
+        feed(r, f2[2], out);
+        r.expire(base, 80'000);
+        r.collectNacks(base, highRttUs, nacks);
+        CHECK(nacks.size() == 1);
+        nacks.clear();
+        r.collectNacks(base + intervalUs, highRttUs, nacks);
+        CHECK(nacks.empty());  // reply cannot fit in the remaining window
+        r.expire(base + 499'000, 80'000);
+        CHECK(!r.needKeyFrame() && r.lossEvents() == 0);
+        r.expire(base + 500'000, 80'000);
+        CHECK(r.needKeyFrame() && r.lossEvents() == 1);
+    }
+    {
+        Reassembler r;
+        std::vector<CompleteFrame> out;
+        std::vector<NackRequest> nacks;
+        constexpr uint64_t base = 4'250'000;
+        constexpr uint64_t highRttUs = 300'000;
+        g_now = base;
+        feed(r, packetize(1, FrameType::Key, makeData(100, 1), seq).front(), out);
+        const auto f2 = packetize(2, FrameType::Delta, makeData(3 * kMaxVideoPayload, 2), seq);
+        feed(r, f2[0], out);
+        feed(r, f2[2], out);
+        r.collectNacks(base, highRttUs, nacks);
+        CHECK(nacks.size() == 1);
+        g_now = base + 331'000;
+        feed(r, f2[1], out);  // first reply returns after ~one high RTT
+        CHECK(out.size() == 2 && !r.needKeyFrame() && r.lossEvents() == 0);
+    }
+    // Beyond the 500 ms cap a retry cannot complete in time; do not transmit
+    // a futile NACK, but still recover the confirmed head at the deadline.
+    {
+        Reassembler r;
+        std::vector<CompleteFrame> out;
+        std::vector<NackRequest> nacks;
+        constexpr uint64_t base = 4'300'000;
+        g_now = base;
+        feed(r, packetize(1, FrameType::Key, makeData(100, 1), seq).front(), out);
+        const auto f2 = packetize(2, FrameType::Delta, makeData(3 * kMaxVideoPayload, 2), seq);
+        feed(r, f2[0], out);
+        feed(r, f2[2], out);
+        r.expire(base, 80'000);
+        r.collectNacks(base, 700'000, nacks);
+        CHECK(nacks.empty());
+        r.expire(base + 499'000, 80'000);
+        CHECK(!r.needKeyFrame() && r.lossEvents() == 0);
+        r.expire(base + 500'000, 80'000);
+        CHECK(r.needKeyFrame() && r.lossEvents() == 1);
+    }
+}
+
+static void testSlowKeyFrameSurvivesSpeculativeDeadline() {
+    Reassembler r;
+    std::vector<CompleteFrame> out;
+    std::vector<NackRequest> nacks;
+    std::atomic<uint64_t> seq{0};
+    constexpr uint64_t frameTimeoutUs = 60'000;
+    constexpr uint64_t base = 5'000'000;
+    g_now = base;
+    feed(r, packetize(1, FrameType::Key, makeData(100, 1), seq).front(), out);
+    const auto slow = packetize(2, FrameType::Key, makeData(15 * kMaxVideoPayload, 2), seq);
+    CHECK(slow.size() == 15);
+    feed(r, slow[0], out);
+
+    // Only a speculative tail NACK is possible here. It starts a bounded
+    // speculative window (rtt 0 -> 22 ms), separate from confirmed repair.
+    r.expire(base + 16'000, frameTimeoutUs);
+    r.collectNacks(base + 16'000, 0, nacks);
+    CHECK(nacks.size() == 1 && nacks[0].frameId == 2);
+    nacks.clear();
+
+    // Before the speculative deadline, a grace-expired tail may be retried.
+    r.collectNacks(base + 30'000, 0, nacks);
+    CHECK(nacks.size() == 1 && nacks[0].frameId == 2);
+    nacks.clear();
+
+    // After the deadline, the same grace-expired tail must not be NACKed.
+    CHECK(base + 40'000 - base >= 15'000);
+    r.collectNacks(base + 40'000, 0, nacks);
+    CHECK(nacks.empty());
+    r.expire(base + 40'000, frameTimeoutUs);
+    CHECK(!r.needKeyFrame() && r.lossEvents() == 0);
+
+    uint64_t t = base;
+    for (size_t i = 1; i < slow.size(); ++i) {
+        t += 55'000;
+        g_now = t;
+        feed(r, slow[i], out);
+        r.expire(t, frameTimeoutUs);
+        CHECK(!r.needKeyFrame() && r.lossEvents() == 0);
+        if (i + 1 < slow.size()) {
+            // 51 ms is past the 50 ms serialization grace, but still within
+            // the observed 55 ms pacer interval and frameTimeout.
+            const uint64_t probe = t + 51'000;
+            nacks.clear();
+            r.collectNacks(probe, 0, nacks);
+            CHECK(nacks.empty());
+            r.expire(probe, frameTimeoutUs);
+            CHECK(!r.needKeyFrame() && r.lossEvents() == 0);
+        }
+    }
+    CHECK(out.size() == 2 && out[1].frameId == 2);
+    CHECK(!r.needKeyFrame() && r.lossEvents() == 0);
+}
+
+static void testExpireUsesPacerAwareStallBudget() {
+    constexpr uint64_t frameTimeoutUs = 20'000;
+    constexpr uint64_t spacingUs = 55'000;
+    constexpr uint64_t stallBudgetUs = spacingUs * 3 + 5'000;
+    std::atomic<uint64_t> seq{0};
+
+    // A paced frame whose speculative window has expired must not be dropped
+    // mid-frame just because the current gap exceeds frameTimeoutUs while it
+    // matches the observed pacer interval. The stall allowance is bounded.
+    {
+        Reassembler r;
+        std::vector<CompleteFrame> out;
+        std::vector<NackRequest> nacks;
+        constexpr uint64_t base = 7'000'000;
+        g_now = base;
+        feed(r, packetize(1, FrameType::Key, makeData(100, 1), seq).front(), out);
+        const auto slow = packetize(2, FrameType::Key, makeData(15 * kMaxVideoPayload, 2), seq);
+        CHECK(slow.size() == 15);
+        feed(r, slow[0], out);
+        r.expire(base, frameTimeoutUs);
+
+        g_now = base + spacingUs;
+        feed(r, slow[1], out);  // first observed spacing: 55 ms
+        r.expire(g_now, frameTimeoutUs);
+
+        // A speculative tail request at 105 ms starts a 22 ms window that
+        // expires at 127 ms; the next fragment is still one pacer interval away.
+        g_now = base + 105'000;
+        nacks.clear();
+        r.collectNacks(g_now, 0, nacks);
+        CHECK(nacks.size() == 1);
+        nacks.clear();
+
+        g_now = base + 2 * spacingUs;
+        feed(r, slow[2], out);
+        r.expire(g_now, frameTimeoutUs);
+
+        // 51 ms is past frameTimeoutUs but matches the 55 ms observed spacing.
+        r.expire(base + 2 * spacingUs + 51'000, frameTimeoutUs);
+        CHECK(!r.needKeyFrame() && r.lossEvents() == 0);
+
+        for (size_t i = 3; i < slow.size(); ++i) {
+            const uint64_t t = base + i * spacingUs;
+            g_now = t;
+            feed(r, slow[i], out);
+            r.expire(t, frameTimeoutUs);
+            CHECK(!r.needKeyFrame() && r.lossEvents() == 0);
+        }
+        CHECK(out.size() == 2 && out[1].frameId == 2);
+        CHECK(!r.needKeyFrame() && r.lossEvents() == 0);
+    }
+
+    // Real loss after the speculative window is still bounded by the capped
+    // pacer-aware stall budget, even when frameTimeoutUs is much smaller.
+    {
+        Reassembler r;
+        std::vector<CompleteFrame> out;
+        std::vector<NackRequest> nacks;
+        constexpr uint64_t base = 7'200'000;
+        g_now = base;
+        feed(r, packetize(1, FrameType::Key, makeData(100, 1), seq).front(), out);
+        const auto slow = packetize(2, FrameType::Key, makeData(15 * kMaxVideoPayload, 2), seq);
+        feed(r, slow[0], out);
+        r.expire(base, frameTimeoutUs);
+        g_now = base + spacingUs;
+        feed(r, slow[1], out);
+        r.expire(g_now, frameTimeoutUs);
+        g_now = base + 105'000;
+        nacks.clear();
+        r.collectNacks(g_now, 0, nacks);
+        CHECK(nacks.size() == 1);
+        nacks.clear();
+
+        const uint64_t last = base + spacingUs;
+        r.expire(last + stallBudgetUs, frameTimeoutUs);
+        CHECK(!r.needKeyFrame() && r.lossEvents() == 0);
+        r.expire(last + stallBudgetUs + 1, frameTimeoutUs);
+        CHECK(r.needKeyFrame() && r.lossEvents() == 1);
+    }
+}
+
+static void testParityOnlyNackAndDeadline() {
+    Reassembler r;
+    std::vector<CompleteFrame> out;
+    std::vector<NackRequest> nacks;
+    std::atomic<uint64_t> seq{0};
+    constexpr uint64_t base = 6'000'000;
+    g_now = base;
+    feed(r, packetize(1, FrameType::Key, makeData(100, 1), seq).front(), out);
+    const auto data = makeData(5 * kMaxVideoPayload, 2);
+    std::atomic<uint64_t> fseq{0};
+    std::vector<Datagram> pk;
+    CHECK(packetizeFrame(
+        {2, FrameType::Delta, Codec::Hevc, 1000}, data, 7, fseq,
+        [&](std::span<const uint8_t> d) { pk.emplace_back(d.begin(), d.end()); }, 4));
+    CHECK(pk.size() == 7);  // 5 data + 2 parity
+    feed(r, pk[5], out);    // parity arrives before any data fragment
+
+    nacks.clear();
+    r.collectNacks(base + 1'000, 0, nacks);
+    CHECK(nacks.empty());
+    r.collectNacks(base + 14'000, 0, nacks);
+    CHECK(nacks.empty());
+    r.expire(base + 14'000, 60'000);
+    CHECK(!r.needKeyFrame() && r.lossEvents() == 0);
+
+    // Only after the tail serialization grace does a valid request go out.
+    r.collectNacks(base + 16'000, 0, nacks);
+    CHECK(nacks.size() == 1 && nacks[0].frameId == 2 && nacks[0].fragCount == 5);
+    CHECK(nacks[0].bitmap == Datagram({0x1f}));
+    nacks.clear();
+
+    // The speculative deadline was not anchored by the earlier grace period.
+    r.collectNacks(base + 23'000, 0, nacks);
+    CHECK(nacks.size() == 1 && nacks[0].bitmap == Datagram({0x1f}));
+    nacks.clear();
+    r.collectNacks(base + 38'000, 0, nacks);
+    CHECK(nacks.empty());
+    // A static tail that never arrives still recovers after a real stall.
+    r.expire(base + 99'000, 60'000);
+    CHECK(r.needKeyFrame() && r.lossEvents() == 1);
+}
+
+static void testParityRecoveryProgressAndDuplicate() {
+    Reassembler r;
+    std::vector<CompleteFrame> out;
+    std::vector<NackRequest> nacks;
+    std::atomic<uint64_t> seq{0};
+    constexpr uint64_t base = 6'500'000;
+    g_now = base;
+    feed(r, packetize(1, FrameType::Key, makeData(100, 1), seq).front(), out);
+    const auto data = makeData(5 * kMaxVideoPayload, 3);
+    std::atomic<uint64_t> fseq{0};
+    std::vector<Datagram> pk;
+    CHECK(packetizeFrame(
+        {2, FrameType::Delta, Codec::Hevc, 1000}, data, 7, fseq,
+        [&](std::span<const uint8_t> d) { pk.emplace_back(d.begin(), d.end()); }, 4));
+    CHECK(pk.size() == 7);
+    feed(r, pk[0], out);
+    feed(r, pk[1], out);
+    feed(r, pk[2], out);
+    r.expire(base, 20'000);  // arm the head clock
+
+    // Parity really recovers fragment 3; that forward progress refreshes the
+    // stall clock.
+    g_now = base + 30'000;
+    feed(r, pk[5], out);
+    r.expire(base + 45'000, 20'000);
+    CHECK(!r.needKeyFrame() && r.lossEvents() == 0);
+
+    // The recovered parity was consumed and erased, so this duplicate is a
+    // fresh map entry again. It must not count as progress or delay loss.
+    g_now = base + 55'000;
+    feed(r, pk[5], out);
+    r.expire(base + 65'000, 20'000);
+    CHECK(r.needKeyFrame() && r.lossEvents() == 1);
+}
 static void testInterleavedFrames() {
     // The tail of frame 2 arrives after the head of frame 3: no loss.
     Reassembler r;
@@ -358,8 +693,13 @@ static void testNacksDoNotRaceSerialization() {
     r.collectNacks(g_now + 1'000, 0, nacks);
     CHECK(nacks.empty());
 
-    // Once the tail grace time has passed, the missing fragments are NACKed.
+    // Before the minimum tail grace time has passed, the missing tail is not
+    // NACKed even when fragments are paced several ms apart.
     r.collectNacks(g_now + 6'000, 0, nacks);
+    CHECK(nacks.empty());
+
+    // Once the tail grace time has passed, the missing fragments are NACKed.
+    r.collectNacks(g_now + 16'000, 0, nacks);
     CHECK(nacks.size() == 1);
     CHECK(nacks[0].bitmap.size() == 1 && nacks[0].bitmap[0] == 0x06);
 
@@ -695,11 +1035,273 @@ static void testAdaptiveController() {
 
     AdaptiveController q(cfg);
     const uint64_t before = q.bitrate();
-    q.update(Feedback{500, 1000, 0, 0, 100'000, 260'000}, now);
+    const AdaptiveUpdate queueDecision = q.update(Feedback{500, 1000, 0, 0, 100'000, 260'000}, now);
+    CHECK(queueDecision.sampled && queueDecision.congested && queueDecision.severe);
+    CHECK(queueDecision.queueing && queueDecision.severeQueueing && !queueDecision.repeatedFrameLoss);
+    CHECK(queueDecision.bitrateChanged && queueDecision.fpsChanged);
+    CHECK(queueDecision.oldBitrate == before && queueDecision.bitrate == q.bitrate());
     CHECK(q.bitrate() < before);  // queueing latency alone is congestion
     const uint64_t reduced = q.bitrate();
     q.update(Feedback{500, 0, 0, 0, 100'000, 500'000}, now + 500'000);
     CHECK(q.bitrate() == reduced);  // too little traffic: static screen, hold
+
+    // Pure high RTT is not congestion when the latency matches one-way RTT.
+    AdaptiveController high(cfg);
+    uint64_t highNow = 30'000'000;
+    const Feedback highRttClean{500, 1000, 0, 0, 300'000, 150'000};
+    for (int i = 0; i < 4; ++i)
+        high.update(highRttClean, highNow += 500'000);
+    CHECK(high.bitrate() > 8'000'000);
+    CHECK(high.fps() == 144);
+    // Queueing on top of the same high RTT still reduces the target.
+    const uint64_t highBefore = high.bitrate();
+    high.update(Feedback{500, 1000, 0, 0, 300'000, 270'000}, highNow += 500'000);
+    CHECK(high.bitrate() < highBefore);
+    // Explicit loss above the congestion threshold is still a signal on a
+    // high-RTT path whose latency matches the measured one-way delay.
+    AdaptiveController highLoss(cfg);
+    highLoss.update(Feedback{500, 900, 100, 0, 300'000, 150'000}, highNow + 500'000);
+    CHECK(highLoss.bitrate() < 8'000'000);
+}
+
+static void testHostEncodeOverloadController() {
+    HostEncodeOverloadConfig cfg;
+    cfg.maxFps = 144;
+    cfg.minFps = 30;
+    constexpr uint64_t windowUs = 500'000;
+
+    const auto makeSample = [](uint64_t window, int fps, uint32_t frames, uint32_t encoded, uint32_t poolMisses,
+                               uint64_t convertAvgUs, uint64_t submitAvgUs, uint64_t latencyAvgUs,
+                               uint64_t senderBackpressureUs = 0, uint64_t encoderSaturationUs = 0) {
+        HostEncodeLoadSample s;
+        s.windowUs = window;
+        s.targetFps = fps;
+        s.submittedFrames = frames;
+        s.encodedFrames = encoded;
+        s.poolMisses = poolMisses;
+        s.convertUs = convertAvgUs * frames;
+        s.submitUs = submitAvgUs * frames;
+        s.encodeLatencyUs = latencyAvgUs * encoded;
+        s.senderBackpressureUs = senderBackpressureUs;
+        s.encoderSaturationUs = encoderSaturationUs;
+        return s;
+    };
+    const auto active = [&](int fps, uint64_t latencyAvgUs, uint64_t senderBackpressureUs = 0,
+                            uint64_t encoderSaturationUs = 0) {
+        const uint32_t frames = static_cast<uint32_t>(fps * windowUs / 1'000'000);
+        return makeSample(windowUs, fps, frames, frames, 0, 100, 200, latencyAvgUs, senderBackpressureUs,
+                          encoderSaturationUs);
+    };
+
+    // A healthy active stream never caps, and short jitter must not accumulate.
+    {
+        HostEncodeOverloadController c(cfg);
+        for (int i = 0; i < 10; ++i) {
+            const auto u = c.observe(active(144, 8'000), 144);
+            CHECK(!u.changed && !u.overloaded && u.fpsCap == 0 && u.effectiveFps == 144);
+            CHECK(u.window == HostEncodeWindowVerdict::RecoverySafe);
+        }
+        for (int burst = 0; burst < 4; ++burst) {
+            CHECK(!c.observe(active(144, 60'000), 144).changed);
+            CHECK(!c.observe(active(144, 60'000), 144).changed);
+            CHECK(!c.observe(active(144, 8'000), 144).changed);
+        }
+        CHECK(!c.overloaded() && c.fpsCap() == 0);
+    }
+
+    // Sustained overload steps down the shared FPS ladder; sustained recovery
+    // steps back up with hysteresis and clears the cap back to the base target.
+    {
+        HostEncodeOverloadController c(cfg);
+        CHECK(!c.observe(active(144, 60'000), 144).changed);
+        CHECK(!c.observe(active(144, 60'000), 144).changed);
+        const auto step1 = c.observe(active(144, 60'000), 144);
+        CHECK(step1.changed && step1.overloadChanged && step1.capChanged);
+        CHECK(step1.overloaded && step1.fpsCap == 120 && step1.effectiveFps == 120);
+        CHECK(step1.window == HostEncodeWindowVerdict::Overload);
+        CHECK(c.applyFps(144) == 120 && c.applyFps(90) == 90 && c.applyFps(0) == 0);
+
+        CHECK(!c.observe(active(120, 60'000), 144).changed);
+        CHECK(!c.observe(active(120, 60'000), 144).changed);
+        const auto step2 = c.observe(active(120, 60'000), 144);
+        CHECK(step2.changed && !step2.overloadChanged && step2.capChanged);
+        CHECK(step2.overloaded && step2.fpsCap == 90 && step2.effectiveFps == 90);
+
+        for (int i = 0; i < 3; ++i) {
+            const auto u = c.observe(active(90, 8'000), 144);
+            CHECK(!u.changed && u.overloaded && u.fpsCap == 90 && u.effectiveFps == 90);
+            CHECK(u.window == HostEncodeWindowVerdict::RecoverySafe);
+        }
+        const auto up1 = c.observe(active(90, 8'000), 144);
+        CHECK(up1.changed && !up1.overloadChanged && up1.capChanged);
+        CHECK(up1.overloaded && up1.fpsCap == 120 && up1.effectiveFps == 120);
+
+        // A neutral window (not overloaded, not comfortably safe) breaks the
+        // recovery streak without dropping the active cap.
+        for (int i = 0; i < 3; ++i)
+            CHECK(!c.observe(active(120, 8'000), 144).changed);
+        const auto neutral = c.observe(active(120, 25'000), 144);
+        CHECK(!neutral.changed && neutral.overloaded && neutral.fpsCap == 120);
+        CHECK(neutral.window == HostEncodeWindowVerdict::Neutral);
+        for (int i = 0; i < 3; ++i) {
+            const auto u = c.observe(active(120, 8'000), 144);
+            CHECK(!u.changed && u.overloaded && u.fpsCap == 120);
+        }
+        const auto up2 = c.observe(active(120, 8'000), 144);
+        CHECK(up2.changed && up2.overloadChanged && up2.capChanged);
+        CHECK(!up2.overloaded && up2.fpsCap == 0 && up2.effectiveFps == 144);
+    }
+
+    // Slow convert/submit calls are genuine host encode work and can trigger
+    // even when capture-to-encoded latency is still short.
+    {
+        HostEncodeOverloadController submit(cfg);
+        const auto slowSubmit = makeSample(windowUs, 144, 72, 72, 0, 100, 10'000, 8'000);
+        CHECK(!submit.observe(slowSubmit, 144).changed);
+        CHECK(!submit.observe(slowSubmit, 144).changed);
+        CHECK(submit.observe(slowSubmit, 144).fpsCap == 120);
+
+        HostEncodeOverloadController convert(cfg);
+        const auto slowConvert = makeSample(windowUs, 144, 72, 72, 0, 10'000, 100, 8'000);
+        CHECK(!convert.observe(slowConvert, 144).changed);
+        CHECK(!convert.observe(slowConvert, 144).changed);
+        CHECK(convert.observe(slowConvert, 144).fpsCap == 120);
+    }
+
+    // Encoder texture pool misses (including a stuck encoder with no output)
+    // are overload.
+    {
+        HostEncodeOverloadController pool(cfg);
+        const auto miss = makeSample(windowUs, 144, 36, 0, 36, 100, 200, 0);
+        CHECK(!pool.observe(miss, 144).changed);
+        CHECK(!pool.observe(miss, 144).changed);
+        const auto hit = pool.observe(miss, 144);
+        CHECK(hit.overloaded && hit.fpsCap == 120);
+    }
+
+    // Sustained sender-only backpressure blocks both overload and recovery
+    // evidence, even if the synthetic encode latency looks high. A small
+    // occasional sender stall does not block a healthy recovery.
+    {
+        HostEncodeOverloadController net(cfg);
+        const auto senderOnly = active(144, 60'000, 300'000, 0);
+        for (int i = 0; i < 10; ++i) {
+            const auto u = net.observe(senderOnly, 144);
+            CHECK(!u.changed && !u.overloaded && net.fpsCap() == 0);
+            CHECK(u.window == HostEncodeWindowVerdict::SenderBackpressure);
+        }
+        // High per-frame cost at only 10 fps is a starved/static source, not
+        // sustained encoding overload at the requested 144 fps.
+        const auto sparse = makeSample(windowUs, 144, 10, 10, 0, 100, 200, 200'000);
+        for (int i = 0; i < 10; ++i) {
+            const auto u = net.observe(sparse, 144);
+            CHECK(!u.changed && !u.overloaded && net.fpsCap() == 0);
+        }
+
+        HostEncodeOverloadController held(cfg);
+        for (int i = 0; i < 3; ++i)
+            held.observe(active(144, 60'000), 144);
+        CHECK(held.overloaded() && held.fpsCap() == 120);
+        const auto staticFrame = makeSample(windowUs, 120, 1, 1, 0, 100, 200, 200'000);
+        for (int i = 0; i < 6; ++i) {
+            const auto u = held.observe(staticFrame, 144);
+            CHECK(!u.changed && held.overloaded() && held.fpsCap() == 120);
+        }
+        const auto sustainedSender = active(120, 8'000, 300'000, 0);
+        for (int i = 0; i < 6; ++i) {
+            const auto u = held.observe(sustainedSender, 144);
+            CHECK(!u.changed && held.overloaded() && held.fpsCap() == 120);
+            CHECK(u.window == HostEncodeWindowVerdict::SenderBackpressure);
+        }
+        const auto smallSenderStall = active(120, 8'000, 20'000, 0);
+        for (int i = 0; i < 3; ++i) {
+            const auto u = held.observe(smallSenderStall, 144);
+            CHECK(!u.changed && held.overloaded() && held.fpsCap() == 120);
+            CHECK(u.window == HostEncodeWindowVerdict::RecoverySafe);
+        }
+        const auto recovered = held.observe(smallSenderStall, 144);
+        CHECK(recovered.changed && recovered.overloadChanged && recovered.capChanged);
+        CHECK(!recovered.overloaded && recovered.fpsCap == 0 && recovered.effectiveFps == 144);
+    }
+
+    // Encoder-only saturation is real host overload evidence, not sender
+    // backpressure. Mixed sender+encoder stalls stay conservative and hold.
+    {
+        HostEncodeOverloadController enc(cfg);
+        const auto encoderOnly = active(144, 8'000, 0, 200'000);
+        CHECK(!enc.observe(encoderOnly, 144).changed);
+        CHECK(!enc.observe(encoderOnly, 144).changed);
+        const auto hit = enc.observe(encoderOnly, 144);
+        CHECK(hit.changed && hit.overloadChanged && hit.capChanged);
+        CHECK(hit.overloaded && hit.fpsCap == 120);
+        CHECK(hit.window == HostEncodeWindowVerdict::EncoderSaturation);
+
+        HostEncodeOverloadController mixed(cfg);
+        const auto bothBlocked = active(144, 60'000, 300'000, 200'000);
+        for (int i = 0; i < 10; ++i) {
+            const auto u = mixed.observe(bothBlocked, 144);
+            CHECK(!u.changed && !u.overloaded && mixed.fpsCap() == 0);
+            CHECK(u.window == HostEncodeWindowVerdict::MixedBackpressure);
+        }
+    }
+
+    // At the minimum fps ceiling there is no lower step; the overloaded state
+    // is still observable and clears after sustained healthy windows.
+    {
+        HostEncodeOverloadController c(cfg);
+        const auto bad30 = active(30, 120'000);
+        CHECK(!c.observe(bad30, 30).changed);
+        CHECK(!c.observe(bad30, 30).changed);
+        const auto hit = c.observe(bad30, 30);
+        CHECK(hit.changed && hit.overloadChanged && hit.overloaded);
+        CHECK(hit.fpsCap == 0 && hit.effectiveFps == 30);
+        const auto clean = active(30, 10'000);
+        for (int i = 0; i < 3; ++i) {
+            const auto u = c.observe(clean, 30);
+            CHECK(!u.changed && u.overloaded && u.fpsCap == 0);
+        }
+        const auto cleared = c.observe(clean, 30);
+        CHECK(cleared.changed && cleared.overloadChanged && !cleared.overloaded);
+        CHECK(cleared.fpsCap == 0 && cleared.effectiveFps == 30);
+    }
+
+    // Dynamic base cap interaction: when the client/plan lowers the requested
+    // base below the temporary cap, the redundant cap clears; recovery then
+    // clears overload, and a later base increase starts with fresh streaks.
+    {
+        HostEncodeOverloadController c(cfg);
+        for (int i = 0; i < 3; ++i)
+            c.observe(active(144, 60'000), 144);
+        CHECK(c.overloaded() && c.fpsCap() == 120);
+        const auto lowered = c.observe(active(90, 8'000), 90);
+        CHECK(lowered.changed && lowered.capChanged && !lowered.overloadChanged);
+        CHECK(lowered.overloaded && lowered.fpsCap == 0 && lowered.effectiveFps == 90);
+        CHECK(c.applyFps(144) == 144 && c.applyFps(90) == 90);
+        for (int i = 0; i < 2; ++i) {
+            const auto u = c.observe(active(90, 8'000), 90);
+            CHECK(!u.changed && u.overloaded && u.fpsCap == 0);
+        }
+        const auto cleared = c.observe(active(90, 8'000), 90);
+        CHECK(cleared.changed && cleared.overloadChanged && !cleared.overloaded && cleared.fpsCap == 0);
+        CHECK(!c.observe(active(144, 60'000), 144).changed);
+        CHECK(!c.observe(active(144, 60'000), 144).changed);
+        const auto again = c.observe(active(144, 60'000), 144);
+        CHECK(again.changed && again.overloaded && again.fpsCap == 120);
+    }
+
+    // Session/encoder lifecycle reset clears the cap and in-progress streaks.
+    {
+        HostEncodeOverloadController c(cfg);
+        for (int i = 0; i < 3; ++i)
+            c.observe(active(144, 60'000), 144);
+        CHECK(c.overloaded() && c.fpsCap() == 120);
+        c.reset();
+        CHECK(!c.overloaded() && c.fpsCap() == 0 && c.applyFps(144) == 144);
+        CHECK(!c.observe(active(144, 60'000), 144).changed);
+        CHECK(!c.observe(active(144, 60'000), 144).changed);
+        const auto again = c.observe(active(144, 60'000), 144);
+        CHECK(again.changed && again.overloaded && again.fpsCap == 120);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3177,7 +3779,7 @@ static void testNackBitmapBoundaries() {
     requests.clear();
     for (int i : {8, 7, 0, 15, 15})
         feed(rx, pk[i], out);
-    rx.collectNacks(g_now + 6000, 0, requests);
+    rx.collectNacks(g_now + 16'000, 0, requests);
     CHECK(requests.size() == 1 && requests[0].bitmap == Datagram({0, 0, 6}));
     feed(rx, pk[18], out);
     feed(rx, pk[17], out);
@@ -3952,6 +4554,11 @@ int main() {
     testDeadlineLossAndNacks();
     testLostVideoRepairGetsAnotherRoundTrip();
     testHighFpsVideoKeepsFramesDuringRepair();
+    testRepairDeadlineAndConfirmedLoss();
+    testSlowKeyFrameSurvivesSpeculativeDeadline();
+    testExpireUsesPacerAwareStallBudget();
+    testParityOnlyNackAndDeadline();
+    testParityRecoveryProgressAndDuplicate();
     testInterleavedFrames();
     testNacksDoNotRaceSerialization();
     testRejectsMalformed();
@@ -3970,6 +4577,7 @@ int main() {
     testNackBitmapBoundaries();
     testCursorRoundTrip();
     testAdaptiveController();
+    testHostEncodeOverloadController();
     testUdpLoopback();
     testUvSocket();
     testReliableSimpleRoundTrip();

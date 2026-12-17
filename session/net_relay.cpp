@@ -36,7 +36,7 @@ void StreamClient::NetSession::pumpNatProbe(uint64_t now) {
         natProbe.sendDue(now, [&](const Endpoint& to, std::span<const uint8_t> data) { client.sock_.send(to, data); });
     if (natProbe.done() && !natTypeLogged) {
         natTypeLogged = true;
-        remoteflash::log::info("client: nat type: %s\n", natTypeName(natProbe.type()));
+        remoteflash::log::info("event=nat_probe result=%s\n", clientDiagToken(natTypeName(natProbe.type())).c_str());
     }
 }
 

@@ -154,6 +154,11 @@ public sealed partial class SessionViewModel : ObservableObject
     private string _hudLocalSummary = "";
     private string _hudRemoteSummary = "";
     private string _hudSystemSummary = "";
+    private readonly SessionOverloadControl _overload = new();
+    private string _overloadNotice = "";
+    // Test seam: avoids creating a native session when exercising quality
+    // decisions in managed tests.
+    internal Action<MediaQualityConfig>? MediaConfigApplyOverride { get; set; }
 
     [ObservableProperty] private SessionRuntimeDetails _runtimeDetails = SessionRuntimeDetails.Empty;
 
@@ -457,6 +462,7 @@ public sealed partial class SessionViewModel : ObservableObject
             HostLimits = null;
             LatencyText = "";
             ResetHudMetrics();
+            ResetOverload();
         }
         OnPropertyChanged(nameof(HudState));
     }
@@ -474,9 +480,11 @@ public sealed partial class SessionViewModel : ObservableObject
 
     private MediaQualityConfig _customQuality;
 
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(HudToggleText))]
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HudToggleText)),
+     NotifyPropertyChangedFor(nameof(ShowOverloadNoticeInBar))]
     private bool _showHud = true;
 
+    public bool ShowOverloadNoticeInBar => !ShowHud && _overloadNotice.Length > 0;
     public bool IsCustomQuality => SelectedQuality == SessionQuality.CustomIndex;
     public bool IsPresetDataSaver => SelectedQuality == 0;
     public bool IsPresetBalanced => SelectedQuality == 1;
@@ -520,7 +528,8 @@ public sealed partial class SessionViewModel : ObservableObject
         _hudHostSummary,
         _hudLocalSummary,
         _hudRemoteSummary,
-        _hudSystemSummary);
+        _hudSystemSummary,
+        _overloadNotice);
 
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HudState))] private int _videoWidth;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HudState))] private int _videoHeight;
@@ -738,6 +747,8 @@ public sealed partial class SessionViewModel : ObservableObject
         OnPropertyChanged(nameof(RestrictionText));
         if (_suppressQualitySync)
             return;
+        // A manual choice replaces any temporary automatic ceiling.
+        ResetOverload();
         SaveSessionOptions();
         if (InSession)
             ApplyQuality();
@@ -764,9 +775,80 @@ public sealed partial class SessionViewModel : ObservableObject
 
     private void ApplyQuality()
     {
-        var cfg = Throttled && HostLimits is { } limits
-            ? limits.Apply(new MediaQualityConfig(1, 5, -1, -1)) : ResolveCurrentQuality();
+        MediaQualityConfig cfg;
+        if (Throttled)
+        {
+            ResetOverload();
+            cfg = HostLimits is { } limits
+                ? limits.Apply(new MediaQualityConfig(1, 5, -1, -1)) : ResolveCurrentQuality();
+        }
+        else
+        {
+            cfg = _overload.ResolveConfig(ResolveCurrentQuality(), HostLimits);
+        }
+        ApplySessionConfig(cfg);
+    }
+
+    private void ApplySessionConfig(MediaQualityConfig cfg)
+    {
+        if (MediaConfigApplyOverride is { } apply)
+        {
+            apply(cfg);
+            return;
+        }
         Session.SetConfig(cfg.BitrateMbps, cfg.Fps, cfg.Codec, cfg.Chroma);
+    }
+
+    private void ResetOverload()
+    {
+        _overload.Reset();
+        UpdateOverloadNotice();
+    }
+
+    private void UpdateOverloadNotice()
+    {
+        var notice = "";
+        if (_overload.ShowNotice)
+            notice = _overload.AppliedFpsCap is { } fps
+                ? Strings.Format(Strings.ClientDecodeSlowLimited, fps)
+                : Strings.ClientDecodeSlow;
+        if (_overloadNotice == notice)
+            return;
+        _overloadNotice = notice;
+        OnPropertyChanged(nameof(HudState));
+        OnPropertyChanged(nameof(ShowOverloadNoticeInBar));
+    }
+
+    internal ClientOverloadUpdate ObserveClientOverload(ClientDecodeSample sample)
+    {
+        // On Android DecodeMs spans MediaCodec feed-to-output pipeline latency
+        // rather than a direct decode call, so a budget comparison is not a
+        // reliable local-overload signal there; only act where it is.
+        if (Main.IsAndroid || !SessionConnected || Throttled || HostLimits is not { } limits)
+            return default;
+        var update = _overload.Observe(sample, ResolveCurrentQuality(), limits);
+        if (!update.Changed)
+            return update;
+        UpdateOverloadNotice();
+        if (update.ConfigChanged || update.OverloadChanged)
+            ApplyQuality();
+        if (update.OverloadChanged)
+        {
+            if (update.Overloaded)
+                ClientLog.Info("client_decode_overload",
+                    ("decoded_fps", sample.DecodedFps.ToString(CultureInfo.InvariantCulture)),
+                    ("decode_ms", sample.DecodeMs.ToString("F1", CultureInfo.InvariantCulture)),
+                    ("fps_cap", update.FpsCap?.ToString(CultureInfo.InvariantCulture) ?? ""),
+                    ("applied_fps", update.AppliedFpsCap?.ToString(CultureInfo.InvariantCulture) ?? ""));
+            else
+                ClientLog.Info("client_decode_recovered");
+        }
+        else if (update.ConfigChanged && update.Overloaded && update.AppliedFpsCap is { } stepped)
+        {
+            ClientLog.Info("client_decode_fps_step",
+                ("applied_fps", stepped.ToString(CultureInfo.InvariantCulture)));
+        }
+        return update;
     }
 
     [RelayCommand]
@@ -955,6 +1037,7 @@ public sealed partial class SessionViewModel : ObservableObject
         ResetReconnectState();
         ResetConnectLogging();
         Main.Preferences.SaveSettings();
+        ResetOverload();
         ApplyQuality();
 
         ClientLog.Info("connect_start",
@@ -1375,6 +1458,7 @@ public sealed partial class SessionViewModel : ObservableObject
         MediaLimits? limits = Session.TryGetMediaInfo(out var codecs, out var chroma, out var fps, out _,
             out var kbps, out var options) ? new MediaLimits(codecs, chroma, fps, kbps, options) : null;
         if (HostLimits == limits) return;
+        ResetOverload();
         HostLimits = limits;
         ApplyQuality();
         OnPropertyChanged(nameof(HudState));
@@ -1463,6 +1547,8 @@ public sealed partial class SessionViewModel : ObservableObject
         _hudRemoteSummary = SessionHudState.FormatRemoteSummary(runtime, s.PathKind);
         _hudSystemSummary = SessionHudState.FormatSystemSummary(runtime);
         StatsText += "\n" + _hudSystemSummary;
+        if (SessionConnected && !Throttled)
+            ObserveClientOverload(new ClientDecodeSample(s.DecodedFps, s.DecodeMs));
         OnPropertyChanged(nameof(HudState));
 
         if (Session.TryGetFileProgress(out var done, out var total, out var queued))
@@ -1533,6 +1619,7 @@ public sealed partial class SessionViewModel : ObservableObject
             RemotePointer = null;
             StatsText = "";
             ResetHudMetrics();
+            ResetOverload();
             WatchMode = false;
             ResetConnectMode();
             Session.SetKeyboardCapture(false);

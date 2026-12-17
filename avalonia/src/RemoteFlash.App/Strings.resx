@@ -1891,4 +1891,6 @@ RTT {3} ms · {4} · quality {5}/1000 · loss {6:F1}%
   <data name="QrCodeNoResult" xml:space="preserve"><value>No QR code was found in the selected image.</value></data>
   <data name="QrCodeInvalidLink" xml:space="preserve"><value>The QR code is not a remoteflash share link or registration link.</value></data>
   <data name="RegistrationLinkReady" xml:space="preserve"><value>Registration link filled in. Review it and press Join server.</value></data>
+  <data name="ClientDecodeSlow" xml:space="preserve"><value>Local decoding is slow; the picture may stutter.</value></data>
+  <data name="ClientDecodeSlowLimited" xml:space="preserve"><value>Local decoding is slow. Frame rate is temporarily limited to {0} fps; your quality preset is kept and restored automatically when it recovers.</value></data>
 </root>

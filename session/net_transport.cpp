@@ -99,8 +99,8 @@ void StreamClient::NetSession::killCandidate(Candidate& c) {
         return;
     if (&c == hostKeyPending)
         clearHostKeyPending("candidate dropped");
-    remoteflash::log::info("client: dropping %s candidate %llu\n", c.kind == Xport::Tcp ? "tcp" : "udp",
-                           static_cast<unsigned long long>(c.id));
+    remoteflash::log::info("event=candidate_dropped path=%s candidate=%llu\n",
+                           clientPathToken(c.kind == Xport::Tcp, c.direct), static_cast<unsigned long long>(c.id));
     c.drop = true;
     if (&c == pending)
         pending = nullptr;
@@ -143,7 +143,21 @@ void StreamClient::NetSession::handleNetworkChange(uint64_t now) {
     if (const uint64_t gen = client.netChangeGeneration_.load(); gen != netChangeSeen) {
         netChangeSeen = gen;
         netSuspectUntilUs = now + 4'000'000;
-        remoteflash::log::info("client: network change reported, re-probing every path\n");
+        size_t liveCandidates = 0;
+        for (const auto& cand : cands)
+            if (!cand->drop)
+                ++liveCandidates;
+        remoteflash::log::info(
+            "event=network_change_observed gen=%llu action=reprobe_paths live_candidates=%zu suspect_window_ms=4000 "
+            "active_path=%s active_candidate=%llu active_rtt_ms=%.1f active_srtt_ms=%.1f active_jitter_ms=%.1f "
+            "active_loss_permille=%u active_score=%d\n",
+            static_cast<unsigned long long>(gen), liveCandidates,
+            clientPathToken(active ? active->kind == Xport::Tcp : false, active ? active->direct : false),
+            static_cast<unsigned long long>(active ? active->id : 0),
+            active ? static_cast<double>(std::max<int64_t>(0, client.stats.rttUs.load())) / 1000.0 : 0.0,
+            active ? static_cast<double>(active->quality.srttUs()) / 1000.0 : 0.0,
+            active ? static_cast<double>(active->quality.jitterUs()) / 1000.0 : 0.0,
+            active ? active->quality.lossPermille() : 0, active ? active->quality.score() : 0);
         if (client.relayEnabled_ && !udpPathDead)
             natProbe.start(masterUdp, now);
         // Force a Hello/Ping/Bind from the new source immediately. The paths
@@ -191,11 +205,16 @@ void StreamClient::NetSession::pumpCandidates(uint64_t now) {
         const bool activeNoPong =
             &c == active && c.proofed && now - c.lastPongUs > (now < netSuspectUntilUs ? 2'000'000 : kHeartbeatLossUs);
         if (activeSilent || activeNoPong) {
-            remoteflash::log::warn(
-                "client: %s for %llu ms, looking for a standby path\n",
-                activeSilent ? "no authenticated traffic" : "no heartbeat reply",
-                static_cast<unsigned long long>(((activeSilent ? now - c.lastValidUs : now - c.lastPongUs)) / 1000));
             Candidate* standby = bestStandby(now);
+            remoteflash::log::warn(
+                "event=path_unhealthy path=%s candidate=%llu reason=%s elapsed_ms=%llu rtt_ms=%.1f srtt_ms=%.1f "
+                "jitter_ms=%.1f loss_permille=%u quality_score=%d action=%s\n",
+                clientPathToken(c.kind == Xport::Tcp, c.direct), static_cast<unsigned long long>(c.id),
+                activeSilent ? "no_authenticated_traffic" : "no_heartbeat_reply",
+                static_cast<unsigned long long>(((activeSilent ? now - c.lastValidUs : now - c.lastPongUs)) / 1000),
+                static_cast<double>(std::max<int64_t>(0, client.stats.rttUs.load())) / 1000.0,
+                static_cast<double>(c.quality.srttUs()) / 1000.0, static_cast<double>(c.quality.jitterUs()) / 1000.0,
+                c.quality.lossPermille(), c.quality.score(), standby ? "switch_standby" : "discover_new_path");
             if (standby) {
                 // Move the session with SwitchPath: the host releases the old
                 // slot immediately even if the old path is only half-dead.
@@ -254,6 +273,7 @@ void StreamClient::NetSession::pumpCandidates(uint64_t now) {
             if (needKey && (&c == active || (&c == pending && c.ch.encrypted))) {
                 h.flags |= kHelloRequestKeyFrame;
                 lastKeyReqSentUs = now;
+                ++diagKeyRequests;
             }
             sendHello(c, h);
             if (c.kind == Xport::Udp && c.relay && c.binding && c.bindEp && now - c.lastBindUs >= 2'000'000) {
@@ -476,8 +496,8 @@ void StreamClient::NetSession::dispatchControlRecord(Candidate& c, const uint8_t
         c.validSinceKeys = false;
         c.lastValidUs = nowUs();
         c.ch.resetStreams();
-        remoteflash::log::info("client: encrypted channel up on candidate %llu\n",
-                               static_cast<unsigned long long>(c.id));
+        remoteflash::log::info("event=channel_encrypted path=%s candidate=%llu\n",
+                               clientPathToken(c.kind == Xport::Tcp, c.direct), static_cast<unsigned long long>(c.id));
         return;
     }
 
@@ -515,9 +535,12 @@ void StreamClient::NetSession::dispatchControlRecord(Candidate& c, const uint8_t
             client.clockOffsetUs_ = static_cast<int64_t>(p.hostTsUs) - static_cast<int64_t>(p.clientTsUs + rtt / 2);
         if (!c.proofed) {
             c.proofed = true;
-            remoteflash::log::info("client: bidirectional proof on candidate %llu (%s)\n",
-                                   static_cast<unsigned long long>(c.id),
-                                   c.kind == Xport::Tcp ? "tcp" : (c.direct ? "direct udp" : "relay udp"));
+            remoteflash::log::info(
+                "event=path_proved path=%s candidate=%llu rtt_ms=%.1f srtt_ms=%.1f jitter_ms=%.1f "
+                "loss_permille=%u quality_score=%d\n",
+                clientPathToken(c.kind == Xport::Tcp, c.direct), static_cast<unsigned long long>(c.id),
+                static_cast<double>(rtt) / 1000.0, static_cast<double>(c.quality.srttUs()) / 1000.0,
+                static_cast<double>(c.quality.jitterUs()) / 1000.0, c.quality.lossPermille(), c.quality.score());
             if (!pending && !active)
                 pending = &c;
         }
@@ -530,7 +553,9 @@ void StreamClient::NetSession::dispatchControlRecord(Candidate& c, const uint8_t
         if (!r.ok())
             break;
         if (&c == active || (bye.disconnectedByHost && !active && &c == pending)) {
-            remoteflash::log::info("client: host closed the session\n");
+            remoteflash::log::info("event=host_bye disconnected_by_host=%d path=%s candidate=%llu\n",
+                                   bye.disconnectedByHost ? 1 : 0, clientPathToken(c.kind == Xport::Tcp, c.direct),
+                                   static_cast<unsigned long long>(c.id));
             if (bye.disconnectedByHost)
                 client.stats.failReason = kSessionFailDisconnectedByHost;
             if (managed() || bye.disconnectedByHost)

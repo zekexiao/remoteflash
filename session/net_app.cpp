@@ -31,7 +31,193 @@ constexpr size_t kFileInFlightBudget = 6;
 // Chunks of a single upload in flight at a time: one upload must not eat
 // the whole window while other transfers wait.
 constexpr size_t kUploadInFlight = 2;
+// Bounded native network diagnostics: emit state transitions immediately with
+// at most one summary per second, and while an abnormal burst continues emit a
+// bounded summary every five seconds. Healthy steady state stays quiet.
+constexpr uint64_t kNetDiagMinGapUs = 1'000'000;
+constexpr uint64_t kNetDiagPeriodicUs = 5'000'000;
 }  // namespace
+
+void StreamClient::NetSession::resetNetworkDiagnostics(uint64_t now) {
+    diagLastSummaryUs = now;
+    diagLastNacks = client.stats.nacksSent.load(std::memory_order_relaxed);
+    diagLastBacklogDrops = client.stats.backlogDrops.load(std::memory_order_relaxed);
+    diagLastKeyRequests = diagKeyRequests;
+    diagLastQualityBand = -1;
+    diagLastLossBand = 0;
+    diagLastBacklogBand = 0;
+    diagLastLatencyBand = 0;
+    diagHasSample = false;
+    diagWasAbnormal = false;
+    diagPending = false;
+    diagSuppressed = 0;
+    diagHasConfig = false;
+    diagLastConfigBitrateMbps = 0;
+    diagLastConfigFps = 0;
+    diagLastConfigCodec = kMediaCodecAuto;
+    diagLastConfigChroma = kMediaChromaAuto;
+}
+
+void StreamClient::NetSession::logNetworkDiagnostics(uint64_t now, const Feedback& f) {
+    if (!active)
+        return;
+    Candidate& c = *active;
+    const uint64_t nacksNow = client.stats.nacksSent.load(std::memory_order_relaxed);
+    const uint64_t backlogDropsNow = client.stats.backlogDrops.load(std::memory_order_relaxed);
+    const uint64_t nacksDelta = nacksNow >= diagLastNacks ? nacksNow - diagLastNacks : 0;
+    const uint64_t backlogDropsDelta =
+        backlogDropsNow >= diagLastBacklogDrops ? backlogDropsNow - diagLastBacklogDrops : 0;
+    const uint64_t keyReqDelta = diagKeyRequests >= diagLastKeyRequests ? diagKeyRequests - diagLastKeyRequests : 0;
+    size_t queueFrames = 0;
+    {
+        std::lock_guard lk(client.queueMutex_);
+        queueFrames = client.queue_.size();
+    }
+    uint32_t hostMaxMbps = 0;
+    uint16_t hostMaxFps = 0;
+    {
+        std::lock_guard lk(client.mediaMutex_);
+        if (client.mediaInfo_) {
+            hostMaxMbps = client.mediaInfo_->maxBitrateMbps;
+            hostMaxFps = client.mediaInfo_->maxFps;
+        }
+    }
+
+    const uint64_t total = static_cast<uint64_t>(f.packetsReceived) + f.packetsLost;
+    const uint32_t feedbackLossPermille =
+        total ? static_cast<uint32_t>(std::min<uint64_t>(1000, static_cast<uint64_t>(f.packetsLost) * 1000 / total))
+              : 0;
+    // Use the raw feedback window loss for the loss state; the path-quality
+    // estimate is logged separately as its own smoothed field.
+    const int lossBand = feedbackLossPermille >= 100  ? 3
+                         : feedbackLossPermille >= 40 ? 2
+                         : feedbackLossPermille >= 10 ? 1
+                                                      : 0;
+    const int score = c.quality.score();
+    const int qualityBand = c.quality.pongCount() == 0 ? 0 : score >= 800 ? 0 : score >= 600 ? 1 : score >= 300 ? 2 : 3;
+    const int backlogBand = backlogDropsDelta > 0 || queueFrames >= 6 ? 2 : queueFrames >= 2 ? 1 : 0;
+    const uint64_t basisRttUs = f.rttUs ? f.rttUs : c.quality.srttUs();
+    const int latencyBand = f.latencyUs != 0 && basisRttUs != 0 && f.latencyUs > basisRttUs / 2 + 80'000 ? 1 : 0;
+    const bool abnormal =
+        lossBand > 0 || f.framesLost > 0 || nacksDelta > 0 || backlogBand > 0 || latencyBand > 0 || keyReqDelta > 0;
+    const bool hasQualityIssue = qualityBand >= 2;
+    const uint64_t gap = now >= diagLastSummaryUs ? now - diagLastSummaryUs : 0;
+
+    bool due = false;
+    const char* trigger = "state_change";
+    if (!diagHasSample) {
+        diagHasSample = true;
+        if (abnormal || hasQualityIssue) {
+            due = true;
+            trigger = "initial";
+        } else {
+            diagLastQualityBand = qualityBand;
+            diagLastLossBand = lossBand;
+            diagLastBacklogBand = backlogBand;
+            diagLastLatencyBand = latencyBand;
+            diagWasAbnormal = abnormal;
+            diagLastSummaryUs = now;
+            diagLastNacks = nacksNow;
+            diagLastBacklogDrops = backlogDropsNow;
+            diagLastKeyRequests = diagKeyRequests;
+            return;
+        }
+    } else {
+        const bool bandChanged = qualityBand != diagLastQualityBand || lossBand != diagLastLossBand ||
+                                 backlogBand != diagLastBacklogBand || latencyBand != diagLastLatencyBand ||
+                                 abnormal != diagWasAbnormal;
+        const bool newRepair = (nacksDelta > 0 || keyReqDelta > 0 || f.framesLost > 0) && !diagWasAbnormal;
+        if (bandChanged || newRepair) {
+            if (gap >= kNetDiagMinGapUs) {
+                due = true;
+                trigger = "state_change";
+            } else {
+                diagPending = true;
+                ++diagSuppressed;
+            }
+        } else if (diagPending && gap >= kNetDiagMinGapUs) {
+            due = true;
+            trigger = "state_change";
+        } else if (abnormal && gap >= kNetDiagPeriodicUs) {
+            due = true;
+            trigger = "burst_summary";
+        }
+    }
+    if (!due)
+        return;
+
+    const char* qualityToken = qualityBand == 0   ? "good"
+                               : qualityBand == 1 ? "fair"
+                               : qualityBand == 2 ? "degraded"
+                                                  : "poor";
+    const char* lossToken = lossBand == 0 ? "clean" : lossBand == 1 ? "light" : lossBand == 2 ? "elevated" : "high";
+    const char* backlogToken = backlogBand == 0 ? "clean" : backlogBand == 1 ? "queue" : "backlog";
+    const char* latencyToken = latencyBand == 0 ? "normal" : "elevated";
+    const bool hardIssue = lossBand > 0 || f.framesLost > 0 || backlogBand > 0 || latencyBand > 0;
+    const char* stateToken = hardIssue         ? "degraded"
+                             : abnormal        ? "activity"
+                             : hasQualityIssue ? "quality_degraded"
+                                               : "clean";
+    std::string evidence;
+    const auto addEvidence = [&](const char* token) {
+        if (!evidence.empty())
+            evidence.push_back('+');
+        evidence += token;
+    };
+    if (lossBand >= 3)
+        addEvidence("feedback_loss_high");
+    else if (lossBand >= 2)
+        addEvidence("feedback_loss_elevated");
+    else if (lossBand >= 1)
+        addEvidence("feedback_loss_light");
+    if (f.framesLost > 0)
+        addEvidence("frame_loss");
+    if (nacksDelta > 0)
+        addEvidence("nack_repair");
+    if (keyReqDelta > 0)
+        addEvidence("keyframe_request");
+    if (backlogBand > 0)
+        addEvidence("rx_backlog");
+    if (backlogDropsDelta > 0)
+        addEvidence("backlog_drop");
+    if (latencyBand > 0)
+        addEvidence("e2e_latency_elevated");
+    if (hasQualityIssue)
+        addEvidence("path_quality_degraded");
+    if (evidence.empty())
+        evidence = abnormal ? "activity" : "clean";
+
+    const uint64_t spanMs =
+        diagLastSummaryUs && now >= diagLastSummaryUs ? (now - diagLastSummaryUs) / 1000 : f.windowMs;
+    remoteflash::log::info(
+        "event=client_net_summary state=%s reason=%s trigger=%s path=%s candidate=%llu window_ms=%u span_ms=%llu "
+        "fb_packets_rx=%u fb_packets_lost=%u fb_loss_permille=%u fb_frames_lost=%u fb_rtt_ms=%.1f "
+        "fb_e2e_capture_to_decoded_ms=%.1f rtt_ms=%.1f srtt_ms=%.1f jitter_ms=%.1f path_loss_permille=%u "
+        "quality_score=%d quality_state=%s loss_state=%s backlog_state=%s latency_state=%s rx_backlog_frames=%zu "
+        "backlog_drops=%llu nacks=%llu key_requests=%llu requested_bitrate_cap_mbps=%u requested_fps_cap=%d "
+        "host_max_bitrate_mbps=%u host_max_fps=%u suppressed=%u\n",
+        stateToken, evidence.c_str(), trigger, clientPathToken(c.kind == Xport::Tcp, c.direct),
+        static_cast<unsigned long long>(c.id), f.windowMs, static_cast<unsigned long long>(spanMs), f.packetsReceived,
+        f.packetsLost, feedbackLossPermille, f.framesLost, static_cast<double>(f.rttUs) / 1000.0,
+        static_cast<double>(f.latencyUs) / 1000.0, static_cast<double>(basisRttUs) / 1000.0,
+        static_cast<double>(c.quality.srttUs()) / 1000.0, static_cast<double>(c.quality.jitterUs()) / 1000.0,
+        c.quality.lossPermille(), score, qualityToken, lossToken, backlogToken, latencyToken, queueFrames,
+        static_cast<unsigned long long>(backlogDropsDelta), static_cast<unsigned long long>(nacksDelta),
+        static_cast<unsigned long long>(keyReqDelta), diagLastConfigBitrateMbps, diagLastConfigFps, hostMaxMbps,
+        static_cast<unsigned>(hostMaxFps), diagSuppressed);
+
+    diagLastSummaryUs = now;
+    diagLastQualityBand = qualityBand;
+    diagLastLossBand = lossBand;
+    diagLastBacklogBand = backlogBand;
+    diagLastLatencyBand = latencyBand;
+    diagWasAbnormal = abnormal;
+    diagPending = false;
+    diagSuppressed = 0;
+    diagLastNacks = nacksNow;
+    diagLastBacklogDrops = backlogDropsNow;
+    diagLastKeyRequests = diagKeyRequests;
+}
 
 bool StreamClient::NetSession::Transfer::applyResume(const FileResumeMsg& resume, uint64_t now) {
     if (resumeReceived)
@@ -424,14 +610,12 @@ void StreamClient::NetSession::dispatchReliable(Candidate& c, std::vector<uint8_
         }
         if (policyChanged)
             updateEffective();
-        std::string codecs;
-        if (info.codecCaps & kCodecCapHevc)
-            codecs += "hevc ";
-        if (info.codecCaps & kCodecCapH264)
-            codecs += "h264";
-        remoteflash::log::info("client: host media [%s], max %u fps, %u Mbps ceiling, chroma caps 0x%x\n",
-                               codecs.c_str(), static_cast<unsigned>(info.maxFps),
-                               static_cast<unsigned>(info.maxBitrateMbps), static_cast<unsigned>(info.chromaCaps));
+        remoteflash::log::info(
+            "event=host_media_limits max_fps=%u max_bitrate_mbps=%u max_video_kbps=%u codec_caps=0x%x "
+            "chroma_caps=0x%x policy_options=0x%x\n",
+            static_cast<unsigned>(info.maxFps), static_cast<unsigned>(info.maxBitrateMbps), info.maxVideoKbps,
+            static_cast<unsigned>(info.codecCaps), static_cast<unsigned>(info.chromaCaps),
+            static_cast<unsigned>(info.policyOptions));
         break;
     }
     case ReliableApp::HostStatus: {
@@ -570,6 +754,32 @@ void StreamClient::NetSession::pumpActiveSession(uint64_t now) {
             if (n) {
                 configPending = std::vector<uint8_t>(m, m + n);
                 configPendingGeneration = gen;
+                const bool changed = !diagHasConfig || mbps != diagLastConfigBitrateMbps || fps != diagLastConfigFps ||
+                                     codec != diagLastConfigCodec || chroma != diagLastConfigChroma;
+                if (changed) {
+                    uint32_t hostMaxMbps = 0;
+                    uint16_t hostMaxFps = 0;
+                    {
+                        std::lock_guard lk(client.mediaMutex_);
+                        if (client.mediaInfo_) {
+                            hostMaxMbps = client.mediaInfo_->maxBitrateMbps;
+                            hostMaxFps = client.mediaInfo_->maxFps;
+                        }
+                    }
+                    remoteflash::log::info(
+                        "event=client_media_config trigger=config_request from_bitrate_cap_mbps=%u "
+                        "to_bitrate_cap_mbps=%u from_fps_cap=%d to_fps_cap=%d from_codec=%u to_codec=%u "
+                        "from_chroma=%u to_chroma=%u host_max_bitrate_mbps=%u host_max_fps=%u\n",
+                        diagLastConfigBitrateMbps, mbps, diagLastConfigFps, fps,
+                        static_cast<unsigned>(diagLastConfigCodec), static_cast<unsigned>(codec),
+                        static_cast<unsigned>(diagLastConfigChroma), static_cast<unsigned>(chroma), hostMaxMbps,
+                        static_cast<unsigned>(hostMaxFps));
+                    diagHasConfig = true;
+                    diagLastConfigBitrateMbps = mbps;
+                    diagLastConfigFps = fps;
+                    diagLastConfigCodec = codec;
+                    diagLastConfigChroma = chroma;
+                }
             }
         }
         if (configPending && c.ch.rtx.queue(*configPending)) {
@@ -744,6 +954,7 @@ void StreamClient::NetSession::pumpActiveSession(uint64_t now) {
         // then report latency as unknown rather than a fake congestion spike.
         f.latencyUs = pongSamples >= 3 ? static_cast<uint32_t>(client.stats.currentDecodedLatencyUs.load()) : 0;
         sendMessage(c, f);
+        logNetworkDiagnostics(now, f);
         c.quality.noteMediaLoss(static_cast<uint32_t>(feedbackLost), static_cast<uint32_t>(feedbackReceived));
         feedbackWindowStartUs = now;
         feedbackReceived = feedbackLost = 0;
@@ -773,13 +984,20 @@ void StreamClient::NetSession::pumpActiveSession(uint64_t now) {
             sendMessage(c, ProbeRequestMsg{pathProbe.id});
         } else if (pathProbe.sawData) {
             pathProbe.running = false;
-            remoteflash::log::info("client: full-load path ok, stall is media-side\n");
+            remoteflash::log::info(
+                "event=path_probe result=ok action=close reason=probe_data_delivered path=%s candidate=%llu "
+                "rtt_ms=%.1f jitter_ms=%.1f loss_permille=%u quality_score=%d\n",
+                clientPathToken(c.kind == Xport::Tcp, c.direct), static_cast<unsigned long long>(c.id),
+                static_cast<double>(c.quality.srttUs()) / 1000.0, static_cast<double>(c.quality.jitterUs()) / 1000.0,
+                c.quality.lossPermille(), c.quality.score());
         } else if (now - pathProbe.sentAtUs >= pathProbe.waitUs) {
             if (!pathProbe.sawSent) {
                 // Small packets are failing too: an ordinary outage, not
                 // a full-load verdict. The auth-timeout path handles it.
                 pathProbe.running = false;
-                remoteflash::log::warn("client: probe inconclusive (small packets lost too)\n");
+                remoteflash::log::warn(
+                    "event=path_probe result=inconclusive reason=probe_sent_not_seen path=%s candidate=%llu\n",
+                    clientPathToken(c.kind == Xport::Tcp, c.direct), static_cast<unsigned long long>(c.id));
             } else if (++pathProbe.fullFailRounds >= 3) {
                 pathProbe.running = false;
                 if (tcpPlaneEnabled)
