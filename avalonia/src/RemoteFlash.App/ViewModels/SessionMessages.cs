@@ -1,4 +1,3 @@
-using RemoteFlash.Native;
 
 namespace RemoteFlash.App.ViewModels;
 

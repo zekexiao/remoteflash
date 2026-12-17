@@ -1,11 +1,4 @@
-using System.ComponentModel;
 using System.Windows.Input;
-using Avalonia.Controls;
-using Avalonia.Input.Platform;
-using Avalonia.Interactivity;
-using Avalonia.Platform.Storage;
-using RemoteFlash.App.Services;
-using RemoteFlash.App.ViewModels;
 
 namespace RemoteFlash.App.Views;
 
@@ -198,25 +191,10 @@ public partial class SettingsView : UserControl
     {
         if (Vm is not { } vm)
             return;
-        byte[]? image;
-        try
-        {
-            image = await QrCodeScanner.PickImageAsync(TopLevel.GetTopLevel(this));
-        }
-        catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException)
-        {
-            vm.JoinStatus = Strings.QrCodeNoResult;
-            return;
-        }
-        if (image is null)
-            return;
-        string? text = QrCodeScanner.Decode(image);
-        if (string.IsNullOrWhiteSpace(text))
-        {
-            vm.JoinStatus = Strings.QrCodeNoResult;
-            return;
-        }
-        if (!vm.Main.ApplyIncomingLink(text))
+        var (text, error) = await QrCodeScanner.ScanAsync(TopLevel.GetTopLevel(this));
+        if (error.Length > 0)
+            vm.JoinStatus = error;
+        else if (text is { } value && !vm.Main.ApplyIncomingLink(value))
             vm.JoinStatus = Strings.QrCodeInvalidLink;
     }
 
@@ -226,25 +204,16 @@ public partial class SettingsView : UserControl
             return;
         var link = vm.GetRelayLink();
         if (link.Length == 0)
-        {
             vm.RelayLinkStatus = Strings.EnterAValidRelayAddressFirst;
-            return;
-        }
-        var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
-        if (clipboard is null)
-            return;
-        await clipboard.SetTextAsync(link);
-        vm.RelayLinkStatus = Strings.RelayStringCopied;
+        else if (await ClipboardText.CopyAsync(TopLevel.GetTopLevel(this), link))
+            vm.RelayLinkStatus = Strings.RelayStringCopied;
     }
 
     private async void PasteRelayLink_Click(object? sender, RoutedEventArgs e)
     {
         if (Vm is not { } vm)
             return;
-        var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
-        if (clipboard is null)
-            return;
-        var text = await clipboard.TryGetTextAsync();
+        var text = await ClipboardText.PasteAsync(TopLevel.GetTopLevel(this));
         if (string.IsNullOrWhiteSpace(text))
         {
             vm.RelayLinkStatus = Strings.NoTextOnTheLocalClipboard;

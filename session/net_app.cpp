@@ -284,9 +284,7 @@ void StreamClient::NetSession::dispatchReliable(Candidate& c, std::vector<uint8_
                 t->metaQueued = false;
                 t->lastProgressUs = nowUs();
                 if (t->uploadFinished()) {
-                    const auto action = t->verify.onProgress(true);
-                    if (action == UploadVerifyState::Action::Finish)
-                        finishTransfer(*t);
+                    finishUploadIfDone(*t);
                     break;
                 }
                 if (!t->resumeReceived)
@@ -304,11 +302,7 @@ void StreamClient::NetSession::dispatchReliable(Candidate& c, std::vector<uint8_
             t->lastProgressUs = nowUs();
             client.setTransferProgress(t->id, t->done, t->size);
         }
-        if (t->uploadFinished()) {
-            const auto action = t->verify.onProgress(true);
-            if (action == UploadVerifyState::Action::Finish)
-                finishTransfer(*t);
-        }
+        finishUploadIfDone(*t);
         break;
     }
     case ReliableApp::FileResume: {
@@ -320,11 +314,7 @@ void StreamClient::NetSession::dispatchReliable(Candidate& c, std::vector<uint8_
             break;
         if (t->applyResume(resume, nowUs())) {
             client.setTransferProgress(t->id, t->done, t->size);
-            if (t->uploadFinished()) {
-                const auto action = t->verify.onProgress(true);
-                if (action == UploadVerifyState::Action::Finish)
-                    finishTransfer(*t);
-            }
+            finishUploadIfDone(*t);
         }
         break;
     }
@@ -641,18 +631,20 @@ void StreamClient::NetSession::pumpActiveSession(uint64_t now) {
                         const uint64_t clock = clipClock.publish();
                         client.clipPublishClock_.store(clock);
                         c.clipPngTx.reset();
+                        const auto queueUpdate = [&](ClipMode mode, const std::string& data) {
+                            std::vector<uint8_t> m(1 + kAllowAuthSize + 8 + 1 + data.size());
+                            const uint8_t* bytes = reinterpret_cast<const uint8_t*>(data.data());
+                            const size_t n = buildClipUpdate(m, auth, clock, mode, {bytes, data.size()});
+                            if (n)
+                                c.ch.rtx.queue({m.data(), n});
+                        };
                         if (files) {
                             if (item.files.size() == item.localPaths.size() && !item.files.empty()) {
                                 publishedClipFilesClock = clock;
                                 publishedClipFiles = std::move(item.files);
                                 publishedClipPaths = std::move(item.localPaths);
                                 publishedClipFilesValid = true;
-                                std::vector<uint8_t> m(1 + kAllowAuthSize + 8 + 1 + item.data.size());
-                                const size_t n = buildClipUpdate(
-                                    m, auth, clock, ClipMode::Files,
-                                    {reinterpret_cast<const uint8_t*>(item.data.data()), item.data.size()});
-                                if (n)
-                                    c.ch.rtx.queue({m.data(), n});
+                                queueUpdate(ClipMode::Files, item.data);
                             }
                         } else {
                             publishedClipFilesValid = false;
@@ -663,12 +655,7 @@ void StreamClient::NetSession::pumpActiveSession(uint64_t now) {
                                 if (c.host.snapshot().caps & kCapClipPng)
                                     c.clipPngTx.begin(clock, auth, std::move(item.data));
                             } else {
-                                std::vector<uint8_t> m(1 + kAllowAuthSize + 8 + 1 + item.data.size());
-                                const size_t n = buildClipUpdate(
-                                    m, auth, clock, static_cast<ClipMode>(item.mode),
-                                    {reinterpret_cast<const uint8_t*>(item.data.data()), item.data.size()});
-                                if (n)
-                                    c.ch.rtx.queue({m.data(), n});
+                                queueUpdate(static_cast<ClipMode>(item.mode), item.data);
                             }
                         }
                     }
@@ -802,6 +789,11 @@ void StreamClient::NetSession::pumpActiveSession(uint64_t now) {
 // ---------------------------------------------------------------------------
 // File transfers, directory listings and host-side file operations
 // ---------------------------------------------------------------------------
+
+void StreamClient::NetSession::finishUploadIfDone(Transfer& t) {
+    if (t.uploadFinished() && t.verify.onProgress(true) == UploadVerifyState::Action::Finish)
+        finishTransfer(t);
+}
 
 StreamClient::NetSession::Transfer* StreamClient::NetSession::findTransfer(uint32_t id) {
     for (auto& t : transfers_) {
@@ -1217,20 +1209,13 @@ void StreamClient::NetSession::pumpUpload(Candidate& c, Transfer& t, uint64_t no
         chunk.data = {chunkBuf_.data(), chunkBuf_.size()};
         std::vector<uint8_t> m(1 + kFileChunkHeaderSize + len);
         const size_t n = buildFileChunk(m, chunk);
-        if (!n) {
-            if (retry)
-                t.retryChunks.push_front(idx);
-            else
-                --t.chunkPos;
-            break;
-        }
-        const auto id = c.ch.rtx.queue(std::span<const uint8_t>(m.data(), n));
+        const auto id = n ? c.ch.rtx.queue(std::span<const uint8_t>(m.data(), n)) : std::nullopt;
         if (!id) {
             if (retry)
                 t.retryChunks.push_front(idx);
             else
                 --t.chunkPos;
-            break;  // window full: retry next tick
+            break;  // window full or build failure: retry next tick
         }
         t.chunkQueued[*id] = idx;
     }
@@ -1607,27 +1592,24 @@ void StreamClient::NetSession::handleFileData(std::vector<uint8_t>& msg) {
     // A short or long chunk would leave a hole that the chunk count alone
     // cannot reveal, so the transfer fails instead of reporting a complete
     // file with missing bytes.
-    if (t->size && data.data.size() != std::min<uint64_t>(kFileChunkSize, t->size - offset)) {
-        remoteflash::log::warn("file transfer: %s chunk %u has %zu bytes\n", t->name.c_str(), data.chunkIndex,
-                               data.data.size());
+    const auto abortChunk = [&](const char* why, int fail) {
         queueFileAck(t->id, data.chunkIndex, 1);
         if (active)
             sendFileCtl(*active, t->id, FileCtlAction::Cancel);
-        failTransfer(*t, "the host sent a chunk of the wrong size", kFileFailWrite);
-        return;
+        failTransfer(*t, why, fail);
+    };
+    if (t->size && data.data.size() != std::min<uint64_t>(kFileChunkSize, t->size - offset)) {
+        remoteflash::log::warn("file transfer: %s chunk %u has %zu bytes\n", t->name.c_str(), data.chunkIndex,
+                               data.data.size());
+        return abortChunk("the host sent a chunk of the wrong size", kFileFailWrite);
     }
     // Chunks may arrive out of order: each one is written at its own offset.
     t->out.seekp(static_cast<std::streamoff>(offset));
     t->out.write(reinterpret_cast<const char*>(data.data.data()), static_cast<std::streamsize>(data.data.size()));
-    if (!t->out.good()) {
+    if (!t->out.good())
         // The local file cannot hold the data: tell the host to stop and drop
         // the partial file.
-        queueFileAck(t->id, data.chunkIndex, 1);
-        if (active)
-            sendFileCtl(*active, t->id, FileCtlAction::Cancel);
-        failTransfer(*t, "cannot write the local file", kFileFailLocalWrite);
-        return;
-    }
+        return abortChunk("cannot write the local file", kFileFailLocalWrite);
     queueFileAck(t->id, data.chunkIndex, 0);
     if (!markDownloadChunk(*t, data.chunkIndex, data.data.size()))
         return;  // a duplicate chunk: it is on disk already

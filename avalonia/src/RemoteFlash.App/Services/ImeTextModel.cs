@@ -1,4 +1,3 @@
-using System.Text;
 
 namespace RemoteFlash.App.Services;
 
@@ -118,9 +117,19 @@ public sealed class ImeTextModel
     private string CommittedTarget()
     {
         var (start, end) = ComposingRange();
-        if (start < 0 || end <= start)
-            return _text;
-        return _text[..start] + _text[end..];
+        return start < 0 || end <= start ? _text : _text[..start] + _text[end..];
+    }
+
+    private void ReplaceRange(int start, int end, string text)
+    {
+        _text = _text[..start] + text + _text[end..];
+        _composingStart = _composingEnd = -1;
+    }
+
+    private void PlaceCursorAfterInsert(int start, int insertedLength, int newCursorPosition)
+    {
+        var cursor = Math.Clamp(CursorAfterInsert(start, insertedLength, newCursorPosition), 0, _text.Length);
+        _selectionStart = _selectionEnd = cursor;
     }
 
     public string SetComposingText(string text, int newCursorPosition)
@@ -129,19 +138,9 @@ public sealed class ImeTextModel
         if (start < 0)
             (start, end) = SelectionRange();
         _text = _text[..start] + text + _text[end..];
-        if (text.Length == 0)
-        {
-            _composingStart = -1;
-            _composingEnd = -1;
-        }
-        else
-        {
-            _composingStart = start;
-            _composingEnd = start + text.Length;
-        }
-        var cursor = Math.Clamp(CursorAfterInsert(start, text.Length, newCursorPosition), 0, _text.Length);
-        _selectionStart = cursor;
-        _selectionEnd = cursor;
+        _composingStart = text.Length == 0 ? -1 : start;
+        _composingEnd = text.Length == 0 ? -1 : start + text.Length;
+        PlaceCursorAfterInsert(start, text.Length, newCursorPosition);
         // Composition preview stays local; the host sees nothing.
         return "";
     }
@@ -169,12 +168,8 @@ public sealed class ImeTextModel
         var (start, end) = ComposingRange();
         if (start < 0)
             (start, end) = SelectionRange();
-        _text = _text[..start] + text + _text[end..];
-        _composingStart = -1;
-        _composingEnd = -1;
-        var cursor = Math.Clamp(CursorAfterInsert(start, text.Length, newCursorPosition), 0, _text.Length);
-        _selectionStart = cursor;
-        _selectionEnd = cursor;
+        ReplaceRange(start, end, text);
+        PlaceCursorAfterInsert(start, text.Length, newCursorPosition);
         return SyncTarget(_text);
     }
 
@@ -195,12 +190,8 @@ public sealed class ImeTextModel
     {
         var a = Math.Clamp(Math.Min(start, end), 0, _text.Length);
         var b = Math.Clamp(Math.Max(start, end), 0, _text.Length);
-        _text = _text[..a] + text + _text[b..];
-        _composingStart = -1;
-        _composingEnd = -1;
-        var cursor = Math.Clamp(CursorAfterInsert(a, text.Length, newCursorPosition), 0, _text.Length);
-        _selectionStart = cursor;
-        _selectionEnd = cursor;
+        ReplaceRange(a, b, text);
+        PlaceCursorAfterInsert(a, text.Length, newCursorPosition);
         return SyncTarget(_text);
     }
 
@@ -463,12 +454,8 @@ public sealed class ImeTextModel
         if (text.Length == 0)
             return prefix;
         var (start, end) = SelectionRange();
-        _text = _text[..start] + text + _text[end..];
-        _composingStart = -1;
-        _composingEnd = -1;
-        var cursor = Math.Clamp(start + text.Length, 0, _text.Length);
-        _selectionStart = cursor;
-        _selectionEnd = cursor;
+        ReplaceRange(start, end, text);
+        PlaceCursorAfterInsert(start, text.Length, 1);
         return prefix + SyncTarget(_text);
     }
 

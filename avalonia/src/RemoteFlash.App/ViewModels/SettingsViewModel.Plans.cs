@@ -1,7 +1,3 @@
-using System.Text.Json;
-using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.Input;
-using RemoteFlash.App.Services;
 
 namespace RemoteFlash.App.ViewModels;
 

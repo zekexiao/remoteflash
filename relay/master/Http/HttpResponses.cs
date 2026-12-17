@@ -2,8 +2,6 @@
 // types and the no-store cache policy are shared by the endpoints and the
 // middleware so every path emits the same bytes.
 
-using System.Text.Json;
-using Microsoft.AspNetCore.Http;
 
 namespace Remoteflash.Master.Http;
 

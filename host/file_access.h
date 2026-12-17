@@ -164,68 +164,54 @@ inline std::optional<std::filesystem::path> validatedHostNativePath(const std::s
     return native;
 }
 
-// Canonicalizes a validated path. The canonical form resolves "..", symlinked
-// prefixes and relative components, so two clients that name the same
-// directory always see the same listing. weakly_canonical() is used instead of
-// canonical(): a path that does not exist yet (a directory the client wants
-// to create) still resolves, and the caller decides what a missing path
-// means. A canonicalization that fails is reported as Failed - an unreadable
-// prefix is not silently ignored.
+// Canonicalizes as the console user: a SYSTEM host must not follow a link
+// the user is not allowed to traverse. weakly_canonical() lets a path that
+// does not exist yet (a directory the client wants to create) still resolve;
+// a failure is reported as Failed - an unreadable prefix is not ignored.
+inline FilePathStatus canonicalHostPath(const std::filesystem::path& input, std::filesystem::path& canonical) {
+    std::error_code ec;
+    UserImpersonation imp;
+    if (!imp.ok())
+        return FilePathStatus::Denied;
+    canonical = std::filesystem::weakly_canonical(input, ec);
+    return ec ? FilePathStatus::Failed : FilePathStatus::Ok;
+}
+
 inline FilePathResult resolveHostPath(const std::string& utf8) {
-    FilePathResult out;
     const auto native = validatedHostNativePath(utf8);
     if (!native)
-        return out;
-    std::error_code ec;
-    std::filesystem::path canonical;
-    {
-        // The canonical form resolves the junctions of the path prefix. That
-        // has to happen as the console user: a SYSTEM host must not follow a
-        // link the user is not allowed to traverse.
-        UserImpersonation imp;
-        if (!imp.ok())
-            return {FilePathStatus::Denied, {}, {}};
-        canonical = std::filesystem::weakly_canonical(*native, ec);
-    }
-    if (ec)
-        return {FilePathStatus::Failed, {}, {}};
-    out.status = FilePathStatus::Ok;
-    out.path = canonical;
-    out.utf8 = utf8Path(canonical);
+        return {};
+    FilePathResult out;
+    out.status = canonicalHostPath(*native, out.path);
+    if (out.status == FilePathStatus::Ok)
+        out.utf8 = utf8Path(out.path);
     return out;
 }
 
 // Resolves the parent of an entry but keeps its final component unresolved:
 // deleting or renaming a symlink has to act on the symlink itself.
 inline FilePathResult resolveHostEntryPath(const std::string& utf8) {
-    FilePathResult out;
     const auto native = validatedHostNativePath(utf8);
     if (!native)
-        return out;
+        return {};
     std::filesystem::path trimmed = *native;
     while (trimmed.filename().empty()) {
         const std::filesystem::path parent = trimmed.parent_path();
         if (parent.empty() || parent == trimmed)
-            return out;
+            return {};
         trimmed = parent;
     }
     const std::filesystem::path filename = trimmed.filename();
     const std::filesystem::path parent = trimmed.parent_path();
     if (filename.empty() || filename == "." || filename == ".." || parent.empty() || parent == trimmed)
-        return out;
-    std::error_code ec;
+        return {};
+    FilePathResult out;
     std::filesystem::path canonicalParent;
-    {
-        UserImpersonation imp;
-        if (!imp.ok())
-            return {FilePathStatus::Denied, {}, {}};
-        canonicalParent = std::filesystem::weakly_canonical(parent, ec);
+    out.status = canonicalHostPath(parent, canonicalParent);
+    if (out.status == FilePathStatus::Ok) {
+        out.path = canonicalParent / filename;
+        out.utf8 = utf8Path(out.path);
     }
-    if (ec)
-        return {FilePathStatus::Failed, {}, {}};
-    out.status = FilePathStatus::Ok;
-    out.path = canonicalParent / filename;
-    out.utf8 = utf8Path(out.path);
     return out;
 }
 

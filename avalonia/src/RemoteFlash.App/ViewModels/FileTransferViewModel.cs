@@ -1,10 +1,3 @@
-using System.Collections.ObjectModel;
-using System.Diagnostics;
-using Avalonia.Threading;
-using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.Input;
-using RemoteFlash.App.Services;
-using RemoteFlash.Native;
 
 namespace RemoteFlash.App.ViewModels;
 
@@ -496,53 +489,47 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
             entry.IsSelected = true;
     }
 
-    [RelayCommand]
-    private void NewFolder()
+    private void ShowPrompt(PromptKind kind, FileTransferEntry? entry, string title, string message,
+        string input, bool isDanger)
     {
-        _promptKind = PromptKind.Mkdir;
-        _promptEntry = null;
-        PromptTitle = Strings.FileTransferNewFolder;
-        PromptMessage = Strings.FileTransferFolderName;
-        PromptInput = "";
-        PromptHasInput = true;
-        PromptIsDanger = false;
+        _promptKind = kind;
+        _promptEntry = entry;
+        PromptTitle = title;
+        PromptMessage = message;
+        PromptInput = input;
+        PromptHasInput = kind != PromptKind.Delete;
+        PromptIsDanger = isDanger;
         PromptVisible = true;
     }
+
+    private FileTransferEntry? RequireSelectedEntry()
+    {
+        if (SelectedEntry is { } entry)
+            return entry;
+        ErrorText = Strings.FileTransferSelectAFileFirst;
+        return null;
+    }
+
+    [RelayCommand]
+    private void NewFolder() => ShowPrompt(PromptKind.Mkdir, null, Strings.FileTransferNewFolder,
+        Strings.FileTransferFolderName, "", isDanger: false);
 
     [RelayCommand]
     private void Rename()
     {
-        if (SelectedEntry is not { } entry)
-        {
-            ErrorText = Strings.FileTransferSelectAFileFirst;
+        if (RequireSelectedEntry() is not { } entry)
             return;
-        }
-        _promptKind = PromptKind.Rename;
-        _promptEntry = entry;
-        PromptTitle = Strings.FileTransferRename;
-        PromptMessage = Strings.Format(Strings.FileTransferRenamePrompt, entry.Name);
-        PromptInput = entry.Name;
-        PromptHasInput = true;
-        PromptIsDanger = false;
-        PromptVisible = true;
+        ShowPrompt(PromptKind.Rename, entry, Strings.FileTransferRename,
+            Strings.Format(Strings.FileTransferRenamePrompt, entry.Name), entry.Name, isDanger: false);
     }
 
     [RelayCommand]
     private void Delete()
     {
-        if (SelectedEntry is not { } entry)
-        {
-            ErrorText = Strings.FileTransferSelectAFileFirst;
+        if (RequireSelectedEntry() is not { } entry)
             return;
-        }
-        _promptKind = PromptKind.Delete;
-        _promptEntry = entry;
-        PromptTitle = Strings.FileTransferDelete;
-        PromptMessage = Strings.Format(Strings.FileTransferConfirmDelete, entry.Name);
-        PromptInput = "";
-        PromptHasInput = false;
-        PromptIsDanger = true;
-        PromptVisible = true;
+        ShowPrompt(PromptKind.Delete, entry, Strings.FileTransferDelete,
+            Strings.Format(Strings.FileTransferConfirmDelete, entry.Name), "", isDanger: true);
     }
 
     [RelayCommand]
@@ -551,10 +538,7 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         var kind = _promptKind;
         var promptEntry = _promptEntry;
         var pane = _editing;
-        _editing = null;
-        _promptKind = PromptKind.None;
-        _promptEntry = null;
-        PromptVisible = false;
+        ClearPrompt();
         if (kind is PromptKind.Rename or PromptKind.Mkdir && !SafeName(PromptInput.Trim()))
         {
             ErrorText = Strings.FilePaneInvalid;
@@ -635,7 +619,9 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
     }
 
     [RelayCommand]
-    private void CancelPrompt()
+    private void CancelPrompt() => ClearPrompt();
+
+    private void ClearPrompt()
     {
         _editing = null;
         _promptKind = PromptKind.None;

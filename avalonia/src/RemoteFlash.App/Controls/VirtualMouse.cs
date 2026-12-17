@@ -1,4 +1,3 @@
-using Avalonia;
 
 namespace RemoteFlash.App.Controls;
 
@@ -172,17 +171,6 @@ public sealed class VirtualMouse
             _lastTapAt = point;
             _lastTapTime = timestamp;
             _hasLastTap = !_dragCandidate;
-        }
-    }
-
-    public void TouchCancel(long id)
-    {
-        _touches.Remove(id);
-        if (_touches.Count == 0 && _dragging)
-        {
-            _dragging = false;
-            if (_held.Remove(Left))
-                _sink.Button(Left, false, X, Y);
         }
     }
 

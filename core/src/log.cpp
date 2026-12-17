@@ -126,30 +126,11 @@ void writeConsoleLine(std::string_view text) {
 }
 
 void write(spdlog::level::level_enum level, const char* fmt, va_list ap) {
-    char stack[2048];
-    va_list apCopy;
-    va_copy(apCopy, ap);
-    const int needed = std::vsnprintf(stack, sizeof(stack), fmt, apCopy);
-    va_end(apCopy);
-    if (needed < 0)
-        return;
-
-    std::string heap;
-    char* text = stack;
-    if (static_cast<size_t>(needed) >= sizeof(stack)) {
-        heap.resize(static_cast<size_t>(needed) + 1);
-        std::vsnprintf(heap.data(), heap.size(), fmt, ap);
-        heap.resize(static_cast<size_t>(needed));
-        text = heap.data();
-    }
-
-    std::string_view view(text, static_cast<size_t>(needed));
-    while (!view.empty() && (view.back() == '\n' || view.back() == '\r'))
-        view.remove_suffix(1);
-    if (view.empty())
-        return;
-
-    logger()->log(level, spdlog::string_view_t(view.data(), view.size()));
+    std::string text = format(fmt, ap);
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r'))
+        text.pop_back();
+    if (!text.empty())
+        logger()->log(level, spdlog::string_view_t(text.data(), text.size()));
 }
 
 }  // namespace
@@ -223,33 +204,18 @@ int clearAll() {
     return failures;
 }
 
-void debug(const char* fmt, ...) {
-    va_list ap;
-    va_start(ap, fmt);
-    write(spdlog::level::debug, fmt, ap);
-    va_end(ap);
-}
-
-void info(const char* fmt, ...) {
-    va_list ap;
-    va_start(ap, fmt);
-    write(spdlog::level::info, fmt, ap);
-    va_end(ap);
-}
-
-void warn(const char* fmt, ...) {
-    va_list ap;
-    va_start(ap, fmt);
-    write(spdlog::level::warn, fmt, ap);
-    va_end(ap);
-}
-
-void error(const char* fmt, ...) {
-    va_list ap;
-    va_start(ap, fmt);
-    write(spdlog::level::err, fmt, ap);
-    va_end(ap);
-}
+#define REMOTEFLASH_LOG_FN(name, level) \
+    void name(const char* fmt, ...) {   \
+        va_list ap;                     \
+        va_start(ap, fmt);              \
+        write(level, fmt, ap);          \
+        va_end(ap);                     \
+    }
+REMOTEFLASH_LOG_FN(debug, spdlog::level::debug)
+REMOTEFLASH_LOG_FN(info, spdlog::level::info)
+REMOTEFLASH_LOG_FN(warn, spdlog::level::warn)
+REMOTEFLASH_LOG_FN(error, spdlog::level::err)
+#undef REMOTEFLASH_LOG_FN
 
 void consoleOnly(const char* fmt, ...) {
     va_list ap;

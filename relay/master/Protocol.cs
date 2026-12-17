@@ -7,9 +7,6 @@
 // Multi-byte integers are little-endian except the advertised forwarder port
 // and the peer info port, which the C++ side writes big-endian.
 
-using System.Buffers.Binary;
-using System.Security.Cryptography;
-using System.Text;
 
 namespace Remoteflash.Master;
 
@@ -147,25 +144,18 @@ public static class Protocol
     }
 
     /// <summary>A device id is exactly nine ASCII digits.</summary>
-    public static bool ValidId(ReadOnlySpan<char> id)
-    {
-        if (id.Length != Wire.IdSize)
-        {
-            return false;
-        }
-        foreach (char c in id)
-        {
-            if (c < '0' || c > '9')
-            {
-                return false;
-            }
-        }
-        return true;
-    }
+    public static bool ValidId(ReadOnlySpan<char> id) =>
+        id.Length == Wire.IdSize && id.ToString().All(char.IsAsciiDigit);
 
     public static bool ValidId(string? id) => id is not null && ValidId(id.AsSpan());
 
     public static ulong NowSeconds() => (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
+    private static bool IsFresh(ulong timestamp, ulong now, ulong skew) =>
+        (timestamp > now ? timestamp - now : now - timestamp) <= skew;
+
+    private static bool IsMessage(ReadOnlySpan<byte> data, int size, MessageType type) =>
+        data.Length == size && IsControl(data) && data[4] == (byte)type;
 
     internal static bool VerifySessionState(ReadOnlySpan<byte> data, ReadOnlySpan<byte> hostKey, ulong now,
         out string session, out bool active, out ulong issued)
@@ -173,10 +163,10 @@ public static class Protocol
         session = "";
         active = false;
         issued = 0;
-        if (data.Length != Wire.SessionStateSize || !IsControl(data) || data[4] != (byte)MessageType.SessionState ||
-            data[30] > 1 || !ValidId(Encoding.ASCII.GetString(data.Slice(5, Wire.IdSize)))) return false;
+        if (!IsMessage(data, Wire.SessionStateSize, MessageType.SessionState) || data[30] > 1 ||
+            !ValidId(Encoding.ASCII.GetString(data.Slice(5, Wire.IdSize)))) return false;
         issued = BinaryPrimitives.ReadUInt64LittleEndian(data[31..]);
-        if ((issued > now ? issued - now : now - issued) > 30 ||
+        if (!IsFresh(issued, now, 30) ||
             !Ed25519Ops.Verify(hostKey, data[..Wire.SessionStateSignedSize], data[Wire.SessionStateSignedSize..])) return false;
         session = Convert.ToHexStringLower(data.Slice(14, 16));
         active = data[30] == 1;
@@ -192,8 +182,7 @@ public static class Protocol
         state = 0;
         declared = 0;
         bytes = 0;
-        if (data.Length != Wire.FileBatchReportSize || !IsControl(data) ||
-            data[4] != (byte)MessageType.FileBatchReport)
+        if (!IsMessage(data, Wire.FileBatchReportSize, MessageType.FileBatchReport))
             return false;
         device = Encoding.ASCII.GetString(data.Slice(5, Wire.IdSize));
         if (!ValidId(device)) return false;
@@ -204,7 +193,7 @@ public static class Protocol
         declared = BinaryPrimitives.ReadInt64LittleEndian(data[32..]);
         bytes = BinaryPrimitives.ReadInt64LittleEndian(data[40..]);
         ulong timestamp = BinaryPrimitives.ReadUInt64LittleEndian(data[48..]);
-        if (declared < 0 || bytes < 0 || (timestamp > now ? timestamp - now : now - timestamp) > 300)
+        if (declared < 0 || bytes < 0 || !IsFresh(timestamp, now, 300))
             return false;
         return Ed25519Ops.Verify(hostKey, data[..Wire.FileBatchReportSignedSize],
             data[Wire.FileBatchReportSignedSize..]);
@@ -244,9 +233,8 @@ public static class Protocol
         declared = 0;
         reportTimestamp = 0;
         issued = 0;
-        if (data.Length != Wire.FileBatchReplySize || !IsControl(data) ||
-            data[4] != (byte)MessageType.FileBatchReply || data[31] > (byte)FileBatchDecision.Rejected ||
-            data[32] > (byte)FileBatchReason.Unavailable || data[30] > 1)
+        if (!IsMessage(data, Wire.FileBatchReplySize, MessageType.FileBatchReply) ||
+            data[31] > (byte)FileBatchDecision.Rejected || data[32] > (byte)FileBatchReason.Unavailable || data[30] > 1)
             return false;
         device = Encoding.ASCII.GetString(data.Slice(5, Wire.IdSize));
         if (!ValidId(device)) return false;
@@ -257,21 +245,14 @@ public static class Protocol
         declared = BinaryPrimitives.ReadInt64LittleEndian(data[33..]);
         reportTimestamp = BinaryPrimitives.ReadUInt64LittleEndian(data[41..]);
         issued = BinaryPrimitives.ReadUInt64LittleEndian(data[49..]);
-        if (declared < 0 ||
-            (reportTimestamp > now ? reportTimestamp - now : now - reportTimestamp) > 300 ||
-            (issued > now ? issued - now : now - issued) > 300 ||
-            !Ed25519Ops.Verify(issuerKey, data[..Wire.FileBatchReplySignedSize],
-                data[Wire.FileBatchReplySignedSize..]))
-            return false;
-        return true;
+        return declared >= 0 && IsFresh(reportTimestamp, now, 300) && IsFresh(issued, now, 300) &&
+            Ed25519Ops.Verify(issuerKey, data[..Wire.FileBatchReplySignedSize], data[Wire.FileBatchReplySignedSize..]);
     }
 
     internal static byte[] WriteSessionRevoke(string device, string session, AccountService account)
     {
         if (!ValidId(device) || session.Length != 32) throw new ArgumentException("Invalid session target");
-        byte[] output = new byte[Wire.SessionStateSize];
-        "TFR3"u8.CopyTo(output);
-        output[4] = (byte)MessageType.SessionRevoke;
+        byte[] output = NewMessage(MessageType.SessionRevoke, Wire.SessionStateSize);
         Encoding.ASCII.GetBytes(device, output.AsSpan(5, Wire.IdSize));
         Convert.FromHexString(session).CopyTo(output, 14);
         BinaryPrimitives.WriteUInt64LittleEndian(output.AsSpan(31), NowSeconds());
@@ -279,11 +260,14 @@ public static class Protocol
         return output;
     }
 
-    public static bool TimestampFresh(ulong timestamp)
+    public static bool TimestampFresh(ulong timestamp) => IsFresh(timestamp, NowSeconds(), Wire.AuthTimestampSkewSeconds);
+
+    private static byte[] NewMessage(MessageType type, int size)
     {
-        ulong now = NowSeconds();
-        ulong skew = now > timestamp ? now - timestamp : timestamp - now;
-        return skew <= Wire.AuthTimestampSkewSeconds;
+        byte[] output = new byte[size];
+        Encoding.ASCII.GetBytes(Wire.Magic, output);
+        output[4] = (byte)type;
+        return output;
     }
 
     /// <summary>
@@ -446,9 +430,7 @@ public static class Protocol
 
     public static byte[] WriteRegister(string id, ReadOnlySpan<byte> hostKey)
     {
-        byte[] output = new byte[Wire.RegisterSize];
-        Encoding.ASCII.GetBytes(Wire.Magic, output);
-        output[4] = (byte)MessageType.Register;
+        byte[] output = NewMessage(MessageType.Register, Wire.RegisterSize);
         Encoding.ASCII.GetBytes(id, output.AsSpan(5));
         hostKey[..Wire.IdentityKeySize].CopyTo(output.AsSpan(5 + Wire.IdSize));
         return output;
@@ -456,50 +438,48 @@ public static class Protocol
 
     public static byte[] WriteLookupId(string id)
     {
-        byte[] output = new byte[Wire.LookupIdSize];
-        Encoding.ASCII.GetBytes(Wire.Magic, output);
-        output[4] = (byte)MessageType.LookupId;
+        byte[] output = NewMessage(MessageType.LookupId, Wire.LookupIdSize);
         Encoding.ASCII.GetBytes(id, output.AsSpan(5));
         return output;
     }
 
     public static byte[] WriteRegisterAck(ReplyStatus status, ReadOnlySpan<byte> policy = default)
     {
-        byte[] output = new byte[Wire.RegisterAckSize + policy.Length];
+        byte[] output = NewMessage(MessageType.RegisterAck, Wire.RegisterAckSize + policy.Length);
         policy.CopyTo(output.AsSpan(Wire.RegisterAckSize));
-        Encoding.ASCII.GetBytes(Wire.Magic, output);
-        output[4] = (byte)MessageType.RegisterAck;
         output[5] = (byte)status;
         return output;
     }
 
     public static byte[] WriteLookupReply(ReplyStatus status)
     {
-        byte[] output = new byte[Wire.LookupReplySize];
-        Encoding.ASCII.GetBytes(Wire.Magic, output);
-        output[4] = (byte)MessageType.LookupReply;
+        byte[] output = NewMessage(MessageType.LookupReply, Wire.LookupReplySize);
         output[5] = (byte)status;
         return output;
+    }
+
+    private static int WriteTokenAndEndpoint(Span<byte> output, int offset, ReadOnlySpan<byte> token,
+        byte[]? tokenMac, ReadOnlySpan<byte> ip, ReadOnlySpan<byte> port)
+    {
+        token[..Wire.TokenSize].CopyTo(output[offset..]);
+        offset += Wire.TokenSize;
+        if (tokenMac is not null)
+        {
+            tokenMac.AsSpan().CopyTo(output[offset..]);
+            offset += Wire.RelayTokenMacSize;
+        }
+        ip[..4].CopyTo(output[offset..]);
+        port[..2].CopyTo(output[(offset + 4)..]);
+        return offset + 6;
     }
 
     public static byte[] WriteLookupReplyOk(ReadOnlySpan<byte> token, byte[]? tokenMac,
         ReadOnlySpan<byte> forwarderIp, ReadOnlySpan<byte> forwarderPort, ReadOnlySpan<byte> hostKey)
     {
-        bool mac = tokenMac is not null;
-        byte[] output = new byte[mac ? Wire.LookupReplyOkMacSize : Wire.LookupReplyOkSize];
-        Encoding.ASCII.GetBytes(Wire.Magic, output);
-        output[4] = (byte)MessageType.LookupReply;
+        int size = tokenMac is null ? Wire.LookupReplyOkSize : Wire.LookupReplyOkMacSize;
+        byte[] output = NewMessage(MessageType.LookupReply, size);
         output[5] = (byte)ReplyStatus.Ok;
-        token[..Wire.TokenSize].CopyTo(output.AsSpan(6));
-        int offset = 6 + Wire.TokenSize;
-        if (mac)
-        {
-            tokenMac.AsSpan().CopyTo(output.AsSpan(offset));
-            offset += Wire.RelayTokenMacSize;
-        }
-        forwarderIp[..4].CopyTo(output.AsSpan(offset));
-        forwarderPort[..2].CopyTo(output.AsSpan(offset + 4));
-        offset += 6;
+        int offset = WriteTokenAndEndpoint(output, 6, token, tokenMac, forwarderIp, forwarderPort);
         hostKey[..Wire.IdentityKeySize].CopyTo(output.AsSpan(offset));
         return output;
     }
@@ -507,59 +487,33 @@ public static class Protocol
     public static byte[] WritePairOffer(ReadOnlySpan<byte> token, byte[]? tokenMac,
         ReadOnlySpan<byte> forwarderIp, ReadOnlySpan<byte> forwarderPort)
     {
-        bool mac = tokenMac is not null;
-        byte[] output = new byte[mac ? Wire.PairOfferMacSize : Wire.PairOfferSize];
-        Encoding.ASCII.GetBytes(Wire.Magic, output);
-        output[4] = (byte)MessageType.PairOffer;
-        token[..Wire.TokenSize].CopyTo(output.AsSpan(5));
-        int offset = 5 + Wire.TokenSize;
-        if (mac)
-        {
-            tokenMac.AsSpan().CopyTo(output.AsSpan(offset));
-            offset += Wire.RelayTokenMacSize;
-        }
-        forwarderIp[..4].CopyTo(output.AsSpan(offset));
-        forwarderPort[..2].CopyTo(output.AsSpan(offset + 4));
+        int size = tokenMac is null ? Wire.PairOfferSize : Wire.PairOfferMacSize;
+        byte[] output = NewMessage(MessageType.PairOffer, size);
+        WriteTokenAndEndpoint(output, 5, token, tokenMac, forwarderIp, forwarderPort);
         return output;
     }
 
     public static byte[] WriteBind(ReadOnlySpan<byte> token, byte[]? tokenMac)
     {
-        bool mac = tokenMac is not null;
-        byte[] output = new byte[mac ? Wire.BindMacSize : Wire.BindSize];
-        Encoding.ASCII.GetBytes(Wire.Magic, output);
-        output[4] = (byte)MessageType.Bind;
+        byte[] output = NewMessage(MessageType.Bind, tokenMac is null ? Wire.BindSize : Wire.BindMacSize);
         token[..Wire.TokenSize].CopyTo(output.AsSpan(5));
-        if (mac)
-        {
-            tokenMac.AsSpan().CopyTo(output.AsSpan(5 + Wire.TokenSize));
-        }
+        tokenMac?.AsSpan().CopyTo(output.AsSpan(5 + Wire.TokenSize));
         return output;
     }
 
     public static byte[] WritePeerInfo(ReadOnlySpan<byte> ip, ReadOnlySpan<byte> port)
     {
-        byte[] output = new byte[Wire.PeerInfoSize];
-        Encoding.ASCII.GetBytes(Wire.Magic, output);
-        output[4] = (byte)MessageType.PeerInfo;
+        byte[] output = NewMessage(MessageType.PeerInfo, Wire.PeerInfoSize);
         ip[..4].CopyTo(output.AsSpan(5));
         port[..2].CopyTo(output.AsSpan(9));
         return output;
     }
 
-    public static byte[] WritePunch()
-    {
-        byte[] output = new byte[Wire.PunchSize];
-        Encoding.ASCII.GetBytes(Wire.Magic, output);
-        output[4] = (byte)MessageType.Punch;
-        return output;
-    }
+    public static byte[] WritePunch() => NewMessage(MessageType.Punch, Wire.PunchSize);
 
     public static byte[] WriteNatReply(ReadOnlySpan<byte> cookie, ReadOnlySpan<byte> ip, ReadOnlySpan<byte> port)
     {
-        byte[] output = new byte[Wire.NatReplySize];
-        Encoding.ASCII.GetBytes(Wire.Magic, output);
-        output[4] = (byte)MessageType.NatReply;
+        byte[] output = NewMessage(MessageType.NatReply, Wire.NatReplySize);
         cookie[..4].CopyTo(output.AsSpan(5));
         ip[..4].CopyTo(output.AsSpan(9));
         port[..2].CopyTo(output.AsSpan(13));

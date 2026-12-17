@@ -75,6 +75,7 @@ constexpr uint64_t kPrincipalSwapIntervalUs = 10'000'000;
 // Every v3 host adapter supports all defined capabilities; local policy is
 // carried by Allow, which starts fully enabled except that the controlling
 // client's local switch still has to be on for its own bits.
+std::filesystem::path clipboardStageDir();
 constexpr uint32_t kHostAllow = remoteflash::kCapsDefined;
 #ifdef _WIN32
 constexpr uint32_t kHostCaps = kHostAllow | remoteflash::kCapClipPng | remoteflash::kCapVirtualDisplay |
@@ -277,6 +278,7 @@ private:
     void dispatchApp(HostPath& p, std::vector<uint8_t>& msg);
     void flushPendingApps(HostSession& s);
     bool stashFuture(HostSession& s, const std::vector<uint8_t>& msg, uint64_t now);
+    bool stashFuture(HostSession& s, const AllowAuth& auth, const std::vector<uint8_t>& msg);
     void handleFileMessage(HostSession& s, std::vector<uint8_t>& msg, bool meta);
     void queueFileResume(HostSession& s, uint32_t fileId);
     void handleDirListMessage(HostSession& s, std::vector<uint8_t>& msg);
@@ -355,7 +357,6 @@ private:
     void sendFileVerifyResult(HostSession& s, uint32_t fileId, FileVerifyStatus status);
     void completeClipPull(const FileKey& key, const IncomingFile& file);
     void failClipPull(const FileKey& key);
-    void removeClipPull(const FileKey& key);
     void cleanupClipboardStaging();
     std::shared_ptr<remoteflash::ClipFileBridge> lastPumpedClipBridge;
     void revokeClipboardFilesForSession(uint64_t sessionId, bool revokeAuth);

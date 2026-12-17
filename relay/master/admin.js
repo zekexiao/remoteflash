@@ -467,44 +467,38 @@ function formatBytes(value) {
 function drawTrendChart(target, buckets, series) {
   target.replaceChildren();
   const ns = 'http://www.w3.org/2000/svg';
-  const width = 320, height = 150, left = 8, right = 8, top = 8, bottom = 20;
+  const width = 320, height = 150, left = 8, right = 8, top = 8, bottom = 20, chartH = height - top - bottom;
+  const el = (tag, attrs = {}, text = '') => {
+    const node = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+    if (text !== '') node.textContent = text;
+    return node;
+  };
   const max = Math.max(1, ...series.flatMap(s => buckets.map(b => Number(b[s.key]) || 0)));
-  const svg = document.createElementNS(ns, 'svg');
-  svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
-  svg.setAttribute('preserveAspectRatio', 'none');
+  const svg = el('svg', { viewBox: `0 0 ${width} ${height}`, preserveAspectRatio: 'none' });
   for (let i = 0; i <= 3; i++) {
-    const y = top + (height - top - bottom) * i / 3;
-    const line = document.createElementNS(ns, 'line');
-    line.setAttribute('x1', left); line.setAttribute('x2', width - right);
-    line.setAttribute('y1', y); line.setAttribute('y2', y);
-    line.setAttribute('class', 'grid-line');
-    svg.append(line);
-    const label = document.createElementNS(ns, 'text');
-    label.setAttribute('x', left); label.setAttribute('y', Math.max(9, y - 2));
-    label.setAttribute('class', 'axis');
-    label.textContent = series.length === 1 ? formatBytes(Math.round(max * (3 - i) / 3)) : String(Math.round(max * (3 - i) / 3));
-    svg.append(label);
+    const y = top + chartH * i / 3, value = Math.round(max * (3 - i) / 3);
+    svg.append(
+      el('line', { x1: left, x2: width - right, y1: y, y2: y, class: 'grid-line' }),
+      el('text', { x: left, y: Math.max(9, y - 2), class: 'axis' }, series.length === 1 ? formatBytes(value) : String(value)));
   }
   const count = Math.max(1, buckets.length - 1);
   series.forEach((item, index) => {
     const points = buckets.map((bucket, i) => {
       const value = Number(bucket[item.key]) || 0;
       const x = left + (width - left - right) * (buckets.length <= 1 ? 0 : i / count);
-      const y = top + (height - top - bottom) * (1 - value / max);
+      const y = top + chartH * (1 - value / max);
       return `${x.toFixed(1)},${y.toFixed(1)}`;
     }).join(' ');
-    const polyline = document.createElementNS(ns, 'polyline');
-    polyline.setAttribute('points', buckets.length <= 1 ? `${left},${height - bottom} ${width - right},${height - bottom}` : points);
-    polyline.setAttribute('class', 'series series-' + 'abcd'[index % 4]);
-    svg.append(polyline);
+    svg.append(el('polyline', {
+      points: buckets.length <= 1 ? `${left},${height - bottom} ${width - right},${height - bottom}` : points,
+      class: 'series series-' + 'abcd'[index % 4],
+    }));
   });
   if (buckets.length) {
-    const first = document.createElementNS(ns, 'text'), last = document.createElementNS(ns, 'text');
-    first.setAttribute('x', left); first.setAttribute('y', height - 4); first.setAttribute('class', 'axis');
-    last.setAttribute('x', width - right); last.setAttribute('y', height - 4);
-    last.setAttribute('text-anchor', 'end'); last.setAttribute('class', 'axis');
-    first.textContent = buckets[0].date; last.textContent = buckets[buckets.length - 1].date;
-    svg.append(first, last);
+    svg.append(
+      el('text', { x: left, y: height - 4, class: 'axis' }, buckets[0].date),
+      el('text', { x: width - right, y: height - 4, 'text-anchor': 'end', class: 'axis' }, buckets[buckets.length - 1].date));
   }
   target.append(svg);
   const legend = document.createElement('div');
@@ -517,7 +511,6 @@ function drawTrendChart(target, buckets, series) {
   });
   target.append(legend);
 }
-
 function renderTrends() {
   const trends = state.trends;
   if (!trends) return;
@@ -738,6 +731,14 @@ function renderAudit() {
 
 const canEditLocal = account => !!(state.status?.createUsers && account && !account.oidc);
 
+function openModal(title, body, footer = '') {
+  $('modalTitle').textContent = title;
+  $('modalBody').innerHTML = body;
+  $('modalFooter').innerHTML = footer;
+  $('modal').hidden = false;
+  document.body.classList.add('modal-open');
+}
+
 function openUserModal(userId) {
   const snapshot = state.accounts || EMPTY;
   const user = snapshot.users.find(u => u.id === userId);
@@ -749,8 +750,7 @@ function openUserModal(userId) {
   const section = (title, items, head, row, empty) => `<h3>${title} <span class="count">${items.length}</span></h3>${
     items.length ? table(head, items.map(row).join('')) : `<p class="muted">${empty}</p>`}`;
 
-  $('modalTitle').textContent = user.email;
-  $('modalBody').innerHTML = `<dl class="kv">
+  openModal(user.email, `<dl class="kv">
       <dt>邮箱</dt><dd>${esc(user.email)}</dd><dt>用户 ID</dt><dd class="mono">${esc(user.id)}</dd>
       <dt>用户名 / Username</dt><dd>${esc(user.username || '—')}</dd><dt>手机号 / Phone</dt><dd>${esc(user.phone || '—')}</dd>
       <dt>角色 / Role</dt><dd>${roleLabel(user.role)} ${['admin', 'member'].includes(user.role) ?
@@ -776,11 +776,9 @@ function openUserModal(userId) {
       <label class="field"><span>新密码（至少 8 位）</span><input id="resetPassword" type="password" autocomplete="new-password" data-busy="${busyKey}"></label>
       <button class="btn" type="button" data-action="user-password" data-id="${esc(user.id)}" data-busy="${busyKey}">重置密码</button>
     </div>
-    <p class="muted">重置后该账号的所有登录会话立即失效。</p>`}`;
-  $('modalFooter').innerHTML = button('管理套餐与权益', { action: 'user-plan', id: user.id }) + button(active ? '停用账号' : '启用账号',
-    { action: 'user-status', id: user.id, status: active ? 'disabled' : 'active' }, active ? 'danger' : '');
-  $('modal').hidden = false;
-  document.body.classList.add('modal-open');
+    <p class="muted">重置后该账号的所有登录会话立即失效。</p>`}`,
+  button('管理套餐与权益', { action: 'user-plan', id: user.id }) + button(active ? '停用账号' : '启用账号',
+    { action: 'user-status', id: user.id, status: active ? 'disabled' : 'active' }, active ? 'danger' : ''));
   $('modalClose').focus();
 }
 
@@ -854,8 +852,7 @@ async function loadAccountOrgs(status, select) {
 
 function openCreateUserModal() {
   state.modalUser = null;
-  $('modalTitle').textContent = '添加账号';
-  $('modalBody').innerHTML = `
+  openModal('添加账号', `
     <label class="field"><span>邮箱</span><input id="createEmail" type="email" autocomplete="off" data-busy="create-user"></label>
     <label class="field"><span>用户名（可选） / Username (optional)</span><input id="createUsername" autocomplete="off" data-busy="create-user"></label>
     <label class="field"><span>手机号（可选） / Phone (E.164)</span><input id="createPhone" type="tel" placeholder="+14155550123" autocomplete="off" data-busy="create-user"></label>
@@ -863,11 +860,9 @@ function openCreateUserModal() {
     <label class="field"><span>角色</span><select id="createRole" data-busy="create-user"><option value="member">成员</option><option value="admin">管理员</option></select></label>
     <label class="field"><span>组织 / Organization · Name + ID</span><select id="createOrg" data-busy="create-user"><option value="">未指定 / Unspecified</option></select></label>
     <p id="createOrgStatus" class="muted" role="status"></p>
-    <p class="muted">多组织时请选择组织。仅有一个时自动加入，无组织时自动创建并授予管理员角色。 / Choose among multiple organizations. A sole organization is used automatically. If none exist, the new user becomes admin of a new organization.</p>`;
-  $('modalFooter').innerHTML = button('创建账号', { action: 'user-create-submit' }, 'primary', ' id="createSubmit" disabled');
+    <p class="muted">多组织时请选择组织。仅有一个时自动加入，无组织时自动创建并授予管理员角色。 / Choose among multiple organizations. A sole organization is used automatically. If none exist, the new user becomes admin of a new organization.</p>`,
+  button('创建账号', { action: 'user-create-submit' }, 'primary', ' id="createSubmit" disabled'));
   loadAccountOrgs($('createOrgStatus'), $('createOrg'));
-  $('modal').hidden = false;
-  document.body.classList.add('modal-open');
   $('createEmail').focus();
 }
 
@@ -993,8 +988,7 @@ async function generateInvite() {
 
 function openImport() {
   state.modalUser = null;
-  $('modalTitle').textContent = '批量导入账号';
-  $('modalBody').innerHTML = `<p>从表格复制 1–100 行，不含表头。每行一个账号，按以下顺序排列六列，用制表符分隔。</p>
+  openModal('批量导入账号', `<p>从表格复制 1–100 行，不含表头。每行一个账号，按以下顺序排列六列，用制表符分隔。</p>
     <p class="mono">email → username → phone → password → role → orgId</p>
     <p>用户名和手机号可以留空，但不能删除这两列。密码至少需要 8 个字符。</p>
     <p class="mono">phone: E.164 (+14155550123) · role: member / admin</p>
@@ -1003,11 +997,8 @@ function openImport() {
       <input id="importPaste" type="password" autocomplete="off" placeholder="Ctrl + V / ⌘ + V"></label>
     <p id="importStatus" role="status"></p>
     <details><summary>可用组织（点击选中组织标识后复制）</summary>
-      <div id="importOrgs" class="org-list"></div></details>`;
+      <div id="importOrgs" class="org-list"></div></details>`);
   loadAccountOrgs($('importOrgs'));
-  $('modalFooter').innerHTML = '';
-  $('modal').hidden = false;
-  document.body.classList.add('modal-open');
   $('importPaste').addEventListener('paste', importUsers);
   $('importPaste').addEventListener('beforeinput', event => event.preventDefault());
   $('importPaste').focus();

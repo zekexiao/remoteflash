@@ -1,15 +1,4 @@
-using System.Diagnostics;
-using System.Globalization;
-using System.Net;
-using System.Net.Sockets;
-using System.Runtime.CompilerServices;
-using Avalonia;
 using Avalonia.Styling;
-using Avalonia.Threading;
-using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.Input;
-using RemoteFlash.App.Services;
-using RemoteFlash.Native;
 
 namespace RemoteFlash.App.ViewModels;
 
@@ -277,7 +266,11 @@ public sealed partial class SettingsViewModel : ObservableObject
     private string _enterpriseCheckError = "";
     private EnterpriseFailure _enterpriseCheckFailure;
 
-    [ObservableProperty] private ServerMode _connectionMode = ServerMode.DirectIp;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(UseServer), nameof(ServerTypeSelection), nameof(IsEnterprise),
+        nameof(ServiceConnectionLabel), nameof(SharingServerHeading), nameof(UseBrowserSignIn), nameof(ShowJoinSection),
+        nameof(ShowRelayLinkInput), nameof(ShowRelayAddressInput), nameof(CanControlOthers), nameof(ControlPolicyText))]
+    private ServerMode _connectionMode = ServerMode.DirectIp;
     [ObservableProperty] private string _enterpriseAccountOrigin = "";
     private string _relayKeyScope = "";
     private ServerMode _lastServerMode = ServerMode.Forward;
@@ -385,17 +378,6 @@ public sealed partial class SettingsViewModel : ObservableObject
     {
         if (UseServer)
             _lastServerMode = value;
-        OnPropertyChanged(nameof(UseServer));
-        OnPropertyChanged(nameof(ServerTypeSelection));
-        OnPropertyChanged(nameof(IsEnterprise));
-        OnPropertyChanged(nameof(ServiceConnectionLabel));
-        OnPropertyChanged(nameof(SharingServerHeading));
-        OnPropertyChanged(nameof(UseBrowserSignIn));
-        OnPropertyChanged(nameof(ShowJoinSection));
-        OnPropertyChanged(nameof(ShowRelayLinkInput));
-        OnPropertyChanged(nameof(ShowRelayAddressInput));
-        OnPropertyChanged(nameof(CanControlOthers));
-        OnPropertyChanged(nameof(ControlPolicyText));
         OnRelayAddressChanged(RelayAddress);
     }
 
@@ -438,13 +420,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             Main.RemoteSession.ConnectByDeviceId = false;
         }
         if (_settingsLoaded && _accountToken.Length > 0 && !AccountCredentialsMatch(configured))
-        {
-            ClearAccountCredentials();
-            AccountPlan = "";
-            Main.DeviceList.AccountDevices.Clear();
-            AccountStatus = Strings.TheServerChangedSignInAgain;
-            Main.Settings.AccountServerAddress = "";
-        }
+            ClearAccountSession(Strings.TheServerChangedSignInAgain);
         AccountSignedIn = IsEnterprise && _accountToken.Length > 0;
         Main.DeviceList.RefreshDeviceEntries();
         if (!RelayEnabled && Main.Sharing.ShareLink.Length > 0)
@@ -559,15 +535,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         if (AccountSignedIn &&
             (capabilities is { AccountRequired: false } || IsEnterprise && capabilities is not null &&
              (DeploymentId.Length == 0 || !string.Equals(Main.Settings.AccountDeploymentId, DeploymentId, StringComparison.Ordinal))))
-        {
-            ClearAccountCredentials();
-            AccountSignedIn = false;
-            AccountPlan = "";
-            Main.DeviceList.AccountDevices.Clear();
-            Main.Settings.AccountServerAddress = "";
-            AccountStatus = Strings.ThisServerDoesNotSupportAccounts;
-            SaveSettings();
-        }
+            ClearAccountSession(Strings.ThisServerDoesNotSupportAccounts, save: true);
         Main.DeviceList.RefreshDeviceEntries();
         if (IsEnterprise && DeploymentId.Length > 0)
         {
@@ -1128,10 +1096,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             AccountStatus = failure == EnterpriseFailure.RequestFailed ? error.Message : EnterpriseErrors.Describe(failure);
             if (failure != EnterpriseFailure.SignInExpired)
                 return;
-            ClearAccountCredentials();
-            AccountSignedIn = false;
-            Main.DeviceList.AccountDevices.Clear();
-            Main.Settings.AccountServerAddress = "";
+            ClearAccountSession("");
             SaveSettings();
             await EndAccountSessionAsync(AccountStatus, failure: failure);
             return;
@@ -1146,9 +1111,19 @@ public sealed partial class SettingsViewModel : ObservableObject
         await EndAccountSessionAsync(Strings.AccountExpiredSessionEnded);
     }
 
-    private void ClearAccountCredentials()
+    private void ClearAccountCredentials() => _accountToken = "";
+
+    private void ClearAccountSession(string status, bool save = false)
     {
-        _accountToken = "";
+        ClearAccountCredentials();
+        AccountSignedIn = false;
+        AccountPlan = "";
+        Main.DeviceList.AccountDevices.Clear();
+        Main.Settings.AccountServerAddress = "";
+        if (status.Length > 0)
+            AccountStatus = status;
+        if (save)
+            SaveSettings();
     }
 
     private Task EndAccountSessionAsync(string error, string? deviceId = null,
@@ -1276,13 +1251,7 @@ public sealed partial class SettingsViewModel : ObservableObject
                 // Local state is cleared even when the server is unreachable.
             }
             if (principal != _accountToken) return;
-            ClearAccountCredentials();
-            AccountSignedIn = false;
-            AccountPlan = "";
-            Main.DeviceList.AccountDevices.Clear();
-            AccountStatus = Strings.SignedOut;
-            Main.Settings.AccountServerAddress = "";
-            SaveSettings();
+            ClearAccountSession(Strings.SignedOut, save: true);
         }
         finally
         {
@@ -1520,11 +1489,7 @@ public sealed partial class SettingsViewModel : ObservableObject
                 File.Delete(path);
             Main.RemoteSession.Status = Strings.TrustedFingerprintsCleared;
         }
-        catch (IOException)
-        {
-            Main.RemoteSession.Status = Strings.CouldNotClearKnownHosts;
-        }
-        catch (UnauthorizedAccessException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             Main.RemoteSession.Status = Strings.CouldNotClearKnownHosts;
         }

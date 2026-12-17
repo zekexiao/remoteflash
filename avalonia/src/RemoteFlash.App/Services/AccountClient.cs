@@ -1,10 +1,5 @@
-using System.Buffers.Binary;
-using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Numerics;
-using System.Text;
-using System.Text.Json;
-using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 
 namespace RemoteFlash.App.Services;

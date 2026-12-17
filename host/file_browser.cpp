@@ -264,6 +264,71 @@ void FileBrowser::onDirList(const DirListMsg& msg, uint64_t sessionId, FileBrows
     listings_[sessionId] = std::move(st);
 }
 
+FileGetStatus FileBrowser::prepareDownload(Download& d, FileGetMetaMsg* meta, const std::filesystem::path& path,
+                                           uint32_t startChunk, bool requireExactSize, bool openHandle,
+                                           FileBrowserTransport& tx) {
+    const uint64_t sessionId = d.sessionId;
+    const auto fail = [&](FileGetStatus status) {
+        if (meta) {
+            meta->status = static_cast<uint8_t>(status);
+            sendFileMeta(sessionId, *meta, tx);
+        }
+        return status;
+    };
+    {
+        UserImpersonation imp;
+        if (!imp.ok())
+            return fail(FileGetStatus::Denied);
+        std::error_code ec;
+        const auto status = std::filesystem::status(path, ec);
+        if (ec || !std::filesystem::exists(status))
+            return fail(FileGetStatus::NotFound);
+        if (!std::filesystem::is_regular_file(status))
+            return fail(FileGetStatus::NotAFile);
+        std::error_code sizeEc;
+        const uint64_t size = std::filesystem::file_size(path, sizeEc);
+        if (sizeEc)
+            return fail(requireExactSize ? FileGetStatus::Denied : FileGetStatus::Failed);
+        if (requireExactSize && size != d.clipExpectedSize)
+            return fail(FileGetStatus::Denied);
+        if (!tx.allowDownload(size) || (requireExactSize && size > kFileBrowserMaxBytes))
+            return fail(FileGetStatus::Denied);
+        if (!requireExactSize && size > kFileBrowserMaxBytes)
+            return fail(FileGetStatus::Failed);
+        const uint64_t chunks = (size + kFileChunkSize - 1) / kFileChunkSize;
+        if (chunks > 0xffffffffull || (!requireExactSize && startChunk > chunks))
+            return fail(FileGetStatus::Failed);
+        d.fileSize = size;
+        d.chunkCount = static_cast<uint32_t>(chunks);
+        d.startChunk = d.nextChunk = d.ackedPrefix = startChunk;
+        d.lastTouchedUs = nowUs();
+        if (openHandle) {
+            // The handle is opened as the console user. From here on the read
+            // uses that handle, so the file cannot be swapped for another one
+            // behind the client's back.
+            d.in.open(path, std::ios::binary | std::ios::in);
+            if (!d.in)
+                return fail(FileGetStatus::Failed);
+        }
+        if (meta) {
+            std::error_code timeEc;
+            meta->mtimeSec = toUnixSeconds(std::filesystem::last_write_time(path, timeEc));
+        }
+    }
+    if (meta) {
+        meta->status = static_cast<uint8_t>(FileGetStatus::Ok);
+        meta->chunkCount = d.chunkCount;
+        meta->fileSize = d.fileSize;
+        meta->name = d.displayName;
+        if (requireExactSize && meta->name.size() > kFileMetaMaxName)
+            meta->name.resize(kFileMetaMaxName);
+        sendFileMeta(sessionId, *meta, tx);
+    }
+    if (d.startChunk >= d.chunkCount && d.in.is_open())
+        d.in.close();
+    return FileGetStatus::Ok;
+}
+
 FileGetInfo FileBrowser::inspectFileGet(const FileGetMsg& msg, FileBrowserTransport& tx) {
     FileGetInfo info;
     if (msg.transferId == 0)
@@ -274,41 +339,15 @@ FileGetInfo FileBrowser::inspectFileGet(const FileGetMsg& msg, FileBrowserTransp
         return info;
     }
     info.path = resolved.utf8;
-    {
-        UserImpersonation imp;
-        if (!imp.ok()) {
-            info.status = FileGetStatus::Denied;
-            return info;
-        }
-        std::error_code ec;
-        const auto status = std::filesystem::status(resolved.path, ec);
-        if (ec || !std::filesystem::exists(status)) {
-            info.status = FileGetStatus::NotFound;
-            return info;
-        }
-        if (!std::filesystem::is_regular_file(status)) {
-            info.status = FileGetStatus::NotAFile;
-            return info;
-        }
-        std::error_code sizeEc;
-        const uint64_t size = std::filesystem::file_size(resolved.path, sizeEc);
-        if (sizeEc)
-            return info;
-        if (!tx.allowDownload(size)) {
-            info.status = FileGetStatus::Denied;
-            return info;
-        }
-        if (size > kFileBrowserMaxBytes)
-            return info;
-        const uint64_t chunks = (size + kFileChunkSize - 1) / kFileChunkSize;
-        if (chunks > 0xffffffffull || msg.startChunk > chunks)
-            return info;
-        info.fileSize = size;
-        info.chunkCount = static_cast<uint32_t>(chunks);
+    Download d;
+    d.displayName = utf8Path(resolved.path.filename());
+    info.status = prepareDownload(d, nullptr, resolved.path, msg.startChunk, false, false, tx);
+    if (info.status == FileGetStatus::Ok) {
+        info.fileSize = d.fileSize;
+        info.chunkCount = d.chunkCount;
         info.startChunk = msg.startChunk;
-        info.name = utf8Path(resolved.path.filename());
+        info.name = d.displayName;
     }
-    info.status = FileGetStatus::Ok;
     return info;
 }
 
@@ -316,87 +355,24 @@ FileGetStatus FileBrowser::onFileGet(const FileGetMsg& msg, uint64_t sessionId, 
     FileGetMetaMsg meta;
     meta.transferId = msg.transferId;
     meta.status = static_cast<uint8_t>(FileGetStatus::Failed);
-
     if (msg.transferId == 0) {
         sendFileMeta(sessionId, meta, tx);
         return FileGetStatus::Failed;
     }
     const FilePathResult resolved = resolveHostPath(msg.path);
     if (resolved.status != FilePathStatus::Ok) {
-        if (resolved.status == FilePathStatus::Denied)
-            meta.status = static_cast<uint8_t>(FileGetStatus::Denied);
+        meta.status = static_cast<uint8_t>(resolved.status == FilePathStatus::Denied ? FileGetStatus::Denied
+                                                                                     : FileGetStatus::Failed);
         sendFileMeta(sessionId, meta, tx);
         return resolved.status == FilePathStatus::Denied ? FileGetStatus::Denied : FileGetStatus::Failed;
     }
-
     Download d;
     d.sessionId = sessionId;
     d.transferId = msg.transferId;
-    d.path = resolved.path;
     d.displayName = utf8Path(resolved.path.filename());
-    {
-        UserImpersonation imp;
-        if (!imp.ok()) {
-            meta.status = static_cast<uint8_t>(FileGetStatus::Denied);
-            sendFileMeta(sessionId, meta, tx);
-            return FileGetStatus::Denied;
-        }
-        std::error_code ec;
-        const auto status = std::filesystem::status(resolved.path, ec);
-        if (ec || !std::filesystem::exists(status)) {
-            meta.status = static_cast<uint8_t>(FileGetStatus::NotFound);
-            sendFileMeta(sessionId, meta, tx);
-            return FileGetStatus::NotFound;
-        }
-        if (!std::filesystem::is_regular_file(status)) {
-            meta.status = static_cast<uint8_t>(FileGetStatus::NotAFile);
-            sendFileMeta(sessionId, meta, tx);
-            return FileGetStatus::NotAFile;
-        }
-        std::error_code sizeEc;
-        const uint64_t size = std::filesystem::file_size(resolved.path, sizeEc);
-        if (sizeEc) {
-            sendFileMeta(sessionId, meta, tx);
-            return FileGetStatus::Failed;
-        }
-        if (!tx.allowDownload(size)) {
-            meta.status = static_cast<uint8_t>(FileGetStatus::Denied);
-            sendFileMeta(sessionId, meta, tx);
-            return FileGetStatus::Denied;
-        }
-        if (size > kFileBrowserMaxBytes) {
-            sendFileMeta(sessionId, meta, tx);
-            return FileGetStatus::Failed;
-        }
-        const uint64_t chunks = (size + kFileChunkSize - 1) / kFileChunkSize;
-        if (chunks > 0xffffffffull || msg.startChunk > chunks) {
-            sendFileMeta(sessionId, meta, tx);
-            return FileGetStatus::Failed;
-        }
-        d.fileSize = size;
-        d.chunkCount = static_cast<uint32_t>(chunks);
-        d.startChunk = msg.startChunk;
-        d.nextChunk = msg.startChunk;
-        d.ackedPrefix = msg.startChunk;
-        d.lastTouchedUs = nowUs();
-        // The handle is opened as the console user. From here on the read
-        // uses that handle, so the file cannot be swapped for another one
-        // behind the client's back.
-        d.in.open(resolved.path, std::ios::binary | std::ios::in);
-        if (!d.in) {
-            sendFileMeta(sessionId, meta, tx);
-            return FileGetStatus::Failed;
-        }
-        std::error_code timeEc;
-        meta.mtimeSec = toUnixSeconds(std::filesystem::last_write_time(resolved.path, timeEc));
-    }
-
-    meta.status = static_cast<uint8_t>(FileGetStatus::Ok);
-    meta.chunkCount = d.chunkCount;
-    meta.fileSize = d.fileSize;
-    meta.name = d.displayName;
-    sendFileMeta(sessionId, meta, tx);
-
+    const FileGetStatus status = prepareDownload(d, &meta, resolved.path, msg.startChunk, false, true, tx);
+    if (status != FileGetStatus::Ok)
+        return status;
     if (d.startChunk >= d.chunkCount) {
         remoteflash::log::info("file browser: %s is already complete on the client\n", d.displayName.c_str());
         return FileGetStatus::Ok;
@@ -418,78 +394,20 @@ FileGetStatus FileBrowser::onClipFileGet(uint64_t sessionId, uint32_t transferId
         sendFileMeta(sessionId, meta, tx);
         return FileGetStatus::Failed;
     }
-    Download d;
-    d.sessionId = sessionId;
-    d.transferId = transferId;
-    d.displayName = displayName;
-    d.clipboard = true;
     const auto resolved = validatedHostNativePath(pathUtf8);
     if (!resolved) {
         sendFileMeta(sessionId, meta, tx);
         return FileGetStatus::Failed;
     }
-    {
-        UserImpersonation imp;
-        if (!imp.ok()) {
-            meta.status = static_cast<uint8_t>(FileGetStatus::Denied);
-            sendFileMeta(sessionId, meta, tx);
-            return FileGetStatus::Denied;
-        }
-        std::error_code ec;
-        const auto status = std::filesystem::status(*resolved, ec);
-        if (ec || !std::filesystem::exists(status)) {
-            meta.status = static_cast<uint8_t>(FileGetStatus::NotFound);
-            sendFileMeta(sessionId, meta, tx);
-            return FileGetStatus::NotFound;
-        }
-        if (!std::filesystem::is_regular_file(status)) {
-            meta.status = static_cast<uint8_t>(FileGetStatus::NotAFile);
-            sendFileMeta(sessionId, meta, tx);
-            return FileGetStatus::NotAFile;
-        }
-        std::error_code sizeEc;
-        const uint64_t size = std::filesystem::file_size(*resolved, sizeEc);
-        if (sizeEc || size != expectedSize) {
-            meta.status = static_cast<uint8_t>(FileGetStatus::Denied);
-            sendFileMeta(sessionId, meta, tx);
-            return FileGetStatus::Denied;
-        }
-        if (!tx.allowDownload(size) || size > kFileBrowserMaxBytes) {
-            meta.status = static_cast<uint8_t>(FileGetStatus::Denied);
-            sendFileMeta(sessionId, meta, tx);
-            return FileGetStatus::Denied;
-        }
-        const uint64_t chunks = (size + kFileChunkSize - 1) / kFileChunkSize;
-        if (chunks > 0xffffffffull) {
-            sendFileMeta(sessionId, meta, tx);
-            return FileGetStatus::Failed;
-        }
-        d.path = *resolved;
-        d.fileSize = size;
-        d.chunkCount = static_cast<uint32_t>(chunks);
-        d.startChunk = 0;
-        d.nextChunk = 0;
-        d.ackedPrefix = 0;
-        d.lastTouchedUs = nowUs();
-        d.in.open(d.path, std::ios::binary | std::ios::in);
-        if (!d.in) {
-            sendFileMeta(sessionId, meta, tx);
-            return FileGetStatus::Failed;
-        }
-        std::error_code timeEc;
-        meta.mtimeSec = toUnixSeconds(std::filesystem::last_write_time(d.path, timeEc));
-    }
-    meta.status = static_cast<uint8_t>(FileGetStatus::Ok);
-    meta.chunkCount = d.chunkCount;
-    meta.fileSize = d.fileSize;
-    meta.name = d.displayName;
-    if (meta.name.size() > kFileMetaMaxName)
-        meta.name.resize(kFileMetaMaxName);
-    sendFileMeta(sessionId, meta, tx);
-    if (d.startChunk >= d.chunkCount) {
-        d.in.close();
-        return FileGetStatus::Ok;
-    }
+    Download d;
+    d.sessionId = sessionId;
+    d.transferId = transferId;
+    d.displayName = displayName;
+    d.clipboard = true;
+    d.clipExpectedSize = expectedSize;
+    const FileGetStatus status = prepareDownload(d, &meta, *resolved, 0, true, true, tx);
+    if (status != FileGetStatus::Ok || d.startChunk >= d.chunkCount)
+        return status;
     downloads_[sessionId][transferId] = std::move(d);
     return FileGetStatus::Ok;
 }
@@ -505,10 +423,7 @@ void FileBrowser::onFileAck(const FileAckMsg& msg, uint64_t sessionId) {
     if (msg.status != 0) {
         remoteflash::log::warn("file browser: client could not write chunk %u of %s\n", msg.chunkIndex,
                                d.displayName.c_str());
-        d.in.close();
-        it->second.erase(entry);
-        if (it->second.empty())
-            downloads_.erase(it);
+        eraseDownload(sessionId, msg.transferId);
         return;
     }
     if (msg.chunkIndex < d.startChunk || msg.chunkIndex >= d.nextChunk)
@@ -528,10 +443,7 @@ void FileBrowser::onFileAck(const FileAckMsg& msg, uint64_t sessionId) {
     if (d.ackedPrefix < d.chunkCount)
         return;
     remoteflash::log::info("file browser: %s complete\n", d.displayName.c_str());
-    d.in.close();
-    it->second.erase(entry);
-    if (it->second.empty())
-        downloads_.erase(it);
+    eraseDownload(sessionId, msg.transferId);
 }
 
 void FileBrowser::onFileCtl(const FileCtlMsg& msg, uint64_t sessionId) {
@@ -561,12 +473,7 @@ void FileBrowser::onFileCtl(const FileCtlMsg& msg, uint64_t sessionId) {
         d.nextChunk = d.ackedPrefix;
         d.outOfOrder.clear();
         return;
-    case FileCtlAction::Cancel:
-        d.in.close();
-        it->second.erase(entry);
-        if (it->second.empty())
-            downloads_.erase(it);
-        return;
+    case FileCtlAction::Cancel: eraseDownload(sessionId, msg.transferId); return;
     }
 }
 
@@ -603,6 +510,19 @@ void FileBrowser::pump(uint64_t sessionId, FileBrowserTransport& tx) {
         return;
     pumpListing(sessionId, tx);
     pumpDownloads(sessionId, tx);
+}
+
+void FileBrowser::eraseDownload(uint64_t sessionId, uint32_t transferId) {
+    const auto it = downloads_.find(sessionId);
+    if (it == downloads_.end())
+        return;
+    const auto entry = it->second.find(transferId);
+    if (entry == it->second.end())
+        return;
+    entry->second.in.close();
+    it->second.erase(entry);
+    if (it->second.empty())
+        downloads_.erase(it);
 }
 
 void FileBrowser::closeSession(uint64_t sessionId) {

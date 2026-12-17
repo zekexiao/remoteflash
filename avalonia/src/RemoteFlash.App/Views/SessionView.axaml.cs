@@ -1,23 +1,6 @@
 using System.Collections;
-using System.ComponentModel;
-using System.Diagnostics;
-using System.Security.Cryptography;
-using System.Text;
-using Avalonia;
-using Avalonia.Controls;
-using Avalonia.Controls.Primitives;
-using Avalonia.Input;
-using Avalonia.Input.Platform;
-using Avalonia.Interactivity;
-using Avalonia.Media;
 using Avalonia.Media.Imaging;
-using Avalonia.Platform.Storage;
-using Avalonia.Threading;
-using Avalonia.VisualTree;
 using RemoteFlash.App.Controls;
-using RemoteFlash.App.Services;
-using RemoteFlash.App.ViewModels;
-using RemoteFlash.Native;
 
 namespace RemoteFlash.App.Views;
 
@@ -267,6 +250,11 @@ public partial class SessionView : UserControl
         if (e.PropertyName == nameof(MainViewModel.ExitConfirmationVisible) &&
             Vm is { IsDetached: false } vm && vm.Main.ExitConfirmationVisible && VideoArea.IsFocused)
             ReleaseRemoteInput();
+        RefreshHostState();
+    }
+
+    private void RefreshHostState()
+    {
         RequestVideoHost();
         UpdateVideoHostVisibility();
         UpdateKeyboardCapture();
@@ -287,11 +275,7 @@ public partial class SessionView : UserControl
         }
         if (e.PropertyName is nameof(SessionViewModel.SessionConnected) or nameof(SessionViewModel.PromptVisible))
         {
-            RequestVideoHost();
-            UpdateVideoHostVisibility();
-            UpdateKeyboardCapture();
-            UpdateCursor();
-            UpdateHud();
+            RefreshHostState();
             return;
         }
         if (e.PropertyName == nameof(SessionViewModel.IsActiveTab))
@@ -1146,23 +1130,10 @@ public partial class SessionView : UserControl
         if (limits is { } host)
         {
             var fps = host.Fps > 0 ? $"{host.Fps} fps" : Strings.Auto;
-            var rate = host.RateLabel;
-            items.Add(new MenuItem { Header = Strings.Format(Strings.SessionCeiling, fps, rate), IsEnabled = false });
+            items.Add(new MenuItem { Header = Strings.Format(Strings.SessionCeiling, fps, host.RateLabel), IsEnabled = false });
         }
-        for (var i = 0; i < SessionQuality.OptionCount; ++i)
-        {
-            var presetIndex = i;
-            var presetItem = new MenuItem
-            {
-                Header = vm.QualityOptions[i],
-                IsEnabled = limits?.Allows(i) == true,
-                ToggleType = MenuItemToggleType.Radio,
-                GroupName = "QualityPreset",
-                IsChecked = vm.EffectiveQuality == i,
-            };
-            presetItem.Click += (_, _) => vm.ChooseQuality(presetIndex);
-            items.Add(presetItem);
-        }
+        AddChoiceItems(items, "QualityPreset", vm.QualityOptions, i => limits?.Allows(i) == true,
+            vm.EffectiveQuality, vm.ChooseQuality);
 
         items.Add(new Separator());
 
@@ -1170,82 +1141,58 @@ public partial class SessionView : UserControl
         var bitrateLabel = active.BitrateMbps > 0
             ? string.Format(Strings.BitrateMbpsFormat, active.BitrateMbps)
             : Strings.Auto;
-        var bitrateMenu = new MenuItem { Header = $"{Strings.Bitrate} · {bitrateLabel}" };
-        foreach (var mbps in SessionQuality.BitrateMenuValues)
-        {
-            var value = mbps;
-            var label = value == 0 ? Strings.Auto : string.Format(Strings.BitrateMbpsFormat, value);
-            var option = new MenuItem
-            {
-                Header = label,
-                ToggleType = MenuItemToggleType.Radio,
-                GroupName = "CustomBitrate",
-                IsEnabled = limits is { Custom: true } bitrate && bitrate.SupportsRate(value),
-                IsChecked = active.BitrateMbps == value,
-            };
-            option.Click += (_, _) => ApplyCustomQualityChange(vm, bitrateMbps: value);
-            bitrateMenu.Items.Add(option);
-        }
-        bitrateMenu.IsEnabled = limits is { Custom: true };
-        items.Add(bitrateMenu);
+        var bitrateLabels = SessionQuality.BitrateMenuValues
+            .Select(value => value == 0 ? Strings.Auto : string.Format(Strings.BitrateMbpsFormat, value)).ToArray();
+        items.Add(CreateChoiceMenu("CustomBitrate", bitrateLabels, limits is { Custom: true },
+            i => limits is { Custom: true } bitrate && bitrate.SupportsRate(SessionQuality.BitrateMenuValues[i]),
+            Array.IndexOf(SessionQuality.BitrateMenuValues, active.BitrateMbps),
+            i => ApplyCustomQualityChange(vm, bitrateMbps: SessionQuality.BitrateMenuValues[i]),
+            $"{Strings.Bitrate} · {bitrateLabel}"));
 
         var fpsLabel = active.Fps == 0 ? Strings.Auto : Strings.Format(Strings.FpsFormat, active.Fps);
-        var fpsMenu = new MenuItem { Header = $"{Strings.FrameRate} · {fpsLabel}" };
-        for (var i = 0; i < vm.FpsOptions.Count; ++i)
-        {
-            var index = i;
-            var option = new MenuItem
-            {
-                Header = vm.FpsOptions[i],
-                ToggleType = MenuItemToggleType.Radio,
-                GroupName = "CustomFps",
-                IsEnabled = limits is { CustomFps: true } frame &&
-                    (frame.Fps == 0 || SessionQuality.FpsValues[i] <= frame.Fps),
-                IsChecked = SessionQuality.FpsValues[index] == active.Fps,
-            };
-            option.Click += (_, _) => vm.ApplyCustomFps(index);
-            fpsMenu.Items.Add(option);
-        }
-        fpsMenu.IsEnabled = limits is { CustomFps: true };
-        items.Add(fpsMenu);
+        items.Add(CreateChoiceMenu("CustomFps", vm.FpsOptions, limits is { CustomFps: true },
+            i => limits is { CustomFps: true } frame && (frame.Fps == 0 || SessionQuality.FpsValues[i] <= frame.Fps),
+            Array.IndexOf(SessionQuality.FpsValues, active.Fps), vm.ApplyCustomFps,
+            $"{Strings.FrameRate} · {fpsLabel}"));
 
         var chromaIndex = SessionQuality.ChromaIndexFor(active.Chroma);
-        var chromaMenu = new MenuItem { Header = $"{Strings.ColorFormat} · {vm.ChromaOptions[chromaIndex]}" };
-        for (var i = 0; i < vm.ChromaOptions.Count; ++i)
-        {
-            var index = i;
-            var option = new MenuItem
-            {
-                Header = vm.ChromaOptions[i],
-                ToggleType = MenuItemToggleType.Radio,
-                GroupName = "CustomChroma",
-                IsEnabled = limits?.SupportsChroma(SessionQuality.ChromaValues[i]) != false,
-                IsChecked = chromaIndex == index,
-            };
-            option.Click += (_, _) => ApplyCustomQualityChange(vm, chromaIndex: index);
-            chromaMenu.Items.Add(option);
-        }
-        chromaMenu.IsEnabled = limits is { Custom: true };
-        items.Add(chromaMenu);
+        items.Add(CreateChoiceMenu("CustomChroma", vm.ChromaOptions, limits is { Custom: true },
+            i => limits?.SupportsChroma(SessionQuality.ChromaValues[i]) != false, chromaIndex,
+            i => ApplyCustomQualityChange(vm, chromaIndex: i),
+            $"{Strings.ColorFormat} · {vm.ChromaOptions[chromaIndex]}"));
 
         var codecIndex = SessionQuality.CodecIndexFor(active.Codec);
-        var codecMenu = new MenuItem { Header = $"{Strings.Codec} · {vm.CodecOptions[codecIndex]}" };
-        for (var i = 0; i < vm.CodecOptions.Count; ++i)
+        items.Add(CreateChoiceMenu("CustomCodec", vm.CodecOptions, limits is { Custom: true },
+            i => limits?.SupportsCodec(SessionQuality.CodecValues[i]) != false, codecIndex,
+            i => ApplyCustomQualityChange(vm, codecIndex: i),
+            $"{Strings.Codec} · {vm.CodecOptions[codecIndex]}"));
+    }
+
+    private static MenuItem CreateChoiceMenu(string group, IReadOnlyList<string> options, bool menuEnabled,
+        Func<int, bool> enabled, int selected, Action<int> choose, string? header = null)
+    {
+        var menu = new MenuItem { Header = header, IsEnabled = menuEnabled };
+        AddChoiceItems(menu.Items, group, options, enabled, selected, choose);
+        return menu;
+    }
+
+    private static void AddChoiceItems(IList items, string group, IReadOnlyList<string> options,
+        Func<int, bool> enabled, int selected, Action<int> choose)
+    {
+        for (var i = 0; i < options.Count; ++i)
         {
             var index = i;
             var option = new MenuItem
             {
-                Header = vm.CodecOptions[i],
+                Header = options[i],
                 ToggleType = MenuItemToggleType.Radio,
-                GroupName = "CustomCodec",
-                IsEnabled = limits?.SupportsCodec(SessionQuality.CodecValues[i]) != false,
-                IsChecked = codecIndex == index,
+                GroupName = group,
+                IsEnabled = enabled(i),
+                IsChecked = selected == index,
             };
-            option.Click += (_, _) => ApplyCustomQualityChange(vm, codecIndex: index);
-            codecMenu.Items.Add(option);
+            option.Click += (_, _) => choose(index);
+            items.Add(option);
         }
-        codecMenu.IsEnabled = limits is { Custom: true };
-        items.Add(codecMenu);
     }
 
     private static void ApplyCustomQualityChange(SessionViewModel vm, int? bitrateMbps = null,
@@ -1273,162 +1220,90 @@ public partial class SessionView : UserControl
     private void PopulateMoreMenu(IList items, SessionViewModel vm)
     {
         items.Clear();
-
-        var hudItem = new MenuItem
-        {
-            Header = Strings.FloatingHud,
-            ToggleType = MenuItemToggleType.CheckBox,
-            IsChecked = vm.ShowHud,
-        };
-        hudItem.Click += (_, _) => vm.ShowHud = !vm.ShowHud;
-        items.Add(hudItem);
-
+        items.Add(CreateMenuItem(Strings.FloatingHud, () => vm.ShowHud = !vm.ShowHud,
+            isChecked: vm.ShowHud, toggleType: MenuItemToggleType.CheckBox));
         items.Add(CreateRemoteCursorMenuItem(vm.ShowRemoteCursor, visible => vm.ShowRemoteCursor = visible));
         items.Add(CreateClipboardSyncMenuItem(vm.SyncClipboard, enabled => vm.SyncClipboard = enabled));
         if (!vm.Main.IsAndroid)
         {
             var viewMode = new MenuItem { Header = Strings.ViewMode };
             foreach (var actual in new[] { false, true })
-            {
-                var mode = new MenuItem
-                {
-                    Header = actual ? Strings.ActualSize : Strings.FitToWindow,
-                    ToggleType = MenuItemToggleType.Radio,
-                    IsChecked = vm.ActualSize == actual,
-                };
-                mode.Click += (_, _) => vm.ActualSize = actual;
-                viewMode.Items.Add(mode);
-            }
+                viewMode.Items.Add(CreateMenuItem(actual ? Strings.ActualSize : Strings.FitToWindow,
+                    () => vm.ActualSize = actual, isChecked: vm.ActualSize == actual,
+                    toggleType: MenuItemToggleType.Radio));
             items.Add(viewMode);
         }
         if (vm.CanManageVirtualDisplay)
-        {
-            var display = new MenuItem { Header = Strings.VirtualDisplay };
-            display.Click += (_, _) => vm.VirtualDisplayVisible = vm.CanManageVirtualDisplay;
-            items.Add(display);
-        }
+            items.Add(CreateMenuItem(Strings.VirtualDisplay, () => vm.VirtualDisplayVisible = true));
         if (vm.CanManageMonitors)
-        {
-            var monitors = new MenuItem { Header = Strings.Monitors };
-            monitors.Click += (_, _) => vm.OpenMonitors();
-            items.Add(monitors);
-        }
+            items.Add(CreateMenuItem(Strings.Monitors, vm.OpenMonitors));
 
         if (vm.Main.IsAndroid)
         {
             var qualitySubmenu = new MenuItem { Header = $"{Strings.Quality} · {vm.QualityButtonText}" };
             PopulateQualityMenu(qualitySubmenu.Items, vm);
             items.Add(qualitySubmenu);
-
             items.Add(CreateVirtualMouseMenuItem(_virtualMouseOn, vm.CanUsePointer && !vm.WatchMode, enabled =>
             {
                 CloseMenus();
                 SetVirtualMouse(enabled);
             }));
-
             items.Add(new Separator());
-
-            var readClip = new MenuItem { Header = Strings.ReadRemoteClipboard, IsEnabled = vm.CanReadClipboard };
-            readClip.Click += CopyClipboard_Click;
-            items.Add(readClip);
-
-            var sendClip = new MenuItem { Header = Strings.SendLocalClipboard, IsEnabled = vm.CanWriteClipboard };
-            sendClip.Click += SendClipboard_Click;
-            items.Add(sendClip);
+            items.Add(CreateMenuItem(Strings.ReadRemoteClipboard, () => CopyClipboard_Click(null, new RoutedEventArgs()),
+                enabled: vm.CanReadClipboard));
+            items.Add(CreateMenuItem(Strings.SendLocalClipboard, () => SendClipboard_Click(null, new RoutedEventArgs()),
+                enabled: vm.CanWriteClipboard));
         }
 
         items.Add(new Separator());
-
-        var sendFiles = new MenuItem { Header = Strings.SendFiles, IsEnabled = vm.CanSendFiles };
-        sendFiles.Click += SendFile_Click;
-        items.Add(sendFiles);
-
+        items.Add(CreateMenuItem(Strings.SendFiles, () => SendFile_Click(null, new RoutedEventArgs()), enabled: vm.CanSendFiles));
         // The phone sends files with the system picker; both platforms browse
         // the host's file system in the file transfer page.
-        var fileTransfer = new MenuItem { Header = Strings.FileTransfer, IsEnabled = vm.CanBrowseFiles };
-        fileTransfer.Click += OpenFileTransfer_Click;
-        items.Add(fileTransfer);
-
+        items.Add(CreateMenuItem(Strings.FileTransfer, () => OpenFileTransfer_Click(null, new RoutedEventArgs()),
+            enabled: vm.CanBrowseFiles));
         if (vm.CanSendSecureAttention)
-        {
-            var sendSas = new MenuItem { Header = Strings.SendCtrlAltDel };
-            sendSas.Click += (_, _) =>
+            items.Add(CreateMenuItem(Strings.SendCtrlAltDel, () =>
             {
                 CloseMenus();
                 vm.SendSecureAttention();
                 VideoArea.Focus();
-            };
-            items.Add(sendSas);
-        }
-
-        var keyframe = new MenuItem { Header = Strings.RequestKeyframe };
-        keyframe.Click += RequestKeyFrame_Click;
-        items.Add(keyframe);
-
-        var releaseKeys = new MenuItem { Header = Strings.ReleaseAllKeys };
-        releaseKeys.Click += ReleaseKeys_Click;
-        items.Add(releaseKeys);
-
+            }));
+        items.Add(CreateMenuItem(Strings.RequestKeyframe, () => RequestKeyFrame_Click(null, new RoutedEventArgs())));
+        items.Add(CreateMenuItem(Strings.ReleaseAllKeys, () => ReleaseKeys_Click(null, new RoutedEventArgs())));
         items.Add(new Separator());
-
         if (!vm.Main.IsAndroid)
-        {
-            var windowItem = new MenuItem
-            {
-                Header = vm.IsDetached ? Strings.DockWindow : Strings.DetachWindow,
-            };
-            windowItem.Click += (_, _) =>
+            items.Add(CreateMenuItem(vm.IsDetached ? Strings.DockWindow : Strings.DetachWindow, () =>
             {
                 CloseMenus();
                 if (vm.IsDetached)
                     vm.Main.DockSession(vm);
                 else
                     vm.Main.DetachSession(vm);
-            };
-            items.Add(windowItem);
-        }
-
-        var hideBar = new MenuItem { Header = Strings.HideToolbar };
-        hideBar.Click += HideChrome_Click;
-        items.Add(hideBar);
+            }));
+        items.Add(CreateMenuItem(Strings.HideToolbar, () => HideChrome_Click(null, new RoutedEventArgs())));
     }
 
-    internal static MenuItem CreateRemoteCursorMenuItem(bool visible, Action<bool> setVisibility)
+    private static MenuItem CreateMenuItem(string header, Action click, bool enabled = true, bool? isChecked = null,
+        MenuItemToggleType toggleType = MenuItemToggleType.None)
     {
-        var item = new MenuItem
-        {
-            Header = Strings.ShowRemoteCursor,
-            ToggleType = MenuItemToggleType.CheckBox,
-            IsChecked = visible,
-        };
-        item.Click += (_, _) => setVisibility(!visible);
+        var item = new MenuItem { Header = header, IsEnabled = enabled, ToggleType = toggleType };
+        if (isChecked is { } value)
+            item.IsChecked = value;
+        item.Click += (_, _) => click();
         return item;
     }
 
-    internal static MenuItem CreateVirtualMouseMenuItem(bool on, bool available, Action<bool> setOn)
-    {
-        var item = new MenuItem
-        {
-            Header = Strings.VirtualMouse,
-            ToggleType = MenuItemToggleType.CheckBox,
-            IsChecked = on,
-            IsEnabled = available,
-        };
-        item.Click += (_, _) => setOn(!on);
-        return item;
-    }
+    internal static MenuItem CreateRemoteCursorMenuItem(bool visible, Action<bool> setVisibility) =>
+        CreateMenuItem(Strings.ShowRemoteCursor, () => setVisibility(!visible), isChecked: visible,
+            toggleType: MenuItemToggleType.CheckBox);
 
-    internal static MenuItem CreateClipboardSyncMenuItem(bool enabled, Action<bool> setEnabled)
-    {
-        var item = new MenuItem
-        {
-            Header = Strings.SyncClipboard,
-            ToggleType = MenuItemToggleType.CheckBox,
-            IsChecked = enabled,
-        };
-        item.Click += (_, _) => setEnabled(!enabled);
-        return item;
-    }
+    internal static MenuItem CreateVirtualMouseMenuItem(bool on, bool available, Action<bool> setOn) =>
+        CreateMenuItem(Strings.VirtualMouse, () => setOn(!on), enabled: available, isChecked: on,
+            toggleType: MenuItemToggleType.CheckBox);
+
+    internal static MenuItem CreateClipboardSyncMenuItem(bool enabled, Action<bool> setEnabled) =>
+        CreateMenuItem(Strings.SyncClipboard, () => setEnabled(!enabled), isChecked: enabled,
+            toggleType: MenuItemToggleType.CheckBox);
 
     private void MonitorRefresh_Click(object? sender, RoutedEventArgs e) => Vm?.RefreshMonitors();
 
@@ -1531,26 +1406,20 @@ public partial class SessionView : UserControl
 
     private void OpenIme()
     {
-        if (Vm is not { } vm)
+        if (Vm is null)
             return;
         _imeOn = true;
-        _typedSoFar = "";
-        _pendingImeText = "";
         HideKeyboardPanel();
         SetKeyboardCapture(false);
         if (PlatformFeatures.ImeInput is { } ime)
         {
             _imeTimer.Stop();
-            _suppressIme = true;
-            ImeBox.Text = "";
-            _suppressIme = false;
+            ResetImeBox();
             _imeInput.Start(ime, SendImeInput, OnNativeImeDismissed);
-            vm.ReportStatus(Strings.OnScreenKeyboardOpened);
+            Vm.ReportStatus(Strings.OnScreenKeyboardOpened);
             return;
         }
-        _suppressIme = true;
-        ImeBox.Text = "";
-        _suppressIme = false;
+        ResetImeBox();
         // Requesting focus from the UI thread after the click is what actually
         // raises the Android IME.
         Dispatcher.UIThread.Post(() =>
@@ -1559,7 +1428,6 @@ public partial class SessionView : UserControl
             PlatformFeatures.ShowSoftKeyboard?.Invoke();
             Vm?.ReportStatus(Strings.OnScreenKeyboardOpened);
         }, DispatcherPriority.Input);
-        _ = vm;
     }
 
     private void CloseIme()
@@ -1568,11 +1436,7 @@ public partial class SessionView : UserControl
         {
             _imeTimer.Stop();
             _imeOn = false;
-            _typedSoFar = "";
-            _pendingImeText = "";
-            _suppressIme = true;
-            ImeBox.Text = "";
-            _suppressIme = false;
+            ResetImeBox();
             _imeInput.Stop();
             VideoArea.Focus();
             UpdateKeyboardCapture();
@@ -1581,11 +1445,7 @@ public partial class SessionView : UserControl
         // Send whatever the IME has committed so far, then reset the mirror.
         FlushIme();
         _imeOn = false;
-        _typedSoFar = "";
-        _pendingImeText = "";
-        _suppressIme = true;
-        ImeBox.Text = "";
-        _suppressIme = false;
+        ResetImeBox();
         ImeBox.Clear();
         PlatformFeatures.HideSoftKeyboard?.Invoke();
         VideoArea.Focus();
@@ -1598,13 +1458,18 @@ public partial class SessionView : UserControl
             return;
         _imeTimer.Stop();
         _imeOn = false;
+        ResetImeBox();
+        VideoArea.Focus();
+        UpdateKeyboardCapture();
+    }
+
+    private void ResetImeBox()
+    {
         _typedSoFar = "";
         _pendingImeText = "";
         _suppressIme = true;
         ImeBox.Text = "";
         _suppressIme = false;
-        VideoArea.Focus();
-        UpdateKeyboardCapture();
     }
 
     private bool ImeHasInputFocus => _imeOn && (ImeBox.IsFocused || _imeInput.UsesNativeBridge);

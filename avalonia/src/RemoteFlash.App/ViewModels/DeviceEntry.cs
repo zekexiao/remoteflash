@@ -1,4 +1,3 @@
-using RemoteFlash.App.Services;
 
 namespace RemoteFlash.App.ViewModels;
 
@@ -44,7 +43,6 @@ public sealed partial class DeviceEntry : CommunityToolkit.Mvvm.ComponentModel.O
     public ConnectionTargetKind TargetKind =>
         DeviceId.Length > 0 ? ConnectionTargetKind.DeviceId : ConnectionTargetKind.Direct;
     public bool IsDeviceId => TargetKind == ConnectionTargetKind.DeviceId;
-    public string TargetLabel => IsDeviceId ? Strings.DeviceID : Strings.DirectIP;
 
     public bool CanDelete => Saved is not null || Recent is not null;
     public bool ShowLastSeen => LastSeenText.Length > 0;
@@ -53,12 +51,10 @@ public sealed partial class DeviceEntry : CommunityToolkit.Mvvm.ComponentModel.O
     public bool Compact => OperatingSystem.IsAndroid();
 }
 
-public sealed record DeviceGroup(string Name, IReadOnlyList<DeviceEntry> Entries, bool Expanded, bool Cards, bool Phone)
+public sealed record DeviceGroup(string Name, IReadOnlyList<DeviceEntry> Entries, bool Expanded, bool Cards)
 {
     public bool Named => Name.Length > 0;
     public string Caption => Named ? Name : Strings.DeviceUngrouped;
-    public string Header => $"{(Expanded ? "⌄" : "›")}   {Caption}   {Entries.Count}";
     public bool RowsVisible => Expanded && !Cards;
     public bool CardsVisible => Expanded && Cards;
-    public int Columns => Phone ? 1 : 3;
 }

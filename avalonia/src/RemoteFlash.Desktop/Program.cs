@@ -1,13 +1,5 @@
-using Avalonia;
-using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
-using Avalonia.Media;
-using Avalonia.Threading;
 using RemoteFlash.App;
-using RemoteFlash.App.Services;
-using RemoteFlash.App.ViewModels;
-using RemoteFlash.App.Views;
-using RemoteFlash.Native;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using RfApp = RemoteFlash.App.App;
@@ -101,7 +93,7 @@ internal static class Program
             PlatformFeatures.OpenServiceDiagnosticLog = DiagnosticLogElevationHelper.OpenAsync;
         }
         else if (OperatingSystem.IsMacOS())
-            PlatformFeatures.CursorOverlayFactory = window => new MacCursorOverlay(window);
+            PlatformFeatures.CursorOverlayFactory = window => new DesktopCursorOverlay(window);
         else if (OperatingSystem.IsLinux())
             // The X11 presenter draws the remote pointer into the video frame.
             PlatformFeatures.CursorOverlayFactory = _ => new LinuxCursorOverlay();

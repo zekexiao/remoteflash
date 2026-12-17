@@ -1,6 +1,3 @@
-using System.Text.Json;
-using System.Text.Json.Serialization;
-using RemoteFlash.Native;
 
 namespace RemoteFlash.App.Services;
 
@@ -226,16 +223,6 @@ public sealed class ControlSettings : IJsonOnDeserialized
         }
     }
 
-    public void AddRecent(RecentConnection recent)
-    {
-        var existing = Recents.FirstOrDefault(r => string.Equals(r.Target, recent.Target, StringComparison.Ordinal));
-        if (existing is not null)
-            Recents.Remove(existing);
-        Recents.Insert(0, recent);
-        while (Recents.Count > 20)
-            Recents.RemoveAt(Recents.Count - 1);
-        Save();
-    }
 }
 
 [JsonSourceGenerationOptions(

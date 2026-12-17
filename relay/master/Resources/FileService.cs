@@ -1,5 +1,3 @@
-using System.Text.Json.Nodes;
-using Microsoft.EntityFrameworkCore;
 
 namespace Remoteflash.Master;
 
@@ -24,23 +22,6 @@ public sealed partial class ResourceService
 
     public sealed record FileBatchResult(bool Accepted, string Reason, int State, long Bytes, long Declared);
 
-    private static long RemainingFile(JsonObject policy, string actor, string org, long now,
-        IEnumerable<Usage> rows, JsonObject pool)
-    {
-        long remaining = long.MaxValue;
-        foreach (var limits in new[] { policy["limits"]!.AsObject(), pool })
-        foreach (var (prefix, key) in new[] { ("daily", "dailyFileBytes"), ("monthly", "monthlyFileBytes") })
-        {
-            if (limits[key] is null) continue;
-            long start = prefix == "daily" ? Day(now) : Period(now, 1);
-            long used = rows.Where(r => r.day >= start && r.day <= Day(now) &&
-                    (ReferenceEquals(limits, pool) ? r.org == org : r.actor == actor))
-                .Sum(r => r.file_bytes + r.file_reserved);
-            remaining = Math.Min(remaining, Math.Max(0, Limit(limits, key) - used));
-        }
-        return remaining;
-    }
-
     internal FileBatchResult RecordFileBatch(string device, string batchId, int direction, int state,
         long declared, long bytes)
     {
@@ -50,15 +31,13 @@ public sealed partial class ResourceService
             long day = Day(now);
             return _account.Store.EnterpriseTransaction(db =>
             {
+                FileBatchResult Reject(string reason) => new(false, reason, state, bytes, declared);
                 DeviceRow? deviceRow = db.Devices.AsNoTracking().SingleOrDefault(d => d.DeviceId == device);
-                if (deviceRow is null)
-                    return new FileBatchResult(false, "unknown_device", state, bytes, declared);
+                if (deviceRow is null) return Reject("unknown_device");
                 UserRow? owner = db.Users.AsNoTracking().SingleOrDefault(u => u.Id == deviceRow.UserId);
-                if (owner is null || owner.Status != "active")
-                    return new FileBatchResult(false, "disabled_owner", state, bytes, declared);
+                if (owner is null || owner.Status != "active") return Reject("disabled_owner");
                 string? org = EnterpriseDirectory.OrganizationFor(db, owner.Id)?.Id;
-                if (org is null)
-                    return new FileBatchResult(false, "forbidden", state, bytes, declared);
+                if (org is null) return Reject("forbidden");
                 FileBatchRow? existing = db.FileBatches.SingleOrDefault(b => b.Id == batchId);
                 if (existing is not null)
                 {
@@ -67,21 +46,16 @@ public sealed partial class ResourceService
                     string openedPlan = _account.Plans.Resolve(existing.Owner, device, existing.Org)["planId"]?.ToString() ?? "";
                     return ApplyFileBatch(db, existing, state, bytes, now, openedPlan);
                 }
-                if (state != FileBatchOpen)
-                    return new FileBatchResult(false, "batch_not_open", state, bytes, declared);
-                if (batchId.Length != 32 || !batchId.All(char.IsAsciiHexDigitLower))
-                    return new FileBatchResult(false, "bad_batch", state, bytes, declared);
-                if (direction is not (0 or 1) || declared < 0 ||
-                    (bytes != 0 && bytes > declared))
-                    return new FileBatchResult(false, "bad_batch", state, bytes, declared);
+                if (state != FileBatchOpen) return Reject("batch_not_open");
+                if (batchId.Length != 32 || !batchId.All(char.IsAsciiHexDigitLower)) return Reject("bad_batch");
+                if (direction is not (0 or 1) || declared < 0 || (bytes != 0 && bytes > declared)) return Reject("bad_batch");
                 var policy = _account.Plans.Resolve(owner.Id, device, org);
                 var limits = policy["limits"]!.AsObject();
                 if (declared > Limit(limits, "maxFileBytes") || declared > Limit(limits, "maxBatchBytes"))
-                    return new FileBatchResult(false, "maxFileBytes", state, bytes, declared);
+                    return Reject("maxFileBytes");
                 var rows = Read(db, owner.Id, org, now);
-                long remaining = RemainingFile(policy, owner.Id, org, now, rows, _account.Plans.OrganizationPool(org));
-                if (declared > remaining)
-                    return new FileBatchResult(false, "dailyFileBytes", state, bytes, declared);
+                long remaining = Remaining(policy, owner.Id, org, now, rows, r => r.file_bytes + r.file_reserved, "FileBytes", false);
+                if (declared > remaining) return Reject("dailyFileBytes");
                 string planId = policy["planId"]?.ToString() ?? "";
                 Add(db, owner.Id, org, day, 0, 0, 0, planId, 0, declared);
                 var row = new FileBatchRow

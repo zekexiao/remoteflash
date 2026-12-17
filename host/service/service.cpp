@@ -15,6 +15,7 @@
 #include <utility>
 
 #include "../device_id.h"
+#include "../utf8_conv.h"
 #include "remoteflash/clock.h"
 #include "remoteflash/crypto.h"
 #include "remoteflash/log.h"
@@ -31,15 +32,6 @@ constexpr size_t kBackoffCount = sizeof(kBackoffs) / sizeof(kBackoffs[0]);
 constexpr size_t kLogRingLines = 300;
 constexpr size_t kClientQueueLimit = 2000;
 constexpr uint64_t kStableRunUs = 60'000'000;
-
-std::wstring widen(const std::string& text) {
-    if (text.empty())
-        return {};
-    const int needed = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
-    std::wstring out(static_cast<size_t>(needed), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), needed);
-    return out;
-}
 
 bool enablePrivilege(const wchar_t* name) {
     HANDLE token = nullptr;
@@ -227,15 +219,7 @@ void updateEvent(std::vector<std::pair<std::string, std::string>>& events, const
 }  // namespace
 
 PipeClient::~PipeClient() {
-    {
-        std::lock_guard lk(m);
-        closing = true;
-    }
-    cv.notify_all();
-    if (pipe) {
-        CancelIoEx(pipe, nullptr);
-        DisconnectNamedPipe(pipe);
-    }
+    beginClose();
     if (reader.joinable())
         reader.join();
     if (writer.joinable())
@@ -561,15 +545,7 @@ void ServiceRuntime::sendSnapshotLocked(PipeClient* client) {
 
 void ServiceRuntime::dropClient(PipeClient* client) {
     remoteflash::log::info("service: dropping pipe client %llu\n", static_cast<unsigned long long>(client->id));
-    {
-        std::lock_guard lk(client->m);
-        client->closing = true;
-    }
-    client->cv.notify_all();
-    if (client->pipe) {
-        CancelIoEx(client->pipe, nullptr);
-        DisconnectNamedPipe(client->pipe);
-    }
+    client->beginClose();
     std::lock_guard lk(clientsMutex_);
     const auto it = std::find_if(clients_.begin(), clients_.end(),
                                  [client](const std::unique_ptr<PipeClient>& c) { return c.get() == client; });
@@ -633,26 +609,10 @@ void ServiceRuntime::closeAllClients() {
     std::vector<std::unique_ptr<PipeClient>> all;
     {
         std::lock_guard lk(clientsMutex_);
-        for (const auto& client : clients_) {
-            {
-                std::lock_guard lk2(client->m);
-                client->closing = true;
-            }
-            client->cv.notify_all();
-            if (client->pipe) {
-                CancelIoEx(client->pipe, nullptr);
-                DisconnectNamedPipe(client->pipe);
-            }
-        }
-        for (auto& client : retired_) {
-            {
-                std::lock_guard lk2(client->m);
-                client->closing = true;
-            }
-            client->cv.notify_all();
-            if (client->pipe)
-                CancelIoEx(client->pipe, nullptr);
-        }
+        for (const auto& client : clients_)
+            client->beginClose();
+        for (auto& client : retired_)
+            client->beginClose(false);
         for (auto& client : clients_)
             all.push_back(std::move(client));
         for (auto& client : retired_)
@@ -891,10 +851,7 @@ void ServiceRuntime::saveConfig() const {
 }
 
 std::string ServiceRuntime::loadPermanent() const {
-    std::ifstream in(permanentPath(), std::ios::binary);
-    if (!in)
-        return {};
-    std::string blob((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::string blob = readSmallFile(permanentPath());
     if (blob.empty())
         return {};
     DATA_BLOB input{static_cast<DWORD>(blob.size()), reinterpret_cast<BYTE*>(blob.data())};
@@ -1073,7 +1030,7 @@ bool ServiceRuntime::launchHost(std::string& error) {
     else
         args.emplace_back("--no-harden-state");
     for (const std::string& arg : args)
-        cmdline += L" \"" + widen(arg) + L"\"";
+        cmdline += L" \"" + utf8ToWide(arg) + L"\"";
 
     STARTUPINFOEXW si{};
     si.StartupInfo.cb = sizeof(si);

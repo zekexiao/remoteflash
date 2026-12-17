@@ -3,13 +3,6 @@
 // clients look a device id up, and both sides receive the forwarder address
 // plus each other's UDP endpoint so they can punch through NAT directly.
 
-using System.Buffers.Binary;
-using System.Collections.Concurrent;
-using System.Net;
-using System.Net.Sockets;
-using System.Security.Cryptography;
-using System.Text;
-using System.Threading.Channels;
 
 namespace Remoteflash.Master;
 
@@ -175,35 +168,19 @@ public sealed class Master
 
     public void LoadBindings()
     {
-        if (Store is null)
-        {
-            return;
-        }
-        Dictionary<string, byte[]> bindings = Store.LoadBindings();
+        if (Store is not { } store) return;
+        Dictionary<string, byte[]> bindings = store.LoadBindings();
         lock (_mu)
-        {
-            foreach (var (id, key) in bindings)
-            {
-                _bindings[id] = key;
-            }
-        }
+            foreach (var (id, key) in bindings) _bindings[id] = key;
         if (bindings.Count > 0)
-        {
-            Log.Info("loaded device id bindings", ("count", bindings.Count), ("database", Store.Path));
-        }
+            Log.Info("loaded device id bindings", ("count", bindings.Count), ("database", store.Path));
     }
 
     public void LoadForwarderDrains()
     {
-        if (Store is null)
-        {
-            return;
-        }
-        HashSet<string> drains = Store.LoadForwarderDrains();
-        lock (_mu)
-        {
-            _drainingForwarders.UnionWith(drains);
-        }
+        if (Store is not { } store) return;
+        HashSet<string> drains = store.LoadForwarderDrains();
+        lock (_mu) _drainingForwarders.UnionWith(drains);
     }
 
     /// <summary>
@@ -256,16 +233,9 @@ public sealed class Master
     {
         _shutdown = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
-        var udpSocket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
-        try
-        {
-            udpSocket.Bind(new IPEndPoint(IPAddress.Any, _config.Port));
-        }
-        catch (SocketException error)
-        {
-            udpSocket.Dispose();
-            throw new InvalidOperationException($"bind UDP 0.0.0.0:{_config.Port}: {error.Message}", error);
-        }
+        Socket udpSocket = BindUdp(_config.Port, out SocketException? udpError);
+        if (udpError != null)
+            throw new InvalidOperationException($"bind UDP 0.0.0.0:{_config.Port}: {udpError.Message}", udpError);
         _udpSocket = udpSocket;
         Log.Info($"remoteflash_master listening on UDP {_config.Port} (discovery only)");
         _udpLoop = Task.Run(() => RunUdpAsync(udpSocket, _shutdown.Token), CancellationToken.None);
@@ -273,19 +243,17 @@ public sealed class Master
         int probePort = _config.Port + 2;
         if (probePort <= 65535)
         {
-            var probeSocket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
-            try
+            Socket probeSocket = BindUdp(probePort, out SocketException? probeError);
+            if (probeError is null)
             {
-                probeSocket.Bind(new IPEndPoint(IPAddress.Any, probePort));
                 _probeSocket = probeSocket;
                 Log.Info($"nat probe socket listening on UDP {probePort}");
                 _ = Task.Run(() => RunUdpAsync(probeSocket, _shutdown.Token, probeOnly: true), CancellationToken.None);
             }
-            catch (SocketException error)
+            else
             {
-                probeSocket.Dispose();
                 Log.Warn("cannot bind NAT probe socket, probing degraded",
-                    ("port", probePort), ("error", error.Message));
+                    ("port", probePort), ("error", probeError.Message));
             }
         }
 
@@ -306,6 +274,23 @@ public sealed class Master
         Interlocked.Exchange(ref _lastSweepMs, Environment.TickCount64);
         _sweeper = Task.Run(() => RunSweeperAsync(_shutdown.Token), CancellationToken.None);
         return Task.CompletedTask;
+    }
+
+    private static Socket BindUdp(int port, out SocketException? error)
+    {
+        var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        try
+        {
+            socket.Bind(new IPEndPoint(IPAddress.Any, port));
+            error = null;
+            return socket;
+        }
+        catch (SocketException bindError)
+        {
+            socket.Dispose();
+            error = bindError;
+            return socket;
+        }
     }
 
     public async Task StopAsync()
@@ -569,17 +554,15 @@ public sealed class Master
         switch ((MessageType)data.Span[4])
         {
             case MessageType.SessionState:
-                try { HandleSessionState(data.Span, from); }
-                catch (Exception error) { Log.Warn("session state failed", ("error", error.Message)); }
+                Guard("session state failed", () => HandleSessionState(data.Span, from));
                 break;
             case MessageType.FileBatchReport:
-                try
-                {
-                    byte[]? reply = HandleFileBatchReport(data.Span, from);
-                    if (reply != null) return SendControlAsync(from, reply);
-                }
-                catch (Exception error) { Log.Warn("file batch report failed", ("error", error.Message)); }
+            {
+                byte[]? reply = null;
+                Guard("file batch report failed", () => reply = HandleFileBatchReport(data.Span, from));
+                if (reply != null) return SendControlAsync(from, reply);
                 break;
+            }
             case MessageType.ResourcePolicyAck:
                 HandlePolicyAck(data.Span, from);
                 break;
@@ -595,6 +578,12 @@ public sealed class Master
                 break;
         }
         return Task.CompletedTask;
+    }
+
+    private static void Guard(string message, Action action)
+    {
+        try { action(); }
+        catch (Exception error) { Log.Warn(message, ("error", error.Message)); }
     }
 
     private Task SendControlAsync(ControlPeer destination, byte[] message)
@@ -625,24 +614,23 @@ public sealed class Master
             return;
         }
         bool tcp = from.Tcp is not null;
+        Task Reject(ReplyStatus reply) => SendControlAsync(from, Protocol.WriteRegisterAck(reply));
         var (cert, status) = AuthorizeRegister(data.Span, id,
             data.Span.Slice(Wire.HeaderSize + Wire.IdSize, Wire.IdentityKeySize));
         if (cert is null)
         {
             if (status != ReplyStatus.Discard)
             {
-                await SendControlAsync(from, Protocol.WriteRegisterAck(status)).ConfigureAwait(false);
-                if (!tcp)
-                {
-                    Log.Info("udp registration rejected", ("id", id), ("remote", from.Udp));
-                }
+                await Reject(status).ConfigureAwait(false);
+                if (!tcp) Log.Info("udp registration rejected", ("id", id), ("remote", from.Udp));
             }
             return;
         }
         var info = Account?.RegistrationPolicy(id);
-        if (info is null || info.Value.Packet.Length < 53 || !info.Value.Packet.AsSpan(13, Wire.IdentityKeySize).SequenceEqual(cert.HostKey))
+        if (info is null || info.Value.Packet.Length < 53 ||
+            !info.Value.Packet.AsSpan(13, Wire.IdentityKeySize).SequenceEqual(cert.HostKey))
         {
-            await SendControlAsync(from, Protocol.WriteRegisterAck(ReplyStatus.Unauthorized)).ConfigureAwait(false);
+            await Reject(ReplyStatus.Unauthorized).ConfigureAwait(false);
             return;
         }
         var (owner, org, max, orgMax, evict, packet) = info.Value;
@@ -701,12 +689,12 @@ public sealed class Master
         if (evicted) NotifyResourcePolicyChanged();
         if (denied)
         {
-            await SendControlAsync(from, Protocol.WriteRegisterAck(ReplyStatus.Unauthorized)).ConfigureAwait(false);
+            await Reject(ReplyStatus.Unauthorized).ConfigureAwait(false);
             return;
         }
         if (collision)
         {
-            await SendControlAsync(from, Protocol.WriteRegisterAck(ReplyStatus.IdCollision)).ConfigureAwait(false);
+            await Reject(ReplyStatus.IdCollision).ConfigureAwait(false);
             return;
         }
         if (full)
@@ -740,14 +728,28 @@ public sealed class Master
         return SendControlAsync(peer, Protocol.WriteRegisterAck(ReplyStatus.Ok, packet));
     }
 
+    private Registration? FindHost(string device, ControlPeer from, bool bound = false)
+    {
+        lock (_mu) return FindHostLocked(device, from, bound);
+    }
+
+    private Registration? FindHostLocked(string device, ControlPeer from, bool bound = false)
+    {
+        var hosts = from.Tcp == null ? _hostsUdp : _hostsTcp;
+        if (!hosts.TryGetValue(device, out Registration? host) || !host.Peer.Matches(from) ||
+            Environment.TickCount64 - host.LastSeenMs > RegistrationTtlMs) return null;
+        if (bound && (!_bindings.TryGetValue(device, out var key) || !key.AsSpan().SequenceEqual(host.HostKey)))
+            return null;
+        return host;
+    }
+
     private void HandleSessionState(ReadOnlySpan<byte> data, ControlPeer from)
     {
         if (data.Length != Wire.SessionStateSize || Account == null) return;
         string device = Encoding.ASCII.GetString(data.Slice(5, Wire.IdSize));
         var hosts = from.Tcp == null ? _hostsUdp : _hostsTcp;
-        Registration? host;
-        lock (_mu)
-            if (!hosts.TryGetValue(device, out host) || !host.Peer.Matches(from)) return;
+        Registration? host = FindHost(device, from);
+        if (host is null) return;
         if (!Protocol.VerifySessionState(data, host.HostKey, Protocol.NowSeconds(), out string session,
                 out bool active, out ulong issued)) return;
         lock (DeviceGate(device))
@@ -774,12 +776,8 @@ public sealed class Master
         if (data.Length != Wire.FileBatchReportSize || Account == null) return null;
         string device = Encoding.ASCII.GetString(data.Slice(5, Wire.IdSize));
         if (!Protocol.ValidId(device)) return null;
-        var hosts = from.Tcp == null ? _hostsUdp : _hostsTcp;
-        Registration? host;
-        lock (_mu)
-            if (!hosts.TryGetValue(device, out host) || !host.Peer.Matches(from) ||
-                Environment.TickCount64 - host.LastSeenMs > RegistrationTtlMs ||
-                !_bindings.TryGetValue(device, out var bound) || !bound.AsSpan().SequenceEqual(host.HostKey)) return null;
+        Registration? host = FindHost(device, from, bound: true);
+        if (host is null) return null;
         if (!Protocol.VerifyFileBatchReport(data, host.HostKey, Protocol.NowSeconds(), out string id,
                 out string batchId, out byte direction, out byte state, out long declared, out long bytes)) return null;
         var result = Account.Resources.RecordFileBatch(id, batchId, direction, state, declared, bytes);
@@ -805,10 +803,8 @@ public sealed class Master
         string id = Encoding.ASCII.GetString(data.Slice(5, Wire.IdSize));
         lock (_mu)
         {
-            var hosts = from.Tcp == null ? _hostsUdp : _hostsTcp;
-            if (!hosts.TryGetValue(id, out var host) || !host.Peer.Matches(from) ||
-                Environment.TickCount64 - host.LastSeenMs > RegistrationTtlMs ||
-                !Ed25519Ops.Verify(host.HostKey, data[..23], data[23..])) return;
+            var host = FindHostLocked(id, from);
+            if (host is null || !Ed25519Ops.Verify(host.HostKey, data[..23], data[23..])) return;
             Account?.Resources.Acknowledge(id, BinaryPrimitives.ReadInt64LittleEndian(data[14..]), data[22]);
         }
     }
@@ -828,18 +824,16 @@ public sealed class Master
         var victims = new HashSet<string>();
         var devices = hosts.GroupBy(p => p.Key).Select(g => g.MaxBy(p => p.Value.LastSeenMs))
             .OrderByDescending(p => p.Value.LastSeenMs).ThenBy(p => p.Key).ToArray();
+        void AddExcess(IEnumerable<KeyValuePair<string, Registration>> group, JsonObject limits)
+        {
+            if (limits["excessDevices"]?.ToString() != "disconnect" || limits["maxOnlineDevices"] == null) return;
+            foreach (var p in group.Where(p => !victims.Contains(p.Key)).Skip((int)ResourceService.Limit(limits, "maxOnlineDevices")))
+                victims.Add(p.Key);
+        }
         foreach (var group in devices.GroupBy(p => (p.Value.Owner, p.Value.Org)))
-        {
-            var limits = Account.Plans.Resolve(group.Key.Owner, null, group.Key.Org)["limits"]!;
-            if (limits["excessDevices"]?.ToString() == "disconnect" && limits["maxOnlineDevices"] != null)
-                foreach (var p in group.Skip((int)ResourceService.Limit(limits, "maxOnlineDevices"))) victims.Add(p.Key);
-        }
+            AddExcess(group, Account.Plans.Resolve(group.Key.Owner, null, group.Key.Org)["limits"]!.AsObject());
         foreach (var group in devices.GroupBy(p => p.Value.Org))
-        {
-            var limits = Account.Plans.OrganizationPool(group.Key);
-            if (limits["excessDevices"]?.ToString() == "disconnect" && limits["maxOnlineDevices"] != null)
-                foreach (var p in group.Where(p => !victims.Contains(p.Key)).Skip((int)ResourceService.Limit(limits, "maxOnlineDevices"))) victims.Add(p.Key);
-        }
+            AddExcess(group, Account.Plans.OrganizationPool(group.Key));
         var snapshot = hosts.ToLookup(p => p.Key, p => p.Value);
         List<TcpPeer> closing = [];
         foreach (var victim in victims)
@@ -875,20 +869,18 @@ public sealed class Master
         }
         string id = Encoding.ASCII.GetString(data.Span.Slice(Wire.HeaderSize, Wire.IdSize));
         bool tcp = from.Tcp is not null;
+        Task Reply(ReplyStatus reply) => SendControlAsync(from, Protocol.WriteLookupReply(reply));
         var grant = AuthorizeLookup(data.Span, id);
         if (grant is null)
         {
-            await SendControlAsync(from, Protocol.WriteLookupReply(ReplyStatus.Unauthorized)).ConfigureAwait(false);
-            if (!tcp)
-            {
-                Log.Info("udp lookup rejected", ("id", id), ("remote", from.Udp));
-            }
+            await Reply(ReplyStatus.Unauthorized).ConfigureAwait(false);
+            if (!tcp) Log.Info("udp lookup rejected", ("id", id), ("remote", from.Udp));
             return;
         }
 
         if (Account?.OwnerForDevice(id) is not string owner)
         {
-            await SendControlAsync(from, Protocol.WriteLookupReply(ReplyStatus.Unauthorized)).ConfigureAwait(false);
+            await Reply(ReplyStatus.Unauthorized).ConfigureAwait(false);
             return;
         }
         var allowed = Account.Plans.Resolve(owner, id, grant.Organization)["limits"]?["nodeGroups"]?.AsArray()
@@ -923,11 +915,9 @@ public sealed class Master
         }
         if (status != ReplyStatus.Ok)
         {
-            await SendControlAsync(from, Protocol.WriteLookupReply(status)).ConfigureAwait(false);
+            await Reply(status).ConfigureAwait(false);
             if (!tcp && status == ReplyStatus.NotFound)
-            {
                 Log.Info("udp lookup miss", ("id", id), ("remote", from.Udp));
-            }
             return;
         }
 
@@ -938,12 +928,12 @@ public sealed class Master
         lock (_mu) source = _fwdUdp.GetValueOrDefault(endpoint.ToString())?.Source;
         if (source == null || Account == null)
         {
-            await SendControlAsync(from, Protocol.WriteLookupReply(ReplyStatus.NoForwarder)).ConfigureAwait(false);
+            await Reply(ReplyStatus.NoForwarder).ConfigureAwait(false);
             return;
         }
         if (!Account.Resources.Bind(token, grant, id, forwarder.Region, source, tcp))
         {
-            await SendControlAsync(from, Protocol.WriteLookupReply(ReplyStatus.NoForwarder)).ConfigureAwait(false);
+            await Reply(ReplyStatus.NoForwarder).ConfigureAwait(false);
             return;
         }
         byte[] forwarderIp = endpoint.Address.GetAddressBytes();
@@ -1193,13 +1183,8 @@ public sealed class Master
                 offline = !_hostsUdp.ContainsKey(id);
                 if (offline) _offline.Add(id);
             }
-            foreach (var (key, forwarder) in _fwdTcp)
-            {
-                if (forwarder.Tcp == peer)
-                {
-                    _fwdTcp.Remove(key);
-                }
-            }
+            foreach (var (key, forwarder) in _fwdTcp.Where(p => p.Value.Tcp == peer).ToArray())
+                _fwdTcp.Remove(key);
         }
         if (offline) NotifyResourcePolicyChanged();
     }

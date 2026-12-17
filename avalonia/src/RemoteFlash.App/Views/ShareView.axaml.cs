@@ -1,7 +1,3 @@
-using Avalonia.Controls;
-using Avalonia.Input.Platform;
-using Avalonia.Interactivity;
-using RemoteFlash.App.ViewModels;
 
 namespace RemoteFlash.App.Views;
 
@@ -29,20 +25,9 @@ public partial class ShareView : UserControl
     private async void CopyDeviceId_Click(object? sender, RoutedEventArgs e) =>
         await CopyAsync(Vm?.HostDeviceId, Strings.DeviceID);
 
-    private async void CopyFingerprint_Click(object? sender, RoutedEventArgs e) =>
-        await CopyAsync(Vm?.HostFingerprint, Strings.HostFingerprint);
-
-    private async void CopyShareLink_Click(object? sender, RoutedEventArgs e) =>
-        await CopyAsync(Vm?.ShareLink, Strings.ShareLink);
-
     private async Task CopyAsync(string? text, string what)
     {
-        if (string.IsNullOrEmpty(text))
-            return;
-        var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
-        if (clipboard is null)
-            return;
-        await clipboard.SetTextAsync(text);
-        Vm?.HostStatus = Strings.Format(Strings.CopiedItem, what);
+        if (await ClipboardText.CopyAsync(TopLevel.GetTopLevel(this), text))
+            Vm?.HostStatus = Strings.Format(Strings.CopiedItem, what);
     }
 }

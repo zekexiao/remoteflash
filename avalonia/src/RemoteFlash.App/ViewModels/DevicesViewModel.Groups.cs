@@ -1,6 +1,3 @@
-using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.Input;
-using RemoteFlash.App.Services;
 
 namespace RemoteFlash.App.ViewModels;
 
@@ -52,7 +49,7 @@ public sealed partial class DevicesViewModel
         var lookup = DeviceEntries.ToLookup(e => e.Group);
         Groups = names.Append("").Where(n => lookup.Contains(n) || n.Length > 0 && !searching && !OnlyOnline)
             .Select(n => new DeviceGroup(n, lookup[n].ToList(), searching || !Main.Settings.CollapsedDeviceGroups.Contains(n),
-                Cards, Main.IsAndroid)).ToList();
+                Cards)).ToList();
     }
 
     internal void ToggleGroup(DeviceGroup group)

@@ -3,7 +3,6 @@ using Android.Runtime;
 using Avalonia;
 using Avalonia.Android;
 using RemoteFlash.App;
-using RemoteFlash.App.Services;
 // The alias must not be "App": inside namespace RemoteFlash.Android the simple
 // name App already resolves to the RemoteFlash.App namespace.
 using RfApp = RemoteFlash.App.App;

@@ -1,8 +1,5 @@
-using Android.Content;
 using Android.Graphics;
 using Android.Provider;
-using RemoteFlash.App.Services;
-using RemoteFlash.Native;
 using System.Text;
 
 namespace RemoteFlash.Android;

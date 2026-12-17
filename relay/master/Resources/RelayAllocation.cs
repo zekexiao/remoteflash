@@ -1,9 +1,3 @@
-using System.Buffers.Binary;
-using System.Net;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json.Nodes;
-using Microsoft.EntityFrameworkCore;
 
 namespace Remoteflash.Master;
 
@@ -170,11 +164,12 @@ public sealed partial class ResourceService
         if (rate == 0) return;
         var rows = Read(db, r.Owner, r.Org, now);
         long outstanding = r.Ceiling - r.Used;
-        long actual = Remaining(plan, r.Owner, r.Org, now, rows.Select(u => (u.actor, u.org, u.day, u.relay_bytes)), true);
+        long actual = Remaining(plan, r.Owner, r.Org, now, rows, u => u.relay_bytes, "RelayBytes", true);
         // Compare the frame to real usage first. A peer holding the last
         // reservation is not a reason to revoke a lease or bypass the cap.
-        long available = Remaining(plan, r.Owner, r.Org, now, rows.Select(u => (u.actor, u.org, u.day,
-            u.relay_bytes + u.reserved - (u.actor == r.Owner && u.org == r.Org && u.day == r.Day ? outstanding : 0))), true);
+        long available = Remaining(plan, r.Owner, r.Org, now, rows,
+            u => u.relay_bytes + u.reserved - (u.actor == r.Owner && u.org == r.Org && u.day == r.Day ? outstanding : 0),
+            "RelayBytes", true);
         if (actual < frame)
         {
             if (limits["onExhausted"]?.ToString() == "disconnect")

@@ -1,7 +1,3 @@
-using System.Runtime.CompilerServices;
-using System.Text.Json;
-using System.Text.Json.Nodes;
-using Microsoft.EntityFrameworkCore;
 
 namespace Remoteflash.Master;
 
@@ -125,19 +121,19 @@ public sealed partial class ResourceService
     }
 
     private long Remaining(JsonObject policy, string actor, string org, long now,
-        IEnumerable<(string Actor, string Org, long Day, long Used)> rows, bool relay)
+        IEnumerable<Usage> rows, Func<Usage, long> used, string suffix, bool period)
     {
         long remaining = long.MaxValue;
         var pool = _account.Plans.OrganizationPool(org);
-        foreach (var limits in new[] { policy["limits"]!, pool })
-        foreach (string prefix in relay ? new[] { "daily", "monthly", "period" } : new[] { "daily", "monthly" })
+        foreach (var limits in new[] { policy["limits"]!.AsObject(), pool })
+        foreach (string prefix in period ? new[] { "daily", "monthly", "period" } : new[] { "daily", "monthly" })
         {
-            string key = prefix + (relay ? "RelayBytes" : "Seconds");
+            string key = prefix + suffix;
             if (limits[key] is null) continue;
             long start = prefix == "daily" ? Day(now) : Period(now, prefix == "monthly" ? 1 : (int)Limit(limits, "resetDay", 1));
-            long used = rows.Where(r => r.Day >= start && r.Day <= Day(now) &&
-                (limits == pool ? r.Org == org : r.Actor == actor)).Sum(r => r.Used);
-            remaining = Math.Min(remaining, Math.Max(0, Limit(limits, key) - used));
+            long total = rows.Where(r => r.day >= start && r.day <= Day(now) &&
+                (ReferenceEquals(limits, pool) ? r.org == org : r.actor == actor)).Sum(used);
+            remaining = Math.Min(remaining, Math.Max(0, Limit(limits, key) - total));
         }
         return remaining;
     }
@@ -220,7 +216,7 @@ public sealed partial class ResourceService
         for (long t = previous; t < end; )
         {
             long until = Math.Min(end, (Day(t) + 1) * 86400);
-            long left = Remaining(outgoing, actor, org, t, rows.Select(r => (r.actor, r.org, r.day, r.seconds_used)), false);
+            long left = Remaining(outgoing, actor, org, t, rows, r => r.seconds_used, "Seconds", false);
             if (until - t > left) until = end = t + left;
             if (until == t) break;
             Add(db, actor, org, Day(t), until - t, 0, 0, sessionPlan);

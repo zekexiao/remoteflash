@@ -40,6 +40,19 @@ struct PipeClient {
     std::condition_variable cv;
     std::deque<std::string> queue;
     bool closing = false;
+
+    void beginClose(bool disconnect = true) {
+        {
+            std::lock_guard lk(m);
+            closing = true;
+        }
+        cv.notify_all();
+        if (pipe) {
+            CancelIoEx(pipe, nullptr);
+            if (disconnect)
+                DisconnectNamedPipe(pipe);
+        }
+    }
 };
 
 // Owns the single host process, the session watch, the persisted configuration

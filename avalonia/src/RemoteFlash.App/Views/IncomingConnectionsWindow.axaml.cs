@@ -1,11 +1,4 @@
-using Avalonia;
 using Avalonia.Automation;
-using Avalonia.Controls;
-using Avalonia.Input;
-using Avalonia.Interactivity;
-using Avalonia.Media;
-using Avalonia.Threading;
-using RemoteFlash.App.Services;
 
 namespace RemoteFlash.App.Views;
 

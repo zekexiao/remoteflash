@@ -124,28 +124,6 @@ public:
         cv_.notify_all();
     }
 
-    // Network side can cancel a single failed request without killing the
-    // clipboard list if the user may retry pasting another file.
-    void releaseRequest(uint32_t index) {
-        std::lock_guard lk(mutex_);
-        if (index >= entries_.size())
-            return;
-        Entry& entry = entries_[index];
-        if (entry.state == Entry::Active) {
-            entry.state = Entry::Idle;
-            entry.requestId = 0;
-        }
-    }
-
-    void clearDone() {
-        std::lock_guard lk(mutex_);
-        for (auto& entry : entries_)
-            if (entry.state == Entry::Done) {
-                entry.state = Entry::Idle;
-                entry.path.clear();
-            }
-    }
-
 private:
     struct Entry {
         enum State : uint8_t { Idle, Requested, Active, Done, Failed, Cancelled };
@@ -162,5 +140,11 @@ private:
     std::condition_variable cv_;
     std::atomic<bool> cancelled_{false};
 };
+
+inline void releaseClipFileBridge(std::shared_ptr<ClipFileBridge>& bridge) {
+    if (bridge)
+        bridge->cancelAll();
+    bridge.reset();
+}
 
 }  // namespace remoteflash

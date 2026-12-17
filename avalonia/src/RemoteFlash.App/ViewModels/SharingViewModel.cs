@@ -1,13 +1,5 @@
-using System.Net;
-using System.Net.NetworkInformation;
-using System.Net.Sockets;
 using Avalonia.Media.Imaging;
-using Avalonia.Threading;
-using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.Input;
 using QRCoder;
-using RemoteFlash.App.Services;
-using RemoteFlash.Native;
 
 namespace RemoteFlash.App.ViewModels;
 
@@ -35,8 +27,7 @@ public sealed partial class SharingViewModel : ObservableObject, IDisposable
             if (running)
                 return;
             SharePassword = "";
-            ConnectedClients = 0;
-            _streaming = false;
+            ClearClients();
             // A notice that the host will come back only holds while this share
             // is still the current one: stopping, losing the pipe or a session
             // switch ends it here instead of leaving it on screen.
@@ -100,11 +91,33 @@ public sealed partial class SharingViewModel : ObservableObject, IDisposable
     partial void OnShareRunningChanged(bool value)
     {
         if (!value)
-        {
-            ClientConnected = false;
-            ConnectedClients = 0;
-            _streaming = false;
-        }
+            ClearClients();
+    }
+
+    private void ClearClients()
+    {
+        ClientConnected = false;
+        ConnectedClients = 0;
+        _streaming = false;
+    }
+
+    private void StopHost(string status, bool clearClients)
+    {
+        _restartAnnounced = false;
+        ShareRunning = false;
+        SharePassword = "";
+        if (clearClients)
+            ClearClients();
+        HostStatus = status;
+    }
+
+    private async Task<bool> StartHostAsync(HostConfig config)
+    {
+        if (await Task.Run(() => Hosting.Start(config, PermanentPassword)))
+            return true;
+        ShareError = Hosting.LastError ?? Strings.BackgroundHostFailedToStart;
+        HostStatus = Strings.BackgroundHostFailedToStart;
+        return false;
     }
 
     [RelayCommand]
@@ -115,13 +128,8 @@ public sealed partial class SharingViewModel : ObservableObject, IDisposable
         _restartAnnounced = false;
         ShareRunning = true;
         HostStatus = Strings.StartingBackgroundHost;
-        var ok = await Task.Run(() => Hosting.Start(config, PermanentPassword));
-        if (!ok)
-        {
+        if (!await StartHostAsync(config))
             ShareRunning = false;
-            ShareError = Hosting.LastError ?? Strings.BackgroundHostFailedToStart;
-            HostStatus = Strings.BackgroundHostFailedToStart;
-        }
     }
 
     [RelayCommand]
@@ -211,15 +219,10 @@ public sealed partial class SharingViewModel : ObservableObject, IDisposable
         _restartAnnounced = false;
         if (ShareRunning)
         {
-            var ok = await Task.Run(() => Hosting.Start(config, PermanentPassword));
-            if (!ok)
-            {
-                ShareError = Hosting.LastError ?? Strings.BackgroundHostFailedToStart;
-                // Do not leave the previous "will restart automatically" text
-                // behind after this attempt failed to bring the host back.
-                HostStatus = Strings.BackgroundHostFailedToStart;
+            // Do not leave the previous "will restart automatically" text
+            // behind after this attempt failed to bring the host back.
+            if (!await StartHostAsync(config))
                 ShareRunning = false;
-            }
         }
         else
         {
@@ -413,9 +416,7 @@ public sealed partial class SharingViewModel : ObservableObject, IDisposable
         {
             _restartAnnounced = false;
             ShareRunning = true;
-            ClientConnected = false;
-            ConnectedClients = 0;
-            _streaming = false;
+            ClearClients();
             ShareError = "";
             HostStatus = value == "starting" ? Strings.StartingBackgroundHost : Strings.WaitingForConsoleLogin;
         }
@@ -440,22 +441,13 @@ public sealed partial class SharingViewModel : ObservableObject, IDisposable
             // running change is deduplicated and would never reach the view.
             // Doing nothing here would leave the restart promise and the stop
             // button over a dead connection.
-            _restartAnnounced = false;
-            ShareRunning = false;
-            SharePassword = "";
-            ClientConnected = false;
-            ConnectedClients = 0;
-            _streaming = false;
-            HostStatus = Strings.BackgroundHostIsNotRunning;
+            StopHost(Strings.BackgroundHostIsNotRunning, clearClients: true);
         }
         else if (value == "stopped")
         {
             // A stop is final for this share attempt; never leave the restart
             // notice standing next to a stopped host.
-            _restartAnnounced = false;
-            ShareRunning = false;
-            SharePassword = "";
-            HostStatus = Strings.BackgroundHostIsNotRunning;
+            StopHost(Strings.BackgroundHostIsNotRunning, clearClients: false);
         }
         else if (value.StartsWith("exited ", StringComparison.Ordinal))
         {
@@ -467,9 +459,7 @@ public sealed partial class SharingViewModel : ObservableObject, IDisposable
                 // be stopped while it is being waited for.
                 _restartAnnounced = true;
                 ShareRunning = true;
-                ClientConnected = false;
-                ConnectedClients = 0;
-                _streaming = false;
+                ClearClients();
                 ShareError = "";
                 HostStatus = Strings.BackgroundHostRestarting;
             }

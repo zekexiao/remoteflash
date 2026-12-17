@@ -1,7 +1,6 @@
 // Forwarder selection for a lookup. Only the single master schedules: it sees
 // every forwarder's heartbeat, reported load and drain state.
 
-using System.Net;
 
 namespace Remoteflash.Master;
 

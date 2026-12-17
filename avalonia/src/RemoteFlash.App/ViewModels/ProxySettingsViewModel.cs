@@ -1,5 +1,3 @@
-using CommunityToolkit.Mvvm.ComponentModel;
-using RemoteFlash.App.Services;
 
 namespace RemoteFlash.App.ViewModels;
 

@@ -1,6 +1,3 @@
-using System.Collections.Concurrent;
-using System.Security.Cryptography;
-using System.Text;
 using Microsoft.AspNetCore.WebUtilities;
 
 namespace Remoteflash.Master;
@@ -28,12 +25,13 @@ public sealed class PasswordSignIn
     {
         lock (_gate)
         {
-            foreach (var (key, flow) in _poll)
-                if (flow.Expires <= DateTimeOffset.UtcNow)
-                    _poll.TryRemove(key, out _);
-            foreach (var (key, flow) in _states)
-                if (flow.Expires <= DateTimeOffset.UtcNow)
-                    _states.TryRemove(key, out _);
+            void Prune(ConcurrentDictionary<string, Flow> flows)
+            {
+                foreach (var (key, flow) in flows)
+                    if (flow.Expires <= DateTimeOffset.UtcNow) flows.TryRemove(key, out _);
+            }
+            Prune(_poll);
+            Prune(_states);
             if (_poll.Count >= 256)
                 throw new AccountException(429, "rate_limited", "Too many pending sign-ins");
             string state = Random(), poll = Random();

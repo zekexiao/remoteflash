@@ -1,13 +1,4 @@
-using System.Globalization;
-using System.Text;
-using Avalonia.Controls;
-using Avalonia.Input;
-using Avalonia.Threading;
-using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.Input;
-using RemoteFlash.App.Services;
 using RemoteFlash.App.Views;
-using RemoteFlash.Native;
 
 namespace RemoteFlash.App.ViewModels;
 
@@ -836,6 +827,16 @@ public sealed partial class SessionViewModel : ObservableObject
         }
     }
 
+    private void AbortStart(string error = "", EnterpriseFailure failure = EnterpriseFailure.None)
+    {
+        IsBusy = false;
+        Status = Strings.NotConnected;
+        if (failure != EnterpriseFailure.None)
+            ShowManagedFailure(failure);
+        else if (error.Length > 0)
+            Error = error;
+    }
+
     private async Task StartConnectionAsync(ConnectionTarget target, ServerProfile server, ServerMode serverMode, string deploymentId)
     {
         byte[]? accountTicket = null;
@@ -854,23 +855,18 @@ public sealed partial class SessionViewModel : ObservableObject
             accountTicket = managedGrant?.Bytes;
             if (_cancelPending || _leaseScope is { Draining: true })
             {
-                IsBusy = false;
-                Status = Strings.NotConnected;
+                AbortStart();
                 return;
             }
             if (server != Main.Preferences.Server ||
                 (serverMode == ServerMode.Enterprise && deploymentId != Main.Preferences.DeploymentId))
             {
-                IsBusy = false;
-                Status = Strings.NotConnected;
-                Error = Strings.ServerProfileMismatch;
+                AbortStart(Strings.ServerProfileMismatch);
                 return;
             }
             if (accountTicket is null)
             {
-                IsBusy = false;
-                Status = Strings.NotConnected;
-                ShowManagedFailure(grantFailure);
+                AbortStart(failure: grantFailure);
                 return;
             }
         }

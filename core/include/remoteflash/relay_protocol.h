@@ -200,6 +200,31 @@ inline uint16_t readLe16(const uint8_t* p) {
     return static_cast<uint16_t>(p[0] | (p[1] << 8));
 }
 
+inline void writeLe64(uint8_t* p, uint64_t v) {
+    for (int i = 0; i < 8; ++i)
+        p[i] = static_cast<uint8_t>(v >> (8 * i));
+}
+
+inline uint8_t* writeHeader(uint8_t* out, Type type) {
+    std::memcpy(out, kMagic, 4);
+    out[4] = static_cast<uint8_t>(type);
+    return out + kHeaderSize;
+}
+
+inline size_t writeTokenEndpoint(uint8_t* out, Type type, const uint8_t token[kTokenSize], const uint8_t* tokenMac,
+                                 const uint8_t ip[4], const uint8_t port[2]) {
+    uint8_t* p = writeHeader(out, type);
+    std::memcpy(p, token, kTokenSize);
+    p += kTokenSize;
+    if (tokenMac) {
+        std::memcpy(p, tokenMac, kRelayTokenMacSize);
+        p += kRelayTokenMacSize;
+    }
+    std::memcpy(p, ip, 4);
+    std::memcpy(p + 4, port, 2);
+    return static_cast<size_t>(p + 6 - out);
+}
+
 inline size_t decodeDeviceCert(const uint8_t* p, size_t n, DeviceCertFields& out) {
     if (n != kDeviceCertSize || p[0] != kDeviceCertType)
         return 0;
@@ -259,24 +284,19 @@ inline bool readFileBatchReply(const uint8_t* data, size_t n, FileBatchReplyView
 }
 
 inline size_t writeRegister(uint8_t* out, const char id[kIdSize], const uint8_t hostKey[kIdentityKeySize]) {
-    std::memcpy(out, kMagic, 4);
-    out[4] = static_cast<uint8_t>(Type::Register);
-    std::memcpy(out + 5, id, kIdSize);
-    std::memcpy(out + 5 + kIdSize, hostKey, kIdentityKeySize);
+    uint8_t* p = writeHeader(out, Type::Register);
+    std::memcpy(p, id, kIdSize);
+    std::memcpy(p + kIdSize, hostKey, kIdentityKeySize);
     return kRegisterSize;
 }
 
 inline size_t writeLookupId(uint8_t* out, const char id[kIdSize]) {
-    std::memcpy(out, kMagic, 4);
-    out[4] = static_cast<uint8_t>(Type::LookupId);
-    std::memcpy(out + 5, id, kIdSize);
+    std::memcpy(writeHeader(out, Type::LookupId), id, kIdSize);
     return kLookupIdSize;
 }
 
 inline size_t writeRegisterAck(uint8_t* out, Status status) {
-    std::memcpy(out, kMagic, 4);
-    out[4] = static_cast<uint8_t>(Type::RegisterAck);
-    out[5] = static_cast<uint8_t>(status);
+    *writeHeader(out, Type::RegisterAck) = static_cast<uint8_t>(status);
     return kRegisterAckSize;
 }
 
@@ -284,68 +304,50 @@ inline size_t writeRegisterAck(uint8_t* out, Status status) {
 // 2 port bytes (network order). UDP only: sent to both sides of a fresh
 // pairing so they can attempt hole punching; TCP sessions never need it.
 inline size_t writePeerInfo(uint8_t* out, const uint8_t ipNbo[4], const uint8_t portNbo[2]) {
-    std::memcpy(out, kMagic, 4);
-    out[4] = static_cast<uint8_t>(Type::PeerInfo);
-    std::memcpy(out + 5, ipNbo, 4);
-    std::memcpy(out + 9, portNbo, 2);
+    uint8_t* p = writeHeader(out, Type::PeerInfo);
+    std::memcpy(p, ipNbo, 4);
+    std::memcpy(p + 4, portNbo, 2);
     return kPeerInfoSize;
 }
 
 inline size_t writePunch(uint8_t* out) {
-    std::memcpy(out, kMagic, 4);
-    out[4] = static_cast<uint8_t>(Type::Punch);
+    writeHeader(out, Type::Punch);
     return kPunchSize;
 }
 
 inline size_t writeLookupReply(uint8_t* out, Status status) {
-    std::memcpy(out, kMagic, 4);
-    out[4] = static_cast<uint8_t>(Type::LookupReply);
-    out[5] = static_cast<uint8_t>(status);
+    *writeHeader(out, Type::LookupReply) = static_cast<uint8_t>(status);
     return kLookupReplySize;
 }
 
 inline size_t writeLookupReplyOk(uint8_t* out, const uint8_t token[kTokenSize], const uint8_t fwdIpNbo[4],
                                  const uint8_t fwdPortNbo[2], const uint8_t hostKey[kIdentityKeySize],
                                  const uint8_t* tokenMac = nullptr) {
-    std::memcpy(out, kMagic, 4);
-    out[4] = static_cast<uint8_t>(Type::LookupReply);
-    out[5] = static_cast<uint8_t>(Status::Ok);
-    size_t off = 6;
-    std::memcpy(out + off, token, kTokenSize);
-    off += kTokenSize;
+    uint8_t* p = writeHeader(out, Type::LookupReply);
+    *p++ = static_cast<uint8_t>(Status::Ok);
+    std::memcpy(p, token, kTokenSize);
+    p += kTokenSize;
     if (tokenMac) {
-        std::memcpy(out + off, tokenMac, kRelayTokenMacSize);
-        off += kRelayTokenMacSize;
+        std::memcpy(p, tokenMac, kRelayTokenMacSize);
+        p += kRelayTokenMacSize;
     }
-    std::memcpy(out + off, fwdIpNbo, 4);
-    std::memcpy(out + off + 4, fwdPortNbo, 2);
-    off += 6;
-    std::memcpy(out + off, hostKey, kIdentityKeySize);
-    return off + kIdentityKeySize;
+    std::memcpy(p, fwdIpNbo, 4);
+    std::memcpy(p + 4, fwdPortNbo, 2);
+    p += 6;
+    std::memcpy(p, hostKey, kIdentityKeySize);
+    return static_cast<size_t>(p + kIdentityKeySize - out);
 }
 
 inline size_t writePairOffer(uint8_t* out, const uint8_t token[kTokenSize], const uint8_t fwdIpNbo[4],
                              const uint8_t fwdPortNbo[2], const uint8_t* tokenMac = nullptr) {
-    std::memcpy(out, kMagic, 4);
-    out[4] = static_cast<uint8_t>(Type::PairOffer);
-    size_t off = 5;
-    std::memcpy(out + off, token, kTokenSize);
-    off += kTokenSize;
-    if (tokenMac) {
-        std::memcpy(out + off, tokenMac, kRelayTokenMacSize);
-        off += kRelayTokenMacSize;
-    }
-    std::memcpy(out + off, fwdIpNbo, 4);
-    std::memcpy(out + off + 4, fwdPortNbo, 2);
-    return off + 6;
+    return writeTokenEndpoint(out, Type::PairOffer, token, tokenMac, fwdIpNbo, fwdPortNbo);
 }
 
 inline size_t writeBind(uint8_t* out, const uint8_t token[kTokenSize], const uint8_t* tokenMac = nullptr) {
-    std::memcpy(out, kMagic, 4);
-    out[4] = static_cast<uint8_t>(Type::Bind);
-    std::memcpy(out + 5, token, kTokenSize);
+    uint8_t* p = writeHeader(out, Type::Bind);
+    std::memcpy(p, token, kTokenSize);
     if (tokenMac) {
-        std::memcpy(out + 5 + kTokenSize, tokenMac, kRelayTokenMacSize);
+        std::memcpy(p + kTokenSize, tokenMac, kRelayTokenMacSize);
         return kBindMacSize;
     }
     return kBindSize;
@@ -460,10 +462,9 @@ inline constexpr size_t kForwarderHelloTsOffset = kHeaderSize + 6;
 inline constexpr size_t kForwarderHelloHmacOffset = kForwarderHelloTsOffset + 8;
 
 inline size_t writeForwarderHello(uint8_t* out, const uint8_t listenPortNbo[2], const uint8_t advertiseIpNbo[4]) {
-    std::memcpy(out, kMagic, 4);
-    out[4] = static_cast<uint8_t>(Type::ForwarderHello);
-    std::memcpy(out + 5, listenPortNbo, 2);
-    std::memcpy(out + 7, advertiseIpNbo, 4);
+    uint8_t* p = writeHeader(out, Type::ForwarderHello);
+    std::memcpy(p, listenPortNbo, 2);
+    std::memcpy(p + 2, advertiseIpNbo, 4);
     std::memset(out + kForwarderHelloTsOffset, 0, 8 + 32);
     return kForwarderHelloSize;
 }
@@ -521,18 +522,15 @@ inline constexpr size_t kNatProbeSize = kHeaderSize + 4;
 inline constexpr size_t kNatReplySize = kHeaderSize + 4 + 6;
 
 inline size_t writeNatProbe(uint8_t* out, const uint8_t cookie[4]) {
-    std::memcpy(out, kMagic, 4);
-    out[4] = static_cast<uint8_t>(Type::NatProbe);
-    std::memcpy(out + 5, cookie, 4);
+    std::memcpy(writeHeader(out, Type::NatProbe), cookie, 4);
     return kNatProbeSize;
 }
 
 inline size_t writeNatReply(uint8_t* out, const uint8_t cookie[4], const uint8_t ipNbo[4], const uint8_t portNbo[2]) {
-    std::memcpy(out, kMagic, 4);
-    out[4] = static_cast<uint8_t>(Type::NatReply);
-    std::memcpy(out + 5, cookie, 4);
-    std::memcpy(out + 9, ipNbo, 4);
-    std::memcpy(out + 13, portNbo, 2);
+    uint8_t* p = writeHeader(out, Type::NatReply);
+    std::memcpy(p, cookie, 4);
+    std::memcpy(p + 4, ipNbo, 4);
+    std::memcpy(p + 8, portNbo, 2);
     return kNatReplySize;
 }
 

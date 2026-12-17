@@ -9,6 +9,7 @@
 #include "d3d11_video_converter.h"
 #include "dxgi_frame_source.h"
 #include "ffmpeg_encoder.h"
+#include "../utf8_conv.h"
 
 namespace remoteflash::media {
 
@@ -17,14 +18,7 @@ namespace {
 using Microsoft::WRL::ComPtr;
 
 std::string narrowWide(const wchar_t* text) {
-    if (!text || !*text)
-        return {};
-    const int need = WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr);
-    if (need <= 1)
-        return {};
-    std::string out(static_cast<size_t>(need - 1), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, text, -1, out.data(), need, nullptr, nullptr);
-    return out;
+    return text && *text ? wideToUtf8(text) : std::string();
 }
 
 }  // namespace

@@ -11,7 +11,6 @@ public sealed class SessionStats
     public int VideoWidth { get; set; }
     public int VideoHeight { get; set; }
     public double DecodeMs { get; set; }
-    public double DecodedLatencyMs => DecodedFrames > 0 ? DecodedLatencyUs / 1000.0 / DecodedFrames : 0;
     public long DecodedLatencyUs { get; set; }
     public long DecodedFrames { get; set; }
     public long PacketsLost { get; set; }
@@ -28,14 +27,6 @@ public sealed class SessionStats
     public int QualityScore { get; set; }
     public int PathLossPermille { get; set; }
     public double JitterMs { get; set; }
-
-    public string PathName => PathKind switch
-    {
-        0 => "relay udp",
-        1 => "direct udp",
-        2 => "tcp",
-        _ => "-",
-    };
 
     public void Reset()
     {

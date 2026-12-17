@@ -1,7 +1,3 @@
-using System.Collections.ObjectModel;
-using CommunityToolkit.Mvvm.ComponentModel;
-using RemoteFlash.App.Services;
-using RemoteFlash.Native;
 
 namespace RemoteFlash.App.ViewModels;
 
@@ -215,34 +211,24 @@ public sealed partial class SessionViewModel
 
     private void HandleMonitorSwitchResult(int status)
     {
-        switch (status)
+        if (status == 0)
         {
-            case 0:
-                ApplyMonitorSelection(_monitorSwitchIndex);
-                _monitorSwitchIndex = -1;
-                RequestMonitorList(announce: false);
-                MonitorStatus = Strings.MonitorSwitched;
-                break;
-            case 1:
-                _monitorSwitchIndex = -1;
-                MonitorStatus = Strings.MonitorDenied;
-                break;
-            case 2:
-                _monitorSwitchIndex = -1;
-                MonitorStatus = Strings.MonitorBusy;
-                break;
-            case 4:
-                _monitorSwitchIndex = -1;
-                MonitorStatus = Strings.MonitorNotFound;
-                break;
-            case 5:
-                _monitorSwitchIndex = -1;
-                MonitorStatus = Strings.MonitorConflict;
-                break;
-            default:
-                _monitorSwitchIndex = -1;
-                MonitorStatus = Strings.MonitorFailed;
-                break;
+            ApplyMonitorSelection(_monitorSwitchIndex);
+            _monitorSwitchIndex = -1;
+            RequestMonitorList(announce: false);
+            MonitorStatus = Strings.MonitorSwitched;
+        }
+        else
+        {
+            _monitorSwitchIndex = -1;
+            MonitorStatus = status switch
+            {
+                1 => Strings.MonitorDenied,
+                2 => Strings.MonitorBusy,
+                4 => Strings.MonitorNotFound,
+                5 => Strings.MonitorConflict,
+                _ => Strings.MonitorFailed,
+            };
         }
         UpdateMonitorOptions();
         NotifyMonitorUi();

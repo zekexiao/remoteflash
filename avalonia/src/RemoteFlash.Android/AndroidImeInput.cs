@@ -1,9 +1,6 @@
-using Android.Content;
 using Android.Graphics;
 using Android.Text;
-using Android.Views;
 using Android.Views.InputMethods;
-using RemoteFlash.App.Services;
 
 namespace RemoteFlash.Android;
 

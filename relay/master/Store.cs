@@ -17,9 +17,7 @@
 
 using System.Data;
 using System.Data.Common;
-using System.Net.Sockets;
 using Microsoft.Data.Sqlite;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
@@ -118,28 +116,10 @@ public sealed class Store : IDisposable
         using var identifiers = new NpgsqlCommandBuilder();
         builder.SearchPath = identifiers.QuoteIdentifier(schema!);
         var options = new DbContextOptionsBuilder<MasterDbContext>().UseNpgsql(builder.ConnectionString).Options;
-        while (true)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            PostgresDeploymentLock? deploymentLock = null;
-            try
-            {
-                deploymentLock = new PostgresDeploymentLock(builder.ConnectionString, schema!, lockKeys);
-                return Open(options, deploymentLock, "PostgreSQL", deploymentId);
-            }
-            catch (InvalidOperationException error) when (waitForLeadership &&
-                error.Message.StartsWith("another master holds the PostgreSQL deployment lock", StringComparison.Ordinal))
-            {
-                deploymentLock?.Dispose();
-                Log.Info("standby waiting for the PostgreSQL deployment lock", ("deployment", deploymentId));
-                cancellationToken.WaitHandle.WaitOne(250);
-            }
-            catch
-            {
-                deploymentLock?.Dispose();
-                throw;
-            }
-        }
+        return OpenWithRetry(
+            () => new PostgresDeploymentLock(builder.ConnectionString, schema!, lockKeys),
+            locker => Open(options, locker, "PostgreSQL", deploymentId),
+            "PostgreSQL", deploymentId, waitForLeadership, cancellationToken);
     }
 
     public static Store OpenSqlite(string path, string deploymentId,
@@ -161,24 +141,33 @@ public sealed class Store : IDisposable
             ForeignKeys = true,
         };
         var options = new DbContextOptionsBuilder<MasterDbContext>().UseSqlite(builder.ConnectionString).Options;
+        return OpenWithRetry(
+            () => new SqliteDeploymentLock(full),
+            locker => Open(options, locker, "SQLite", deploymentId),
+            "SQLite", deploymentId, waitForLeadership, cancellationToken);
+    }
+
+    private static Store OpenWithRetry<TLock>(Func<TLock> acquire, Func<TLock, Store> open, string backend,
+        string deploymentId, bool waitForLeadership, CancellationToken cancellationToken) where TLock : class, IDeploymentLock
+    {
         bool logged = false;
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            SqliteDeploymentLock? deploymentLock = null;
+            TLock? deploymentLock = null;
             try
             {
-                deploymentLock = new SqliteDeploymentLock(full);
-                return Open(options, deploymentLock, "SQLite", deploymentId);
+                deploymentLock = acquire();
+                return open(deploymentLock);
             }
             catch (InvalidOperationException error) when (waitForLeadership &&
-                error.Message.StartsWith("another master holds the SQLite deployment lock", StringComparison.Ordinal))
+                error.Message.StartsWith($"another master holds the {backend} deployment lock", StringComparison.Ordinal))
             {
                 deploymentLock?.Dispose();
-                if (!logged)
+                if (!logged || backend == "PostgreSQL")
                 {
                     logged = true;
-                    Log.Info("standby waiting for the SQLite deployment lock", ("deployment", deploymentId));
+                    Log.Info($"standby waiting for the {backend} deployment lock", ("deployment", deploymentId));
                 }
                 cancellationToken.WaitHandle.WaitOne(250);
             }
@@ -349,59 +338,55 @@ public sealed class Store : IDisposable
 
     private static void CreateV4Tables(MasterDbContext context, HashSet<string> tables)
     {
-        if (!tables.Contains("rf_leader_lease"))
-            context.Database.ExecuteSqlRaw("""
+        var schema = new (string Table, string[] Sql)[]
+        {
+            ("rf_leader_lease", ["""
                 CREATE TABLE rf_leader_lease (
                     singleton BOOLEAN NOT NULL PRIMARY KEY CHECK(singleton),
                     owner TEXT NOT NULL, epoch BIGINT NOT NULL)
-                """);
-        if (!tables.Contains("rf_login_metrics"))
-            context.Database.ExecuteSqlRaw("""
+                """]),
+            ("rf_login_metrics", ["""
                 CREATE TABLE rf_login_metrics (
                     day BIGINT NOT NULL PRIMARY KEY,
                     failures BIGINT NOT NULL, blocks BIGINT NOT NULL)
-                """);
-        if (!tables.Contains("rf_file_batches"))
-        {
-            context.Database.ExecuteSqlRaw("""
+                """]),
+            ("rf_file_batches", ["""
                 CREATE TABLE rf_file_batches (
                     id TEXT NOT NULL PRIMARY KEY, device TEXT NOT NULL, owner TEXT NOT NULL, org TEXT NOT NULL,
                     direction INTEGER NOT NULL, state INTEGER NOT NULL, declared BIGINT NOT NULL,
                     bytes BIGINT NOT NULL, opened BIGINT NOT NULL, updated BIGINT NOT NULL, closed BIGINT NULL)
-                """);
-            context.Database.ExecuteSqlRaw("CREATE INDEX IF NOT EXISTS rf_file_batches_device ON rf_file_batches(device, state)");
-        }
-        if (!tables.Contains("rf_billing_meter"))
-            context.Database.ExecuteSqlRaw("""
+                """, "CREATE INDEX IF NOT EXISTS rf_file_batches_device ON rf_file_batches(device, state)"]),
+            ("rf_billing_meter", ["""
                 CREATE TABLE rf_billing_meter (
                     actor TEXT NOT NULL, org TEXT NOT NULL, day BIGINT NOT NULL, plan_id TEXT NOT NULL,
                     seconds BIGINT NOT NULL, relay_bytes BIGINT NOT NULL, file_bytes BIGINT NOT NULL,
                     PRIMARY KEY(actor, org, day, plan_id))
-                """);
-        if (!tables.Contains("rf_billing_subscription_days"))
-            context.Database.ExecuteSqlRaw("""
+                """]),
+            ("rf_billing_subscription_days", ["""
                 CREATE TABLE rf_billing_subscription_days (
                     user_id TEXT NOT NULL, day BIGINT NOT NULL, plan_id TEXT NOT NULL,
                     PRIMARY KEY(user_id, day))
-                """);
-        if (!tables.Contains("rf_billing_statements"))
-        {
-            context.Database.ExecuteSqlRaw("""
+                """]),
+            ("rf_billing_statements", ["""
                 CREATE TABLE rf_billing_statements (
                     id TEXT NOT NULL PRIMARY KEY, user_id TEXT NOT NULL, org TEXT NOT NULL,
                     period_start BIGINT NOT NULL, period_end BIGINT NOT NULL, currency TEXT NOT NULL,
                     amount_micros BIGINT NOT NULL, status TEXT NOT NULL, external_ref TEXT NULL,
                     settled_at BIGINT NULL, created_at BIGINT NOT NULL, lines_json TEXT NOT NULL)
-                """);
-            context.Database.ExecuteSqlRaw("CREATE UNIQUE INDEX IF NOT EXISTS rf_billing_statements_period ON rf_billing_statements(user_id, period_start, period_end)");
-            context.Database.ExecuteSqlRaw("CREATE UNIQUE INDEX IF NOT EXISTS rf_billing_statements_external ON rf_billing_statements(currency, external_ref)");
-        }
-        if (!tables.Contains("rf_billing_config"))
-            context.Database.ExecuteSqlRaw("""
+                """,
+                "CREATE UNIQUE INDEX IF NOT EXISTS rf_billing_statements_period ON rf_billing_statements(user_id, period_start, period_end)",
+                "CREATE UNIQUE INDEX IF NOT EXISTS rf_billing_statements_external ON rf_billing_statements(currency, external_ref)"]),
+            ("rf_billing_config", ["""
                 CREATE TABLE rf_billing_config (
                     singleton BOOLEAN NOT NULL PRIMARY KEY CHECK(singleton),
                     json TEXT NOT NULL)
-                """);
+                """]),
+        };
+        foreach (var (table, statements) in schema)
+        {
+            if (tables.Contains(table)) continue;
+            foreach (string sql in statements) context.Database.ExecuteSqlRaw(sql);
+        }
     }
 
     private static bool EnsureDeploymentCreated(MasterDbContext context)
@@ -610,6 +595,64 @@ public sealed class Store : IDisposable
 
     // ---------------------------------------------------------------- accounts
 
+    private static AccountUser ToModel(UserRow row) => new()
+    {
+        Id = row.Id,
+        Email = row.Email,
+        PasswordSalt = row.PasswordSalt,
+        PasswordHash = row.PasswordHash,
+        PasswordIterations = row.PasswordIterations,
+        TenantId = row.TenantId,
+        Plan = row.Plan,
+        CreatedAt = row.CreatedAt,
+        Status = row.Status,
+    };
+
+    private static UserRow ToRow(AccountUser user) => new()
+    {
+        Id = user.Id,
+        Email = user.Email,
+        PasswordSalt = user.PasswordSalt,
+        PasswordHash = user.PasswordHash,
+        PasswordIterations = user.PasswordIterations,
+        TenantId = user.TenantId,
+        Plan = user.Plan,
+        CreatedAt = user.CreatedAt,
+        Status = user.Status,
+    };
+
+    private static AccountDevice ToModel(DeviceRow row) => new()
+    {
+        DeviceId = row.DeviceId,
+        HostKey = row.HostKey,
+        UserId = row.UserId,
+        Name = row.Name,
+        RefreshHash = row.RefreshHash,
+        CreatedAt = row.CreatedAt,
+        LastSeen = row.LastSeen,
+    };
+
+    private static DeviceRow ToRow(AccountDevice device) => new()
+    {
+        DeviceId = device.DeviceId,
+        HostKey = device.HostKey,
+        UserId = device.UserId,
+        Name = device.Name,
+        RefreshHash = device.RefreshHash,
+        CreatedAt = device.CreatedAt,
+        LastSeen = device.LastSeen,
+    };
+
+    private static AuditEvent ToModel(AuditEventRow row) => new()
+    {
+        Id = row.Id,
+        Time = row.Time,
+        Kind = row.Kind,
+        Actor = row.Actor,
+        Detail = row.Detail,
+        Remote = row.Remote,
+    };
+
     /// <summary>Loads the stored account tables.</summary>
     public AccountData LoadAccount()
     {
@@ -618,53 +661,18 @@ public sealed class Store : IDisposable
             using var context = new MasterDbContext(_options);
             AccountData data = AccountData.Create();
             foreach (UserRow row in context.Users.AsNoTracking())
-            {
-                data.Users[row.Id] = new AccountUser
-                {
-                    Id = row.Id,
-                    Email = row.Email,
-                    PasswordSalt = row.PasswordSalt,
-                    PasswordHash = row.PasswordHash,
-                    PasswordIterations = row.PasswordIterations,
-                    TenantId = row.TenantId,
-                    Plan = row.Plan,
-                    CreatedAt = row.CreatedAt,
-                    Status = row.Status,
-                };
-            }
+                data.Users[row.Id] = ToModel(row);
             foreach (SessionRow row in context.Sessions.AsNoTracking())
-            {
                 data.Sessions[row.TokenHash] = new AccountSession
                 {
-                    UserId = row.UserId,
-                    CreatedAt = row.CreatedAt,
-                    ExpiresAt = row.ExpiresAt,
+                    UserId = row.UserId, CreatedAt = row.CreatedAt, ExpiresAt = row.ExpiresAt,
                 };
-            }
             foreach (DeviceRow row in context.Devices.AsNoTracking())
-            {
-                data.Devices[row.DeviceId] = new AccountDevice
-                {
-                    DeviceId = row.DeviceId,
-                    HostKey = row.HostKey,
-                    UserId = row.UserId,
-                    Name = row.Name,
-                    RefreshHash = row.RefreshHash,
-                    CreatedAt = row.CreatedAt,
-                    LastSeen = row.LastSeen,
-                };
-            }
+                data.Devices[row.DeviceId] = ToModel(row);
             foreach (RevocationRow row in context.Revocations.AsNoTracking())
             {
-                switch (row.Kind)
-                {
-                    case "device":
-                        data.RevokedDevices[row.Key] = row.Cutoff;
-                        break;
-                    case "tenant":
-                        data.RevokedTenants[row.Key] = row.Cutoff;
-                        break;
-                }
+                if (row.Kind == "device") data.RevokedDevices[row.Key] = row.Cutoff;
+                else if (row.Kind == "tenant") data.RevokedTenants[row.Key] = row.Cutoff;
             }
             return data;
         }
@@ -681,18 +689,7 @@ public sealed class Store : IDisposable
         context.Revocations.ExecuteDelete();
         context.Users.ExecuteDelete();
 
-        context.Users.AddRange(data.Users.Values.Select(user => new UserRow
-        {
-            Id = user.Id,
-            Email = user.Email,
-            PasswordSalt = user.PasswordSalt,
-            PasswordHash = user.PasswordHash,
-            PasswordIterations = user.PasswordIterations,
-            TenantId = user.TenantId,
-            Plan = user.Plan,
-            CreatedAt = user.CreatedAt,
-            Status = user.Status,
-        }));
+        context.Users.AddRange(data.Users.Values.Select(ToRow));
         context.Sessions.AddRange(data.Sessions.Select(entry => new SessionRow
         {
             TokenHash = entry.Key,
@@ -700,16 +697,7 @@ public sealed class Store : IDisposable
             CreatedAt = entry.Value.CreatedAt,
             ExpiresAt = entry.Value.ExpiresAt,
         }));
-        context.Devices.AddRange(data.Devices.Values.Select(device => new DeviceRow
-        {
-            DeviceId = device.DeviceId,
-            HostKey = device.HostKey,
-            UserId = device.UserId,
-            Name = device.Name,
-            RefreshHash = device.RefreshHash,
-            CreatedAt = device.CreatedAt,
-            LastSeen = device.LastSeen,
-        }));
+        context.Devices.AddRange(data.Devices.Values.Select(ToRow));
         context.Revocations.AddRange(RevocationRows("device", data.RevokedDevices)
             .Concat(RevocationRows("tenant", data.RevokedTenants)));
         return true;
@@ -746,18 +734,7 @@ public sealed class Store : IDisposable
     /// </summary>
     internal static void InsertAccountUser(MasterDbContext context, AccountUser user)
     {
-        context.Users.Add(new UserRow
-        {
-            Id = user.Id,
-            Email = user.Email,
-            PasswordSalt = user.PasswordSalt,
-            PasswordHash = user.PasswordHash,
-            PasswordIterations = user.PasswordIterations,
-            TenantId = user.TenantId,
-            Plan = user.Plan,
-            CreatedAt = user.CreatedAt,
-            Status = user.Status,
-        });
+        context.Users.Add(ToRow(user));
         context.SaveChanges();
     }
 
@@ -813,54 +790,27 @@ public sealed class Store : IDisposable
         return true;
     }, planCommit: false);
 
-    public List<AuditEvent> RecentAuditAfter(long afterId, int limit)
+    private List<AuditEvent> ReadAudit(Func<MasterDbContext, List<AuditEventRow>> query)
     {
-        limit = Math.Clamp(limit, 1, 1000);
         lock (_gate)
         {
             using var context = new MasterDbContext(_options);
-            return context.AuditEvents.AsNoTracking()
-                .Where(row => row.Id > afterId)
-                .OrderBy(row => row.Id)
-                .Take(limit)
-                .ToList()
-                .Select(row => new AuditEvent
-                {
-                    Id = row.Id,
-                    Time = row.Time,
-                    Kind = row.Kind,
-                    Actor = row.Actor,
-                    Detail = row.Detail,
-                    Remote = row.Remote,
-                })
-                .ToList();
+            return query(context).Select(ToModel).ToList();
         }
+    }
+
+    public List<AuditEvent> RecentAuditAfter(long afterId, int limit)
+    {
+        limit = Math.Clamp(limit, 1, 1000);
+        return ReadAudit(context => context.AuditEvents.AsNoTracking()
+            .Where(row => row.Id > afterId).OrderBy(row => row.Id).Take(limit).ToList());
     }
 
     public List<AuditEvent> RecentAudit(int limit)
     {
-        if (limit <= 0 || limit > AuditLog.MaxEvents)
-        {
-            limit = AuditLog.MaxEvents;
-        }
-        lock (_gate)
-        {
-            using var context = new MasterDbContext(_options);
-            return context.AuditEvents.AsNoTracking()
-                .OrderByDescending(row => row.Id)
-                .Take(limit)
-                .ToList()
-                .Select(row => new AuditEvent
-                {
-                    Id = row.Id,
-                    Time = row.Time,
-                    Kind = row.Kind,
-                    Actor = row.Actor,
-                    Detail = row.Detail,
-                    Remote = row.Remote,
-                })
-                .ToList();
-        }
+        if (limit <= 0 || limit > AuditLog.MaxEvents) limit = AuditLog.MaxEvents;
+        return ReadAudit(context => context.AuditEvents.AsNoTracking()
+            .OrderByDescending(row => row.Id).Take(limit).ToList());
     }
 }
 

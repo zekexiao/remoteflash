@@ -1,7 +1,3 @@
-using Avalonia;
-using Avalonia.Controls;
-using Avalonia.Media;
-using RemoteFlash.App.ViewModels;
 
 namespace RemoteFlash.App.Views;
 

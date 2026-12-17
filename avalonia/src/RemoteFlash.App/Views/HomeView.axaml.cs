@@ -1,9 +1,4 @@
-using Avalonia.Controls;
-using Avalonia.Interactivity;
-using Avalonia.Input;
-using Avalonia.Input.Platform;
 using Avalonia.Styling;
-using RemoteFlash.App.ViewModels;
 
 namespace RemoteFlash.App.Views;
 
@@ -72,9 +67,6 @@ public partial class HomeView : UserControl
             Vm?.OpenQuickConnectCommand.Execute(null);
     }
 
-    private async void CopyLink_Click(object? sender, RoutedEventArgs e)
-    {
-        if (Vm?.Sharing.ShareLink is { Length: > 0 } link && TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard)
-            await clipboard.SetTextAsync(link);
-    }
+    private async void CopyLink_Click(object? sender, RoutedEventArgs e) =>
+        await ClipboardText.CopyAsync(TopLevel.GetTopLevel(this), Vm?.Sharing.ShareLink);
 }

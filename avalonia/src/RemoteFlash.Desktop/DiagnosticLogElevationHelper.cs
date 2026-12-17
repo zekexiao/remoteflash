@@ -2,13 +2,9 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
-using Avalonia;
-using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
-using Avalonia.Media;
 using Microsoft.Win32.SafeHandles;
 using RemoteFlash.App;
-using RemoteFlash.App.Services;
 
 namespace RemoteFlash.Desktop;
 

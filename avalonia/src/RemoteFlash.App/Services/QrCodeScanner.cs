@@ -1,6 +1,3 @@
-using System.Runtime.InteropServices;
-using Avalonia.Controls;
-using Avalonia.Platform.Storage;
 using SkiaSharp;
 using ZXing;
 using ZXing.Common;
@@ -88,5 +85,24 @@ public static class QrCodeScanner
         using var memory = new MemoryStream();
         await stream.CopyToAsync(memory).ConfigureAwait(false);
         return memory.ToArray();
+    }
+
+    // Picks an image and decodes its QR text. Returns an empty error when the
+    // picker was cancelled; otherwise Text and Error are mutually exclusive.
+    public static async Task<(string? Text, string Error)> ScanAsync(TopLevel? topLevel)
+    {
+        byte[]? image;
+        try
+        {
+            image = await PickImageAsync(topLevel);
+        }
+        catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            return (null, Strings.QrCodeNoResult);
+        }
+        if (image is null)
+            return (null, "");
+        string? text = Decode(image);
+        return string.IsNullOrWhiteSpace(text) ? (null, Strings.QrCodeNoResult) : (text, "");
     }
 }

@@ -1,5 +1,3 @@
-using System.Text.Json.Nodes;
-using Microsoft.EntityFrameworkCore;
 
 namespace Remoteflash.Master;
 
@@ -16,19 +14,13 @@ public sealed class AdminTrends
         {
             var users = db.Users.AsNoTracking().Select(u => u.CreatedAt / 86400).ToList();
             var devices = db.Devices.AsNoTracking().Select(d => d.CreatedAt / 86400).ToList();
-            var usageSql = db.Database.IsSqlite()
-                ? $"""
-                    SELECT day AS "Day", COALESCE(SUM(relay_bytes),0) AS "RelayBytes", COALESCE(SUM(reserved),0) AS "ReservedBytes",
-                           COALESCE(SUM(file_bytes),0) AS "FileBytes", COALESCE(SUM(file_reserved),0) AS "FileReservedBytes"
-                    FROM rf_resource_usage WHERE day >= {start} AND day < {end} GROUP BY day
-                    """
-                : $"""
-                    SELECT day AS "Day", CAST(COALESCE(SUM(relay_bytes),0) AS BIGINT) AS "RelayBytes",
-                           CAST(COALESCE(SUM(reserved),0) AS BIGINT) AS "ReservedBytes",
-                           CAST(COALESCE(SUM(file_bytes),0) AS BIGINT) AS "FileBytes",
-                           CAST(COALESCE(SUM(file_reserved),0) AS BIGINT) AS "FileReservedBytes"
-                    FROM rf_resource_usage WHERE day >= {start} AND day < {end} GROUP BY day
-                    """;
+            string Column(string name) => db.Database.IsSqlite()
+                ? $"COALESCE(SUM({name}),0)" : $"CAST(COALESCE(SUM({name}),0) AS BIGINT)";
+            var usageSql = $"""
+                SELECT day AS "Day", {Column("relay_bytes")} AS "RelayBytes", {Column("reserved")} AS "ReservedBytes",
+                       {Column("file_bytes")} AS "FileBytes", {Column("file_reserved")} AS "FileReservedBytes"
+                FROM rf_resource_usage WHERE day >= {start} AND day < {end} GROUP BY day
+                """;
             var usage = db.Database.SqlQueryRaw<UsageAggregate>(usageSql).ToList().ToDictionary(r => r.Day);
             var logins = db.LoginMetrics.AsNoTracking().Where(m => m.Day >= start && m.Day < end)
                 .ToList().ToDictionary(m => m.Day);

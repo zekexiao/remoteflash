@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <vector>
 #include "remoteflash/log.h"
+#include "../utf8_conv.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -80,9 +81,7 @@ DxgiFrameSource::DxgiFrameSource() = default;
 DxgiFrameSource::~DxgiFrameSource() = default;
 
 static std::string narrow(const wchar_t* w) {
-    char buf[256] = {};
-    WideCharToMultiByte(CP_UTF8, 0, w, -1, buf, sizeof(buf) - 1, nullptr, nullptr);
-    return buf;
+    return wideToUtf8(w);
 }
 
 bool DxgiFrameSource::initialize(const CaptureOptions& options) {

@@ -1,5 +1,3 @@
-using System.Globalization;
-using RemoteFlash.Native;
 
 namespace RemoteFlash.App.Services;
 

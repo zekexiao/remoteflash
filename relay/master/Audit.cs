@@ -7,10 +7,6 @@
 // logins, blocks, admin mutations) also go to stderr so they survive even if
 // the database becomes unavailable.
 
-using System.Net;
-using System.Text;
-using System.Text.Json.Nodes;
-using Microsoft.EntityFrameworkCore;
 
 namespace Remoteflash.Master;
 
@@ -254,27 +250,9 @@ public sealed class AuditLog
     {
         var builder = new StringBuilder(value.Length);
         foreach (Rune rune in value.EnumerateRunes())
-        {
-            int scalar = rune.Value;
-            if (scalar < 0x20 || scalar == 0x7f)
-            {
-                continue;
-            }
-            builder.Append(rune.ToString());
-        }
-        string trimmed = builder.ToString().Trim();
-        var capped = new StringBuilder(trimmed.Length);
-        int runes = 0;
-        foreach (Rune rune in trimmed.EnumerateRunes())
-        {
-            if (runes == limit)
-            {
-                break;
-            }
-            capped.Append(rune.ToString());
-            runes++;
-        }
-        return capped.ToString();
+            if (rune.Value is >= 0x20 and not 0x7f)
+                builder.Append(rune.ToString());
+        return string.Concat(builder.ToString().Trim().EnumerateRunes().Take(limit).Select(rune => rune.ToString()));
     }
 }
 
@@ -410,31 +388,11 @@ public sealed class LoginLimiter
     /// </summary>
     private static void Trim(Dictionary<string, LoginAttempt> attempts, DateTimeOffset now, TimeSpan window)
     {
-        foreach (var (key, attempt) in attempts.ToList())
-        {
+        foreach (var (key, attempt) in attempts.ToArray())
             if (now > attempt.BlockedUntil && now - attempt.WindowStart > window)
-            {
                 attempts.Remove(key);
-            }
-        }
         while (attempts.Count >= MaxEntries)
-        {
-            string? oldestKey = null;
-            DateTimeOffset oldest = default;
-            foreach (var (key, attempt) in attempts)
-            {
-                if (oldestKey is null || attempt.LastSeen < oldest)
-                {
-                    oldestKey = key;
-                    oldest = attempt.LastSeen;
-                }
-            }
-            if (oldestKey is null)
-            {
-                return;
-            }
-            attempts.Remove(oldestKey);
-        }
+            attempts.Remove(attempts.MinBy(entry => entry.Value.LastSeen).Key);
     }
 
     public int EmailEntries
@@ -503,17 +461,8 @@ public static class HttpAudit
     private static IPAddress Unmap(IPAddress address) =>
         address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
 
-    private static bool IsTrusted(IPAddress address, IReadOnlyList<IPNetwork> trustedProxies)
-    {
-        foreach (IPNetwork network in trustedProxies)
-        {
-            if (network.Contains(address))
-            {
-                return true;
-            }
-        }
-        return false;
-    }
+    private static bool IsTrusted(IPAddress address, IReadOnlyList<IPNetwork> trustedProxies) =>
+        trustedProxies.Any(network => network.Contains(address));
 
     public static bool RemoteIsLoopback(string remote)
     {
@@ -588,30 +537,10 @@ public sealed class RequestLimiter
     /// <summary>Drops windows that are already over, then the oldest ones.</summary>
     private void Trim(long nowMs, long windowMs)
     {
-        foreach (var (key, entry) in _windows.ToList())
-        {
+        foreach (var (key, entry) in _windows.ToArray())
             if (nowMs - entry.StartMs >= windowMs)
-            {
                 _windows.Remove(key);
-            }
-        }
         while (_windows.Count >= MaxEntries)
-        {
-            string? oldestKey = null;
-            long oldest = long.MaxValue;
-            foreach (var (key, entry) in _windows)
-            {
-                if (entry.StartMs < oldest)
-                {
-                    oldest = entry.StartMs;
-                    oldestKey = key;
-                }
-            }
-            if (oldestKey is null)
-            {
-                return;
-            }
-            _windows.Remove(oldestKey);
-        }
+            _windows.Remove(_windows.MinBy(entry => entry.Value.StartMs).Key);
     }
 }

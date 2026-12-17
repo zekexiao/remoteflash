@@ -65,51 +65,37 @@ void copyToBuffer(char* out, int size, const std::string& text) {
     out[len] = '\0';
 }
 
-// The listing taken by rf_dir_list_pop stays reachable through
-// rf_dir_list_entry, so its entries are kept per session handle.
-std::mutex dirListingMutex;
-std::unordered_map<void*, std::vector<remoteflash::StreamClient::RemoteEntry>> lastDirListings;
+// A listing popped by the C ABI stays reachable through its indexed entries,
+// so entries are kept per session handle until the handle is destroyed.
+template <typename Entry>
+class ListingStore {
+public:
+    void remember(void* h, std::vector<Entry> entries) {
+        std::lock_guard lock(mutex_);
+        entries_[h] = std::move(entries);
+    }
 
-void rememberDirEntries(void* h, std::vector<remoteflash::StreamClient::RemoteEntry> entries) {
-    std::lock_guard lock(dirListingMutex);
-    lastDirListings[h] = std::move(entries);
-}
+    bool get(void* h, int index, Entry& out) {
+        std::lock_guard lock(mutex_);
+        const auto found = entries_.find(h);
+        if (found == entries_.end() || index < 0 || static_cast<size_t>(index) >= found->second.size())
+            return false;
+        out = found->second[static_cast<size_t>(index)];
+        return true;
+    }
 
-bool lastDirEntry(void* h, int index, remoteflash::StreamClient::RemoteEntry& out) {
-    std::lock_guard lock(dirListingMutex);
-    const auto found = lastDirListings.find(h);
-    if (found == lastDirListings.end() || index < 0 || static_cast<size_t>(index) >= found->second.size())
-        return false;
-    out = found->second[static_cast<size_t>(index)];
-    return true;
-}
+    void forget(void* h) {
+        std::lock_guard lock(mutex_);
+        entries_.erase(h);
+    }
 
-void forgetDirEntries(void* h) {
-    std::lock_guard lock(dirListingMutex);
-    lastDirListings.erase(h);
-}
+private:
+    std::mutex mutex_;
+    std::unordered_map<void*, std::vector<Entry>> entries_;
+};
 
-std::mutex monitorListingMutex;
-std::unordered_map<void*, std::vector<remoteflash::StreamClient::RemoteMonitor>> lastMonitorListings;
-
-void rememberMonitorEntries(void* h, std::vector<remoteflash::StreamClient::RemoteMonitor> entries) {
-    std::lock_guard lock(monitorListingMutex);
-    lastMonitorListings[h] = std::move(entries);
-}
-
-bool lastMonitorEntry(void* h, int index, remoteflash::StreamClient::RemoteMonitor& out) {
-    std::lock_guard lock(monitorListingMutex);
-    const auto found = lastMonitorListings.find(h);
-    if (found == lastMonitorListings.end() || index < 0 || static_cast<size_t>(index) >= found->second.size())
-        return false;
-    out = found->second[static_cast<size_t>(index)];
-    return true;
-}
-
-void forgetMonitorEntries(void* h) {
-    std::lock_guard lock(monitorListingMutex);
-    lastMonitorListings.erase(h);
-}
+ListingStore<remoteflash::StreamClient::RemoteEntry> dirListings;
+ListingStore<remoteflash::StreamClient::RemoteMonitor> monitorListings;
 
 // Looks up one transfer in the snapshot; returns false for an unknown id.
 bool findTransfer(remoteflash::StreamClient& client, uint32_t id, remoteflash::StreamClient::TransferInfo& out) {
@@ -148,8 +134,8 @@ RF_API void rf_destroy(void* h) {
         std::lock_guard lock(sessionsMutex);
         removed = sessions.extract(h);
     }
-    forgetDirEntries(h);
-    forgetMonitorEntries(h);
+    dirListings.forget(h);
+    monitorListings.forget(h);
 #ifdef _WIN32
     remoteflash::winClipboardClearFilesIfOwned();
 #endif
@@ -486,7 +472,7 @@ RF_API int rf_dir_list_pop(void* h, uint32_t* request_id, int* status, char* pat
         *status = listing->status;
     copyToBuffer(path, path_size, listing->path);
     const int count = static_cast<int>(listing->entries.size());
-    rememberDirEntries(h, std::move(listing->entries));
+    dirListings.remember(h, std::move(listing->entries));
     return count;
 }
 
@@ -496,7 +482,7 @@ RF_API int rf_dir_list_entry(void* h, int index, char* name, int name_size, int*
     if (!s || index < 0 || !name || name_size <= 0)
         return 0;
     remoteflash::StreamClient::RemoteEntry entry;
-    if (!lastDirEntry(h, index, entry))
+    if (!dirListings.get(h, index, entry))
         return 0;
     copyToBuffer(name, name_size, entry.name);
     if (type)
@@ -670,7 +656,7 @@ RF_API int rf_fetch_monitor_list(void* h, uint32_t* request_id, int* status, int
     *request_id = listing->requestId;
     *status = listing->status;
     *count = static_cast<int>(listing->monitors.size());
-    rememberMonitorEntries(h, std::move(listing->monitors));
+    monitorListings.remember(h, std::move(listing->monitors));
     return 1;
 }
 
@@ -680,7 +666,7 @@ RF_API int rf_monitor_entry(void* h, int index, int* monitor_index, int* flags, 
     if (!s || index < 0)
         return 0;
     remoteflash::StreamClient::RemoteMonitor entry;
-    if (!lastMonitorEntry(h, index, entry))
+    if (!monitorListings.get(h, index, entry))
         return 0;
     if (monitor_index)
         *monitor_index = entry.index;

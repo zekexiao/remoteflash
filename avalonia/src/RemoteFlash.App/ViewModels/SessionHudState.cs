@@ -1,4 +1,3 @@
-using RemoteFlash.Native;
 
 namespace RemoteFlash.App.ViewModels;
 
@@ -29,10 +28,8 @@ public sealed record SessionHudState(
     public bool IsError => Phase == ConnectionPhase.Error;
     public bool HasPath => PathLabel.Length > 0;
     public bool HasResolution => ResolutionText.Length > 0;
-    public bool HasHostSummary => HostSummary.Length > 0;
     public bool HasLocalSummary => LocalSummary.Length > 0;
     public bool HasRemoteSummary => RemoteSummary.Length > 0;
-    public bool HasSystemSummary => SystemSummary.Length > 0;
     public bool IsRttWarn => RttLevel == MetricLevel.Warn;
     public bool IsRttBad => RttLevel == MetricLevel.Bad;
     public bool IsLossWarn => LossLevel == MetricLevel.Warn;

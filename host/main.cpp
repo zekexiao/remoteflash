@@ -364,6 +364,10 @@ struct HostPipeline {
             remoteflash::log::warn("capture: monitor %d identity mismatch (expected index/name/id)\n", index);
             return false;
         }
+        return installCaptureSource(std::move(source), index);
+    }
+
+    bool installCaptureSource(std::unique_ptr<FrameSource> source, int index) {
         pipelineReady = false;
         resetEncoder();
         auto previous = std::move(capture);
@@ -483,22 +487,7 @@ struct HostPipeline {
         const bool original = _wcsicmp(id.c_str(), originalMonitor.c_str()) == 0;
         if (confirmed != index || id.empty() || (added ? original : !original))
             return false;
-        pipelineReady = false;
-        resetEncoder();
-        auto previous = std::move(capture);
-        const auto previousCaps = encoderCaps;
-        capture = std::move(source);
-        encoderCaps = probeEncoderCaps(capture->format().vendorId);
-        chroma444Unavailable = false;
-        if (ensurePipeline()) {
-            currentMonitorIndex = index;
-            publishCurrentMonitor();
-            return true;
-        }
-        resetEncoder();
-        capture = std::move(previous);
-        encoderCaps = previousCaps;
-        return false;
+        return installCaptureSource(std::move(source), index);
     }
 
     // Driver configuration and capture can recover independently. A changed

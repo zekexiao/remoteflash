@@ -3,8 +3,6 @@
 // targets, so the account control plane uses one pure-managed implementation
 // for signing and verification alike.
 
-using Org.BouncyCastle.Crypto.Parameters;
-using Org.BouncyCastle.Crypto.Signers;
 
 namespace Remoteflash.Master;
 

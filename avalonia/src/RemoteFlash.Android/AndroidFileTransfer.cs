@@ -1,6 +1,4 @@
-using Android.Content;
 using Android.Provider;
-using RemoteFlash.App.Services;
 
 namespace RemoteFlash.Android;
 

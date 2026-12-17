@@ -1,4 +1,3 @@
-using System.Text;
 
 namespace Remoteflash.Master;
 
@@ -52,42 +51,26 @@ public static class Log
 
     private static void Write(LogLevel level, string message, (string Key, object? Value)[] fields)
     {
-        if (level < _level)
-        {
-            return;
-        }
+        if (level < _level) return;
         string timestamp = DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ");
+        string tag = level.ToString().ToUpperInvariant();
+        var line = new StringBuilder();
         lock (Gate)
         {
             if (_json)
             {
-                var line = new StringBuilder();
-                line.Append('{');
-                AppendJson(line, "time", timestamp);
-                line.Append(',');
-                AppendJson(line, "level", level.ToString().ToUpperInvariant());
-                line.Append(',');
-                AppendJson(line, "msg", message);
+                line.Append($"{{\"time\":{JsonSerializer.Serialize(timestamp)},\"level\":{JsonSerializer.Serialize(tag)},\"msg\":{JsonSerializer.Serialize(message)}");
                 foreach (var (key, value) in fields)
-                {
-                    line.Append(',');
-                    AppendJson(line, key, value);
-                }
+                    line.Append(',').Append(JsonSerializer.Serialize(key)).Append(':').Append(JsonValue(value));
                 line.Append('}');
-                Console.Error.WriteLine(line.ToString());
             }
             else
             {
-                var line = new StringBuilder();
-                line.Append("time=").Append(timestamp);
-                line.Append(" level=").Append(level.ToString().ToUpperInvariant());
-                line.Append(" msg=").Append(Quote(message));
+                line.Append($"time={timestamp} level={tag} msg={Quote(message)}");
                 foreach (var (key, value) in fields)
-                {
                     line.Append(' ').Append(key).Append('=').Append(Quote(value?.ToString() ?? ""));
-                }
-                Console.Error.WriteLine(line.ToString());
             }
+            Console.Error.WriteLine(line.ToString());
         }
     }
 
@@ -98,18 +81,14 @@ public static class Log
             return "\"\"";
         }
         bool plain = value.All(c => c is >= '!' and <= '~' && c != '"' && c != '\\');
-        return plain ? value : System.Text.Json.JsonSerializer.Serialize(value);
+        return plain ? value : JsonSerializer.Serialize(value);
     }
 
-    private static void AppendJson(StringBuilder line, string key, object? value)
+    private static string JsonValue(object? value) => value switch
     {
-        line.Append(System.Text.Json.JsonSerializer.Serialize(key)).Append(':');
-        line.Append(value switch
-        {
-            null => "null",
-            string text => System.Text.Json.JsonSerializer.Serialize(text),
-            bool flag => flag ? "true" : "false",
-            _ => System.Text.Json.JsonSerializer.Serialize(value),
-        });
-    }
+        null => "null",
+        string text => JsonSerializer.Serialize(text),
+        bool flag => flag ? "true" : "false",
+        _ => JsonSerializer.Serialize(value),
+    };
 }

@@ -175,6 +175,7 @@ private:
         uint32_t ackedPrefix = 0;
         std::set<uint32_t> outOfOrder;
         uint64_t lastTouchedUs = 0;
+        uint64_t clipExpectedSize = 0;
         bool paused = false;
         bool failed = false;
         bool clipboard = false;  // content came from the clipboard permission, not file browsing
@@ -192,6 +193,10 @@ private:
     void pumpListing(uint64_t sessionId, FileBrowserTransport& tx);
     void pumpDownloads(uint64_t sessionId, FileBrowserTransport& tx);
     ChunkResult sendChunk(Download& d, FileBrowserTransport& tx);
+    remoteflash::FileGetStatus prepareDownload(Download& d, remoteflash::FileGetMetaMsg* meta,
+                                               const std::filesystem::path& path, uint32_t startChunk,
+                                               bool requireExactSize, bool openHandle, FileBrowserTransport& tx);
+    void eraseDownload(uint64_t sessionId, uint32_t transferId);
     void sendDirPage(uint64_t sessionId, uint32_t requestId, remoteflash::DirStatus status, const std::string& path,
                      std::vector<remoteflash::DirEntry>&& entries, bool last, FileBrowserTransport& tx);
     void sendFileMeta(uint64_t sessionId, const remoteflash::FileGetMetaMsg& meta, FileBrowserTransport& tx);

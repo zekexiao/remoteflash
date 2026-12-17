@@ -1,0 +1,17 @@
+global using System.Buffers.Binary;
+global using System.Collections.Concurrent;
+global using System.Net;
+global using System.Net.Sockets;
+global using System.Security.Cryptography;
+global using System.Text;
+global using System.Text.Json;
+global using System.Text.Json.Nodes;
+global using System.Text.Json.Serialization;
+global using System.Text.RegularExpressions;
+global using System.Threading.Channels;
+global using System.Runtime.CompilerServices;
+global using Microsoft.AspNetCore.Builder;
+global using Microsoft.AspNetCore.Http;
+global using Microsoft.EntityFrameworkCore;
+global using Org.BouncyCastle.Crypto.Parameters;
+global using Org.BouncyCastle.Crypto.Signers;

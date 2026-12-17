@@ -1,9 +1,7 @@
 using Android.Graphics;
-using Android.Views;
 using Avalonia.Android;
 using Avalonia.Controls;
 using Avalonia.Platform;
-using RemoteFlash.Native;
 
 namespace RemoteFlash.Android;
 

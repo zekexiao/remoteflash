@@ -920,6 +920,7 @@ public:
         p_ += b.size();
     }
     bool ok() const { return ok_; }
+    void fail() { ok_ = false; }
     size_t size() const { return static_cast<size_t>(p_ - begin_); }
 
 private:
@@ -1022,6 +1023,45 @@ bool readTaggedBody(std::span<const uint8_t> msg, Fields&... fields) {
     return r.get(fields...);
 }
 
+template <size_t BodySize, typename... Fields>
+bool readTaggedFixed(std::span<const uint8_t> msg, ReliableApp tag, Fields&... fields) {
+    return !msg.empty() && msg[0] == static_cast<uint8_t>(tag) && readTaggedBody<BodySize>(msg, fields...);
+}
+
+inline bool putString8(ByteWriter& w, std::string_view text, size_t maxBytes, bool truncate = false) {
+    if (!truncate && text.size() > maxBytes)
+        return false;
+    const size_t n = std::min(text.size(), maxBytes);
+    w.put(static_cast<uint8_t>(n));
+    w.putBytes({reinterpret_cast<const uint8_t*>(text.data()), n});
+    return w.ok();
+}
+
+inline bool putString16(ByteWriter& w, std::string_view text, size_t maxBytes = SIZE_MAX) {
+    if (text.size() > maxBytes)
+        return false;
+    w.put(static_cast<uint16_t>(text.size()));
+    w.putBytes({reinterpret_cast<const uint8_t*>(text.data()), text.size()});
+    return w.ok();
+}
+
+inline bool takeString(ByteReader& r, std::string& out, size_t len, size_t maxBytes, bool allowEmpty = true) {
+    if (!r.ok() || len > maxBytes || (!allowEmpty && len == 0) || r.rest().size() < len)
+        return false;
+    out.assign(reinterpret_cast<const char*>(r.rest().data()), len);
+    return r.take(len);
+}
+
+inline bool readString16(ByteReader& r, std::string& out, size_t maxBytes, bool allowEmpty = true) {
+    const uint16_t len = r.get<uint16_t>();
+    return takeString(r, out, len, maxBytes, allowEmpty);
+}
+
+inline bool readString8(ByteReader& r, std::string& out, size_t maxBytes, bool allowEmpty = true) {
+    const uint8_t len = r.get<uint8_t>();
+    return takeString(r, out, len, maxBytes, allowEmpty);
+}
+
 }  // namespace protocol_detail
 
 inline size_t writeVirtualDisplayRequest(std::span<uint8_t> out, const VirtualDisplayRequestMsg& m) {
@@ -1118,27 +1158,24 @@ inline bool readMonitorListRequest(std::span<const uint8_t> msg, MonitorListRequ
            protocol_detail::readTaggedBody<4>(msg, out.requestId) && out.requestId != 0;
 }
 
+inline bool validMonitorEntry(const MonitorEntry& e, uint8_t previous, bool havePrevious) {
+    return (e.flags & ~(kMonitorFlagPrimary | kMonitorFlagCurrent)) == 0 && !e.name.empty() &&
+           e.name.size() <= kMonitorNameMaxBytes && validUtf8(e.name) && e.width != 0 && e.height != 0 &&
+           static_cast<int64_t>(e.right) - e.left == e.width && static_cast<int64_t>(e.bottom) - e.top == e.height &&
+           (!havePrevious || e.index > previous);
+}
+
 inline size_t writeMonitorListResult(std::span<uint8_t> out, const MonitorListResultMsg& m) {
-    if (!m.requestId || m.status > MonitorListStatus::Failed || m.monitors.size() > kMonitorMaxCount)
-        return 0;
-    if (m.status != MonitorListStatus::Ok && !m.monitors.empty())
+    if (!m.requestId || m.status > MonitorListStatus::Failed || m.monitors.size() > kMonitorMaxCount ||
+        (m.status != MonitorListStatus::Ok && !m.monitors.empty()))
         return 0;
     size_t need = 1 + 4 + 1 + 1;
     uint8_t previous = 0;
-    bool havePrevious = false;
-    for (const auto& e : m.monitors) {
-        if ((e.flags & ~(kMonitorFlagPrimary | kMonitorFlagCurrent)) != 0)
-            return 0;
-        if (e.name.empty() || e.name.size() > kMonitorNameMaxBytes || !validUtf8(e.name))
-            return 0;
-        if (e.width == 0 || e.height == 0)
-            return 0;
-        if (static_cast<int64_t>(e.right) - e.left != e.width || static_cast<int64_t>(e.bottom) - e.top != e.height)
-            return 0;
-        if (havePrevious && e.index <= previous)
+    for (size_t i = 0; i < m.monitors.size(); ++i) {
+        const auto& e = m.monitors[i];
+        if (!validMonitorEntry(e, previous, i > 0))
             return 0;
         previous = e.index;
-        havePrevious = true;
         need += kMonitorEntryFixedSize + e.name.size();
     }
     if (need > kMonitorListResultMax || need > out.size())
@@ -1147,9 +1184,8 @@ inline size_t writeMonitorListResult(std::span<uint8_t> out, const MonitorListRe
     w.put(ReliableApp::MonitorListResult, m.requestId, static_cast<uint8_t>(m.status),
           static_cast<uint8_t>(m.monitors.size()));
     for (const auto& e : m.monitors) {
-        w.put(e.index, e.flags, e.width, e.height, e.left, e.top, e.right, e.bottom,
-              static_cast<uint8_t>(e.name.size()));
-        w.putBytes({reinterpret_cast<const uint8_t*>(e.name.data()), e.name.size()});
+        w.put(e.index, e.flags, e.width, e.height, e.left, e.top, e.right, e.bottom);
+        protocol_detail::putString8(w, e.name, kMonitorNameMaxBytes);
     }
     return w.ok() ? w.size() : 0;
 }
@@ -1159,35 +1195,20 @@ inline bool readMonitorListResult(std::span<const uint8_t> msg, MonitorListResul
         msg[0] != static_cast<uint8_t>(ReliableApp::MonitorListResult))
         return false;
     ByteReader r(msg.subspan(1));
-    uint32_t requestId = 0;
-    uint8_t status = 0, count = 0;
-    if (!r.get(requestId, status, count) || requestId == 0 ||
-        status > static_cast<uint8_t>(MonitorListStatus::Failed) || count > kMonitorMaxCount)
-        return false;
-    if (status != static_cast<uint8_t>(MonitorListStatus::Ok) && count != 0)
-        return false;
     MonitorListResultMsg parsed;
-    parsed.requestId = requestId;
+    uint8_t status = 0, count = 0;
+    if (!r.get(parsed.requestId, status, count) || parsed.requestId == 0 ||
+        status > static_cast<uint8_t>(MonitorListStatus::Failed) || count > kMonitorMaxCount ||
+        (status != static_cast<uint8_t>(MonitorListStatus::Ok) && count != 0))
+        return false;
     parsed.status = static_cast<MonitorListStatus>(status);
     parsed.monitors.reserve(count);
     uint8_t previous = 0;
     for (uint8_t i = 0; i < count; ++i) {
         MonitorEntry e;
-        uint8_t nameLen = 0;
-        if (!r.get(e.index, e.flags, e.width, e.height, e.left, e.top, e.right, e.bottom, nameLen))
-            return false;
-        if ((e.flags & ~(kMonitorFlagPrimary | kMonitorFlagCurrent)) != 0)
-            return false;
-        if (e.width == 0 || e.height == 0)
-            return false;
-        if (static_cast<int64_t>(e.right) - e.left != e.width || static_cast<int64_t>(e.bottom) - e.top != e.height)
-            return false;
-        if (i > 0 && e.index <= previous)
-            return false;
-        if (nameLen == 0 || nameLen > kMonitorNameMaxBytes || r.rest().size() < nameLen)
-            return false;
-        e.name.assign(reinterpret_cast<const char*>(r.rest().data()), nameLen);
-        if (!validUtf8(e.name) || !r.take(nameLen))
+        if (!r.get(e.index, e.flags, e.width, e.height, e.left, e.top, e.right, e.bottom) ||
+            !protocol_detail::readString8(r, e.name, kMonitorNameMaxBytes, false) ||
+            !validMonitorEntry(e, previous, i > 0))
             return false;
         previous = e.index;
         parsed.monitors.push_back(std::move(e));
@@ -1537,10 +1558,6 @@ inline ProbeSentMsg readProbeSent(ByteReader& r) {
 inline void write(ByteWriter& w, const ProbeAckMsg& m) {
     w.put(ControlType::ProbeAck, m.id);
 }
-inline ProbeAckMsg readProbeAck(ByteReader& r) {
-    return {r.get<uint64_t>()};
-}
-
 // Full-load probe answer: id plus opaque padding so the encrypted datagram
 // is exactly kMaxDatagram. Padding bytes are unspecified; readers must not
 // inspect them.
@@ -1611,18 +1628,10 @@ inline bool parseMediaInfo(std::span<const uint8_t> msg, MediaInfoMsg& out) {
 }
 
 inline size_t buildHostInfo(std::span<uint8_t> out, const HostInfoMsg& m) {
-    auto writeField = [](ByteWriter& w, const std::string& field) {
-        const size_t n = std::min(field.size(), kHostInfoMaxFieldBytes);
-        w.put(static_cast<uint8_t>(n));
-        if (n > 0)
-            w.putBytes({reinterpret_cast<const uint8_t*>(field.data()), n});
-    };
     ByteWriter w(out);
     w.put(static_cast<uint8_t>(ReliableApp::HostInfo));
-    writeField(w, m.version);
-    writeField(w, m.capture);
-    writeField(w, m.encoder);
-    writeField(w, m.hostIp);
+    for (const std::string* field : {&m.version, &m.capture, &m.encoder, &m.hostIp})
+        protocol_detail::putString8(w, *field, kHostInfoMaxFieldBytes, true);
     return w.ok() ? w.size() : 0;
 }
 
@@ -1648,17 +1657,11 @@ inline bool parseHostInfo(std::span<const uint8_t> msg, HostInfoMsg& out) {
     if (msg.size() < 5 || msg[0] != static_cast<uint8_t>(ReliableApp::HostInfo))
         return false;
     ByteReader r(msg.subspan(1));
-    auto readField = [&](std::string& field) {
-        const uint8_t n = r.get<uint8_t>();
-        const auto bytes = r.rest();
-        if (!r.ok() || n > kHostInfoMaxFieldBytes || !r.take(n))
-            return false;
-        field.assign(reinterpret_cast<const char*>(bytes.data()), n);
-        return true;
-    };
     HostInfoMsg parsed;
-    if (!readField(parsed.version) || !readField(parsed.capture) || !readField(parsed.encoder) ||
-        !readField(parsed.hostIp) || !r.rest().empty())
+    if (!protocol_detail::readString8(r, parsed.version, kHostInfoMaxFieldBytes) ||
+        !protocol_detail::readString8(r, parsed.capture, kHostInfoMaxFieldBytes) ||
+        !protocol_detail::readString8(r, parsed.encoder, kHostInfoMaxFieldBytes) ||
+        !protocol_detail::readString8(r, parsed.hostIp, kHostInfoMaxFieldBytes) || !r.rest().empty())
         return false;
     out = std::move(parsed);
     return true;
@@ -1690,13 +1693,12 @@ inline bool parseReconnectCredential(std::span<const uint8_t> msg, ReconnectCred
     uint8_t len = 0;
     if (!r.get(ttl, len))
         return false;
-    if (ttl == 0 || ttl > kReconnectCredentialMaxTtlSec || len < 16 || len > kReconnectCredentialMaxBytes ||
-        r.rest().size() != len)
+    if (ttl == 0 || ttl > kReconnectCredentialMaxTtlSec || len < 16 || len > kReconnectCredentialMaxBytes)
         return false;
     ReconnectCredentialMsg parsed;
     parsed.ttlSec = ttl;
-    parsed.credential.assign(reinterpret_cast<const char*>(r.rest().data()), len);
-    if (!validReconnectCredential(parsed.credential))
+    if (!protocol_detail::takeString(r, parsed.credential, len, kReconnectCredentialMaxBytes, false) ||
+        !r.rest().empty() || !validReconnectCredential(parsed.credential))
         return false;
     out = std::move(parsed);
     return true;
@@ -1799,15 +1801,17 @@ inline bool validClipFileName(std::string_view name) {
     return true;
 }
 
+inline bool validClipFileDesc(const ClipFileDesc& f) {
+    return (f.flags & ~kClipFileFlagDirectory) == 0 && validClipFileName(f.name) && (!f.isDirectory() || f.size == 0);
+}
+
 inline size_t buildClipFileList(std::span<uint8_t> out, std::span<const ClipFileDesc> files) {
     if (files.empty() || files.size() > kClipFilesMaxEntries)
         return 0;
     size_t need = 2;
     for (size_t i = 0; i < files.size(); ++i) {
         const auto& f = files[i];
-        if ((f.flags & ~kClipFileFlagDirectory) != 0 || !validClipFileName(f.name))
-            return 0;
-        if (f.isDirectory() && f.size != 0)
+        if (!validClipFileDesc(f))
             return 0;
         for (size_t j = 0; j < i; ++j)
             if (files[j].name == f.name)
@@ -1821,8 +1825,8 @@ inline size_t buildClipFileList(std::span<uint8_t> out, std::span<const ClipFile
     ByteWriter w(out);
     w.put(static_cast<uint16_t>(files.size()));
     for (const auto& f : files) {
-        w.put(f.flags, f.size, static_cast<uint16_t>(f.name.size()));
-        w.putBytes({reinterpret_cast<const uint8_t*>(f.name.data()), f.name.size()});
+        w.put(f.flags, f.size);
+        protocol_detail::putString16(w, f.name);
     }
     return w.ok() ? w.size() : 0;
 }
@@ -1838,16 +1842,8 @@ inline bool parseClipFileList(std::span<const uint8_t> data, std::vector<ClipFil
     parsed.reserve(count);
     for (uint16_t i = 0; i < count; ++i) {
         ClipFileDesc f;
-        uint16_t nameLen = 0;
-        if (!r.get(f.flags, f.size, nameLen))
-            return false;
-        if ((f.flags & ~kClipFileFlagDirectory) != 0 || nameLen == 0 || nameLen > kClipFileNameMaxBytes ||
-            r.rest().size() < nameLen)
-            return false;
-        f.name.assign(reinterpret_cast<const char*>(r.rest().data()), nameLen);
-        if (!r.take(nameLen) || !validClipFileName(f.name))
-            return false;
-        if (f.isDirectory() && f.size != 0)
+        if (!r.get(f.flags, f.size) || !protocol_detail::readString16(r, f.name, kClipFileNameMaxBytes, false) ||
+            !validClipFileDesc(f))
             return false;
         for (const auto& prev : parsed)
             if (prev.name == f.name)
@@ -1913,15 +1909,6 @@ inline size_t buildClipUpdate(std::span<uint8_t> out, const AllowAuth& auth, uin
     return w.ok() ? w.size() : 0;
 }
 
-inline size_t buildClipFilesUpdate(std::span<uint8_t> out, const AllowAuth& auth, uint64_t clock,
-                                   std::span<const ClipFileDesc> files) {
-    std::vector<uint8_t> encoded(kClipTextMaxBytes);
-    const size_t n = buildClipFileList(encoded, files);
-    if (!n)
-        return 0;
-    return buildClipUpdate(out, auth, clock, ClipMode::Files, {encoded.data(), n});
-}
-
 inline bool validClipPngChunk(uint32_t total, uint32_t offset, size_t size) {
     return total != 0 && total <= kClipPngMaxBytes && offset < total && offset % kClipPngChunkBytes == 0 &&
            size == std::min<size_t>(kClipPngChunkBytes, total - offset);
@@ -1982,42 +1969,35 @@ inline bool parseClipUpdate(std::span<const uint8_t> msg, ClipUpdateMsg& out) {
     return true;
 }
 
-inline bool clipUpdateSupportedByCaps(const ClipUpdateMsg& msg, uint32_t peerCaps) {
-    if (msg.mode == static_cast<uint8_t>(ClipMode::Png))
-        return (peerCaps & kCapClipPng) != 0;
-    if (msg.mode == static_cast<uint8_t>(ClipMode::Files))
-        return (peerCaps & kCapClipFiles) != 0;
-    if (msg.mode == static_cast<uint8_t>(ClipMode::Html))
-        return (peerCaps & kCapClipHtml) != 0;
-    return true;
+template <ReliableApp Tag>
+size_t buildClipFileRequest(std::span<uint8_t> out, const ClipFileGetMsg& m) {
+    if (m.transferId == 0)
+        return 0;
+    return protocol_detail::writeFields(out, Tag, m.auth.senderAllowRev, m.auth.receiverAllowRev, m.transferId, m.clock,
+                                        m.index);
+}
+
+template <ReliableApp Tag>
+bool parseClipFileRequest(std::span<const uint8_t> msg, ClipFileGetMsg& out) {
+    return protocol_detail::readTaggedFixed<kClipFileRequestBodySize>(
+               msg, Tag, out.auth.senderAllowRev, out.auth.receiverAllowRev, out.transferId, out.clock, out.index) &&
+           out.transferId != 0;
 }
 
 inline size_t buildClipFileGet(std::span<uint8_t> out, const ClipFileGetMsg& m) {
-    if (m.transferId == 0)
-        return 0;
-    return protocol_detail::writeFields(out, ReliableApp::ClipFileGet, m.auth.senderAllowRev, m.auth.receiverAllowRev,
-                                        m.transferId, m.clock, m.index);
+    return buildClipFileRequest<ReliableApp::ClipFileGet>(out, m);
 }
 
 inline bool parseClipFileGet(std::span<const uint8_t> msg, ClipFileGetMsg& out) {
-    return msg.size() == 1 + kClipFileRequestBodySize && msg[0] == static_cast<uint8_t>(ReliableApp::ClipFileGet) &&
-           protocol_detail::readTaggedBody<kClipFileRequestBodySize>(
-               msg, out.auth.senderAllowRev, out.auth.receiverAllowRev, out.transferId, out.clock, out.index) &&
-           out.transferId != 0;
+    return parseClipFileRequest<ReliableApp::ClipFileGet>(msg, out);
 }
 
 inline size_t buildClipFilePull(std::span<uint8_t> out, const ClipFilePullMsg& m) {
-    if (m.transferId == 0)
-        return 0;
-    return protocol_detail::writeFields(out, ReliableApp::ClipFilePull, m.auth.senderAllowRev, m.auth.receiverAllowRev,
-                                        m.transferId, m.clock, m.index);
+    return buildClipFileRequest<ReliableApp::ClipFilePull>(out, m);
 }
 
 inline bool parseClipFilePull(std::span<const uint8_t> msg, ClipFilePullMsg& out) {
-    return msg.size() == 1 + kClipFileRequestBodySize && msg[0] == static_cast<uint8_t>(ReliableApp::ClipFilePull) &&
-           protocol_detail::readTaggedBody<kClipFileRequestBodySize>(
-               msg, out.auth.senderAllowRev, out.auth.receiverAllowRev, out.transferId, out.clock, out.index) &&
-           out.transferId != 0;
+    return parseClipFileRequest<ReliableApp::ClipFilePull>(msg, out);
 }
 
 inline size_t buildFileVerifyResult(std::span<uint8_t> out, uint32_t fileId, FileVerifyStatus status) {
@@ -2090,10 +2070,9 @@ inline size_t buildFileMeta(std::span<uint8_t> out, const FileMetaMsg& m) {
     ByteWriter w(out);
     w.put(static_cast<uint8_t>(ReliableApp::FileMeta));
     write(w, m.auth);
-    w.put(m.fileId, m.chunkCount, m.fileSize, static_cast<uint16_t>(m.name.size()));
-    w.putBytes(protocol_detail::textBytes(m.name));
-    w.put(static_cast<uint16_t>(m.dir.size()));
-    w.putBytes(protocol_detail::textBytes(m.dir));
+    w.put(m.fileId, m.chunkCount, m.fileSize);
+    protocol_detail::putString16(w, m.name);
+    protocol_detail::putString16(w, m.dir);
     w.put(m.flags, static_cast<uint8_t>(m.hasHash ? 1 : 0));
     if (m.hasHash)
         w.putBytes(m.hash);
@@ -2109,20 +2088,9 @@ inline bool parseFileMeta(std::span<const uint8_t> msg, FileMetaMsg& out) {
         return false;
     ByteReader r(msg.subspan(1));
     FileMetaMsg parsed;
-    if (!read(r, parsed.auth) || !r.get(parsed.fileId, parsed.chunkCount, parsed.fileSize))
-        return false;
-    const uint16_t nameLen = r.get<uint16_t>();
-    if (!r.ok() || nameLen == 0 || nameLen > kFileMetaMaxName || r.rest().size() < nameLen)
-        return false;
-    parsed.name.assign(reinterpret_cast<const char*>(r.rest().data()), nameLen);
-    if (!r.take(nameLen))
-        return false;
-    const uint16_t dirLen = r.get<uint16_t>();
-    if (!r.ok() || dirLen > kFilePathMax || r.rest().size() < dirLen)
-        return false;
-    if (dirLen > 0)
-        parsed.dir.assign(reinterpret_cast<const char*>(r.rest().data()), dirLen);
-    if (!r.take(dirLen))
+    if (!read(r, parsed.auth) || !r.get(parsed.fileId, parsed.chunkCount, parsed.fileSize) ||
+        !protocol_detail::readString16(r, parsed.name, kFileMetaMaxName, false) ||
+        !protocol_detail::readString16(r, parsed.dir, kFilePathMax))
         return false;
     const uint8_t flags = r.get<uint8_t>();
     const uint8_t hasHash = r.get<uint8_t>();
@@ -2143,11 +2111,8 @@ inline bool parseFileMeta(std::span<const uint8_t> msg, FileMetaMsg& out) {
 inline size_t buildFileChunk(std::span<uint8_t> out, const FileChunkMsg& m) {
     if (m.data.empty() || m.data.size() > kFileChunkSize)
         return 0;
-    ByteWriter w(out);
-    w.put(static_cast<uint8_t>(ReliableApp::FileChunk));
-    write(w, m.auth);
-    w.put(m.fileId, m.chunkIndex, m.data);
-    return w.ok() ? w.size() : 0;
+    return protocol_detail::writeFields(out, ReliableApp::FileChunk, m.auth.senderAllowRev, m.auth.receiverAllowRev,
+                                        m.fileId, m.chunkIndex, m.data);
 }
 
 inline bool parseFileChunk(std::span<const uint8_t> msg, FileChunkMsg& out) {
@@ -2167,12 +2132,9 @@ inline bool parseFileChunk(std::span<const uint8_t> msg, FileChunkMsg& out) {
 inline size_t buildDirList(std::span<uint8_t> out, const DirListMsg& m) {
     if (m.path.size() > kFilePathMax)
         return 0;
-    ByteWriter w(out);
-    w.put(static_cast<uint8_t>(ReliableApp::DirList));
-    write(w, m.auth);
-    w.put(m.requestId, static_cast<uint16_t>(m.path.size()));
-    w.putBytes(protocol_detail::textBytes(m.path));
-    return w.ok() ? w.size() : 0;
+    return protocol_detail::writeFields(out, ReliableApp::DirList, m.auth.senderAllowRev, m.auth.receiverAllowRev,
+                                        m.requestId, static_cast<uint16_t>(m.path.size()),
+                                        protocol_detail::textBytes(m.path));
 }
 
 inline bool parseDirList(std::span<const uint8_t> msg, DirListMsg& out) {
@@ -2180,12 +2142,9 @@ inline bool parseDirList(std::span<const uint8_t> msg, DirListMsg& out) {
         return false;
     ByteReader r(msg.subspan(1));
     DirListMsg parsed;
-    if (!read(r, parsed.auth) || !r.get(parsed.requestId))
+    if (!read(r, parsed.auth) || !r.get(parsed.requestId) ||
+        !protocol_detail::readString16(r, parsed.path, kFilePathMax) || !r.rest().empty())
         return false;
-    const uint16_t pathLen = r.get<uint16_t>();
-    if (!r.ok() || pathLen > kFilePathMax || r.rest().size() != pathLen)
-        return false;
-    parsed.path.assign(reinterpret_cast<const char*>(r.rest().data()), pathLen);
     out = std::move(parsed);
     return true;
 }
@@ -2203,12 +2162,12 @@ inline size_t buildDirListResult(std::span<uint8_t> out, const DirListResultMsg&
     if (need > kDirListResultMax || need > out.size())
         return 0;
     ByteWriter w(out);
-    w.put(static_cast<uint8_t>(ReliableApp::DirListResult), m.requestId, m.status, static_cast<uint8_t>(m.last ? 1 : 0),
-          static_cast<uint16_t>(m.path.size()));
-    w.putBytes(protocol_detail::textBytes(m.path));
+    w.put(static_cast<uint8_t>(ReliableApp::DirListResult), m.requestId, m.status,
+          static_cast<uint8_t>(m.last ? 1 : 0));
+    protocol_detail::putString16(w, m.path);
     for (const auto& e : m.entries) {
-        w.put(e.type, e.size, e.mtimeSec, static_cast<uint16_t>(e.name.size()));
-        w.putBytes(protocol_detail::textBytes(e.name));
+        w.put(e.type, e.size, e.mtimeSec);
+        protocol_detail::putString16(w, e.name);
     }
     return w.ok() ? w.size() : 0;
 }
@@ -2225,22 +2184,13 @@ inline bool parseDirListResult(std::span<const uint8_t> msg, DirListResultMsg& o
     if (last > 1 || parsed.status > static_cast<uint8_t>(DirStatus::Failed))
         return false;
     parsed.last = last == 1;
-    const uint16_t pathLen = r.get<uint16_t>();
-    if (!r.ok() || pathLen > kFilePathMax || r.rest().size() < pathLen)
-        return false;
-    parsed.path.assign(reinterpret_cast<const char*>(r.rest().data()), pathLen);
-    if (!r.take(pathLen))
+    if (!protocol_detail::readString16(r, parsed.path, kFilePathMax))
         return false;
     while (!r.rest().empty()) {
         DirEntry e;
-        uint16_t nameLen = 0;
-        if (!r.get(e.type, e.size, e.mtimeSec, nameLen))
+        if (!r.get(e.type, e.size, e.mtimeSec) || !protocol_detail::readString16(r, e.name, kFileMetaMaxName, false))
             return false;
-        if (e.type < static_cast<uint8_t>(DirEntryType::File) || e.type > static_cast<uint8_t>(DirEntryType::Other) ||
-            nameLen == 0 || nameLen > kFileMetaMaxName || r.rest().size() < nameLen)
-            return false;
-        e.name.assign(reinterpret_cast<const char*>(r.rest().data()), nameLen);
-        if (!r.take(nameLen))
+        if (e.type < static_cast<uint8_t>(DirEntryType::File) || e.type > static_cast<uint8_t>(DirEntryType::Other))
             return false;
         parsed.entries.push_back(std::move(e));
     }
@@ -2251,12 +2201,9 @@ inline bool parseDirListResult(std::span<const uint8_t> msg, DirListResultMsg& o
 inline size_t buildFileGet(std::span<uint8_t> out, const FileGetMsg& m) {
     if (m.path.empty() || m.path.size() > kFilePathMax)
         return 0;
-    ByteWriter w(out);
-    w.put(static_cast<uint8_t>(ReliableApp::FileGet));
-    write(w, m.auth);
-    w.put(m.transferId, m.startChunk, static_cast<uint16_t>(m.path.size()));
-    w.putBytes(protocol_detail::textBytes(m.path));
-    return w.ok() ? w.size() : 0;
+    return protocol_detail::writeFields(out, ReliableApp::FileGet, m.auth.senderAllowRev, m.auth.receiverAllowRev,
+                                        m.transferId, m.startChunk, static_cast<uint16_t>(m.path.size()),
+                                        protocol_detail::textBytes(m.path));
 }
 
 inline bool parseFileGet(std::span<const uint8_t> msg, FileGetMsg& out) {
@@ -2264,12 +2211,9 @@ inline bool parseFileGet(std::span<const uint8_t> msg, FileGetMsg& out) {
         return false;
     ByteReader r(msg.subspan(1));
     FileGetMsg parsed;
-    if (!read(r, parsed.auth) || !r.get(parsed.transferId, parsed.startChunk))
+    if (!read(r, parsed.auth) || !r.get(parsed.transferId, parsed.startChunk) ||
+        !protocol_detail::readString16(r, parsed.path, kFilePathMax, false) || !r.rest().empty())
         return false;
-    const uint16_t pathLen = r.get<uint16_t>();
-    if (!r.ok() || pathLen == 0 || pathLen > kFilePathMax || r.rest().size() != pathLen)
-        return false;
-    parsed.path.assign(reinterpret_cast<const char*>(r.rest().data()), pathLen);
     out = std::move(parsed);
     return true;
 }
@@ -2277,11 +2221,9 @@ inline bool parseFileGet(std::span<const uint8_t> msg, FileGetMsg& out) {
 inline size_t buildFileGetMeta(std::span<uint8_t> out, const FileGetMetaMsg& m) {
     if (m.name.size() > kFileMetaMaxName || m.status > static_cast<uint8_t>(FileGetStatus::Failed))
         return 0;
-    ByteWriter w(out);
-    w.put(static_cast<uint8_t>(ReliableApp::FileGetMeta), m.transferId, m.status, m.chunkCount, m.fileSize, m.mtimeSec,
-          static_cast<uint16_t>(m.name.size()));
-    w.putBytes(protocol_detail::textBytes(m.name));
-    return w.ok() ? w.size() : 0;
+    return protocol_detail::writeFields(out, ReliableApp::FileGetMeta, m.transferId, m.status, m.chunkCount, m.fileSize,
+                                        m.mtimeSec, static_cast<uint16_t>(m.name.size()),
+                                        protocol_detail::textBytes(m.name));
 }
 
 inline bool parseFileGetMeta(std::span<const uint8_t> msg, FileGetMetaMsg& out) {
@@ -2289,14 +2231,10 @@ inline bool parseFileGetMeta(std::span<const uint8_t> msg, FileGetMetaMsg& out) 
         return false;
     ByteReader r(msg.subspan(1));
     FileGetMetaMsg parsed;
-    if (!r.get(parsed.transferId, parsed.status, parsed.chunkCount, parsed.fileSize, parsed.mtimeSec))
+    if (!r.get(parsed.transferId, parsed.status, parsed.chunkCount, parsed.fileSize, parsed.mtimeSec) ||
+        parsed.status > static_cast<uint8_t>(FileGetStatus::Failed) ||
+        !protocol_detail::readString16(r, parsed.name, kFileMetaMaxName) || !r.rest().empty())
         return false;
-    if (parsed.status > static_cast<uint8_t>(FileGetStatus::Failed))
-        return false;
-    const uint16_t nameLen = r.get<uint16_t>();
-    if (!r.ok() || nameLen > kFileMetaMaxName || r.rest().size() != nameLen)
-        return false;
-    parsed.name.assign(reinterpret_cast<const char*>(r.rest().data()), nameLen);
     out = std::move(parsed);
     return true;
 }
@@ -2304,9 +2242,7 @@ inline bool parseFileGetMeta(std::span<const uint8_t> msg, FileGetMetaMsg& out) 
 inline size_t buildFileData(std::span<uint8_t> out, const FileDataMsg& m) {
     if (m.data.empty() || m.data.size() > kFileChunkSize)
         return 0;
-    ByteWriter w(out);
-    w.put(static_cast<uint8_t>(ReliableApp::FileData), m.transferId, m.chunkIndex, m.data);
-    return w.ok() ? w.size() : 0;
+    return protocol_detail::writeFields(out, ReliableApp::FileData, m.transferId, m.chunkIndex, m.data);
 }
 
 inline bool parseFileData(std::span<const uint8_t> msg, FileDataMsg& out) {
@@ -2352,14 +2288,10 @@ inline size_t buildFileOp(std::span<uint8_t> out, const FileOpMsg& m) {
     if (m.op < static_cast<uint8_t>(FileOpKind::Delete) || m.op > static_cast<uint8_t>(FileOpKind::Mkdir) ||
         m.path.empty() || m.path.size() > kFilePathMax || m.arg.size() > kFileMetaMaxName)
         return 0;
-    ByteWriter w(out);
-    w.put(static_cast<uint8_t>(ReliableApp::FileOp));
-    write(w, m.auth);
-    w.put(m.requestId, m.op, static_cast<uint16_t>(m.path.size()));
-    w.putBytes(protocol_detail::textBytes(m.path));
-    w.put(static_cast<uint16_t>(m.arg.size()));
-    w.putBytes(protocol_detail::textBytes(m.arg));
-    return w.ok() ? w.size() : 0;
+    return protocol_detail::writeFields(out, ReliableApp::FileOp, m.auth.senderAllowRev, m.auth.receiverAllowRev,
+                                        m.requestId, m.op, static_cast<uint16_t>(m.path.size()),
+                                        protocol_detail::textBytes(m.path), static_cast<uint16_t>(m.arg.size()),
+                                        protocol_detail::textBytes(m.arg));
 }
 
 inline bool parseFileOp(std::span<const uint8_t> msg, FileOpMsg& out) {
@@ -2367,20 +2299,11 @@ inline bool parseFileOp(std::span<const uint8_t> msg, FileOpMsg& out) {
         return false;
     ByteReader r(msg.subspan(1));
     FileOpMsg parsed;
-    if (!read(r, parsed.auth) || !r.get(parsed.requestId, parsed.op))
+    if (!read(r, parsed.auth) || !r.get(parsed.requestId, parsed.op) ||
+        parsed.op < static_cast<uint8_t>(FileOpKind::Delete) || parsed.op > static_cast<uint8_t>(FileOpKind::Mkdir) ||
+        !protocol_detail::readString16(r, parsed.path, kFilePathMax, false) ||
+        !protocol_detail::readString16(r, parsed.arg, kFileMetaMaxName) || !r.rest().empty())
         return false;
-    if (parsed.op < static_cast<uint8_t>(FileOpKind::Delete) || parsed.op > static_cast<uint8_t>(FileOpKind::Mkdir))
-        return false;
-    const uint16_t pathLen = r.get<uint16_t>();
-    if (!r.ok() || pathLen == 0 || pathLen > kFilePathMax || r.rest().size() < pathLen)
-        return false;
-    parsed.path.assign(reinterpret_cast<const char*>(r.rest().data()), pathLen);
-    if (!r.take(pathLen))
-        return false;
-    const uint16_t argLen = r.get<uint16_t>();
-    if (!r.ok() || argLen > kFileMetaMaxName || r.rest().size() != argLen)
-        return false;
-    parsed.arg.assign(reinterpret_cast<const char*>(r.rest().data()), argLen);
     out = std::move(parsed);
     return true;
 }

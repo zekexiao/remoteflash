@@ -1,11 +1,4 @@
-using System.Collections.ObjectModel;
-using System.Globalization;
-using CommunityToolkit.Mvvm.ComponentModel;
-using Avalonia.Threading;
-using CommunityToolkit.Mvvm.Input;
-using RemoteFlash.App.Services;
 using RemoteFlash.App.Views;
-using RemoteFlash.Native;
 
 namespace RemoteFlash.App.ViewModels;
 
@@ -105,7 +98,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _sheetTitle = "";
     [ObservableProperty] private string _sheetMessage = "";
     [ObservableProperty] private string _sheetTarget = "";
-    [ObservableProperty] private string _sheetInput = "";
     [ObservableProperty] private string _sheetError = "";
     [ObservableProperty] private string _sheetPrimaryText = Strings.Confirm;
     private Func<Task>? _sheetPrimary;
@@ -351,11 +343,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             detachedWindow.ForceClose();
         }
         // The file transfer window browses this session, so it goes with it.
-        foreach (var window in _fileTransferWindows.Where(w => ReferenceEquals(w.Session, session)).ToList())
-        {
-            _fileTransferWindows.Remove(window);
-            window.ForceClose();
-        }
+        CloseFileTransferWindows(session);
         if (ReferenceEquals(ClipboardOwner, session))
             ClipboardOwner = null;
         session.StopPolling();
@@ -369,6 +357,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             ConnectDevice(device.Entry, device.Mode, showOptions: true);
             SheetError = Strings.PasswordMayHaveChanged;
+        }
+    }
+
+    private void CloseFileTransferWindows(SessionViewModel? session = null)
+    {
+        foreach (var window in _fileTransferWindows
+                     .Where(w => session is null || ReferenceEquals(w.Session, session)).ToList())
+        {
+            _fileTransferWindows.Remove(window);
+            window.ForceClose();
         }
     }
 
@@ -783,11 +781,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         Preferences.StopAccountRefresh();
         Preferences.StopPolicyRefresh();
         Sharing.Dispose();
-        foreach (var window in _fileTransferWindows.ToList())
-        {
-            _fileTransferWindows.Remove(window);
-            window.ForceClose();
-        }
+        CloseFileTransferWindows();
         foreach (var session in Sessions.ToList())
         {
             session.StopPolling();

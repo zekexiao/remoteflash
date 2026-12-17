@@ -1,5 +1,3 @@
-using Avalonia.Controls;
-using RemoteFlash.Native;
 
 namespace RemoteFlash.App;
 

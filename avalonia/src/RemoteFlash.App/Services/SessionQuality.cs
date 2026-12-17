@@ -55,7 +55,6 @@ public static class SessionQuality
     public static readonly MediaQualityConfig Auto = new(0, 0, -1, -1);
     public const int PresetCount = 5;
     public const int CustomIndex = PresetCount;
-    public const int OptionCount = PresetCount + 1;
     public const int MaxCustomBitrateMbps = 100;
 
     public static readonly int[] BitrateMenuValues = [0, 2, 4, 8, 12, 20, 35, 50, 80, 100];

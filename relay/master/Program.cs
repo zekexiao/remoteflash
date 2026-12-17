@@ -123,25 +123,23 @@ internal static class Program
     private static async Task WaitForShutdownAsync(CancellationTokenSource shutdown)
     {
         var stop = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Stop()
+        {
+            shutdown.Cancel();
+            stop.TrySetResult();
+        }
         ConsoleCancelEventHandler handler = (_, eventArgs) =>
         {
             eventArgs.Cancel = true;
-            shutdown.Cancel();
-            stop.TrySetResult();
+            Stop();
         };
         Console.CancelKeyPress += handler;
-        using PosixSignalRegistration sigint = PosixSignalRegistration.Create(PosixSignal.SIGINT, context =>
+        PosixSignalRegistration Signal(PosixSignal signal) => PosixSignalRegistration.Create(signal, context =>
         {
             context.Cancel = true;
-            shutdown.Cancel();
-            stop.TrySetResult();
+            Stop();
         });
-        using PosixSignalRegistration sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, context =>
-        {
-            context.Cancel = true;
-            shutdown.Cancel();
-            stop.TrySetResult();
-        });
+        using PosixSignalRegistration sigint = Signal(PosixSignal.SIGINT), sigterm = Signal(PosixSignal.SIGTERM);
         try
         {
             await stop.Task.ConfigureAwait(false);

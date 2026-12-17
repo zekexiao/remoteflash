@@ -64,15 +64,12 @@ public sealed class SessionController : IDisposable
         }
     }
 
-    public async Task<byte[]?> PrepareManagedControllerAsync()
+    private async Task<T> RunLockedAsync<T>(Func<T> work)
     {
         await _lifecycle.WaitAsync().ConfigureAwait(false);
         try
         {
-            var key = new byte[32];
-            return await Task.Run(() => _handle != IntPtr.Zero && !_disposed &&
-                NativeMethods.rf_prepare_managed_controller(_handle, key, key.Length) != 0 ? key : null)
-                .ConfigureAwait(false);
+            return await Task.Run(work).ConfigureAwait(false);
         }
         finally
         {
@@ -80,18 +77,14 @@ public sealed class SessionController : IDisposable
         }
     }
 
-    public async Task<bool> StartAsync(ConnectionProfile profile)
+    public Task<byte[]?> PrepareManagedControllerAsync() => RunLockedAsync(() =>
     {
-        await _lifecycle.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            return await Task.Run(() => StartCore(profile)).ConfigureAwait(false);
-        }
-        finally
-        {
-            _lifecycle.Release();
-        }
-    }
+        var key = new byte[32];
+        return _handle != IntPtr.Zero && !_disposed &&
+            NativeMethods.rf_prepare_managed_controller(_handle, key, key.Length) != 0 ? key : null;
+    });
+
+    public Task<bool> StartAsync(ConnectionProfile profile) => RunLockedAsync(() => StartCore(profile));
 
     private bool StartCore(ConnectionProfile profile)
     {
@@ -151,19 +144,8 @@ public sealed class SessionController : IDisposable
         }
     }
 
-    public async Task StopAsync()
-    {
-        await _lifecycle.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            // rf_stop joins the libuv network thread; never block the UI thread.
-            await Task.Run(StopCore).ConfigureAwait(false);
-        }
-        finally
-        {
-            _lifecycle.Release();
-        }
-    }
+    // rf_stop joins the libuv network thread; never block the UI thread.
+    public Task StopAsync() => RunLockedAsync(() => { StopCore(); return true; });
 
     private void StopCore()
     {
@@ -175,17 +157,10 @@ public sealed class SessionController : IDisposable
         Stats.Reset();
     }
 
-    public void AttachDesktopWindow(IntPtr hwnd)
-    {
-        if (_handle != IntPtr.Zero && !_disposed)
-            NativeMethods.rf_set_video_window(_handle, hwnd);
-    }
+    public void AttachDesktopWindow(IntPtr hwnd) => Guard(h => NativeMethods.rf_set_video_window(h, hwnd));
 
-    public void AttachAndroidSurface(IntPtr jniEnv, IntPtr surface)
-    {
-        if (_handle != IntPtr.Zero && !_disposed)
-            NativeMethods.rf_set_android_surface(_handle, jniEnv, surface);
-    }
+    public void AttachAndroidSurface(IntPtr jniEnv, IntPtr surface) =>
+        Guard(h => NativeMethods.rf_set_android_surface(h, jniEnv, surface));
 
     // Returns true when a fresh stats snapshot was applied.
     public bool Refresh()
@@ -199,22 +174,14 @@ public sealed class SessionController : IDisposable
         return true;
     }
 
-    public int ReadState()
-    {
-        var handle = _handle;
-        return handle == IntPtr.Zero || _disposed ? 0 : NativeMethods.rf_state(handle);
-    }
+    public int ReadState() => TryHandle(out var handle) ? NativeMethods.rf_state(handle) : 0;
 
     public bool Connected => (ReadState() & 1) != 0;
     public int FailReason => (ReadState() >> 8) & 0xff;
 
     // Where the current attempt is (ConnectStage). Cheap enough for the
     // 200 ms state poll; idle when no session has been started.
-    public int ReadConnectStage()
-    {
-        var handle = _handle;
-        return handle == IntPtr.Zero || _disposed ? 0 : NativeMethods.rf_connect_stage(handle);
-    }
+    public int ReadConnectStage() => TryHandle(out var handle) ? NativeMethods.rf_connect_stage(handle) : 0;
 
     // Cursor position is polled separately from the rate counters so the
     // overlay can follow the remote pointer without disturbing fps sampling.
@@ -230,51 +197,35 @@ public sealed class SessionController : IDisposable
             (int)_cursorCounters[3]);
     }
 
-    public HostKeyPrompt? ReadHostKeyPrompt()
+    private static T? WithNativeString<T>(IntPtr pointer, Func<string?, T?> read) where T : class
     {
-        var handle = _handle;
-        if (handle == IntPtr.Zero || _disposed)
-            return null;
-        var p = NativeMethods.rf_host_key_prompt(handle);
-        if (p == IntPtr.Zero)
+        if (pointer == IntPtr.Zero)
             return null;
         try
         {
-            var text = Marshal.PtrToStringUTF8(p);
+            return read(Marshal.PtrToStringUTF8(pointer));
+        }
+        finally
+        {
+            NativeMethods.rf_free_string(pointer);
+        }
+    }
+
+    public HostKeyPrompt? ReadHostKeyPrompt() => TryHandle(out var handle)
+        ? WithNativeString(NativeMethods.rf_host_key_prompt(handle), text =>
+        {
             if (string.IsNullOrEmpty(text))
                 return null;
             var nl = text.IndexOf('\n');
             return nl < 0 ? null : new HostKeyPrompt(text[..nl], text[(nl + 1)..]);
-        }
-        finally
-        {
-            NativeMethods.rf_free_string(p);
-        }
-    }
+        })
+        : null;
 
-    public SessionRuntimeDetails GetRuntimeDetails()
-    {
-        var handle = _handle;
-        if (handle == IntPtr.Zero || _disposed)
-            return SessionRuntimeDetails.Empty;
-        var p = NativeMethods.rf_session_details(handle);
-        if (p == IntPtr.Zero)
-            return SessionRuntimeDetails.Empty;
-        try
-        {
-            return SessionRuntimeDetails.Parse(Marshal.PtrToStringUTF8(p));
-        }
-        finally
-        {
-            NativeMethods.rf_free_string(p);
-        }
-    }
+    public SessionRuntimeDetails GetRuntimeDetails() => TryHandle(out var handle)
+        ? WithNativeString(NativeMethods.rf_session_details(handle), SessionRuntimeDetails.Parse) ?? SessionRuntimeDetails.Empty
+        : SessionRuntimeDetails.Empty;
 
-    public void RespondHostKey(bool accept)
-    {
-        if (_handle != IntPtr.Zero && !_disposed)
-            NativeMethods.rf_respond_host_key(_handle, accept ? 1 : 0);
-    }
+    public void RespondHostKey(bool accept) => Guard(h => NativeMethods.rf_respond_host_key(h, accept ? 1 : 0));
 
     public void MouseMove(double x, double y) => Guard(h => NativeMethods.rf_mouse_move(h, x, y));
 
@@ -381,24 +332,10 @@ public sealed class SessionController : IDisposable
         return NativeMethods.rf_file_fail_reason(handle);
     }
 
-    public string? CurrentFileName()
-    {
-        var handle = _handle;
-        if (handle == IntPtr.Zero || _disposed)
-            return null;
-        var p = NativeMethods.rf_current_file_name(handle);
-        if (p == IntPtr.Zero)
-            return null;
-        try
-        {
-            var name = Marshal.PtrToStringUTF8(p);
-            return string.IsNullOrEmpty(name) ? null : name;
-        }
-        finally
-        {
-            NativeMethods.rf_free_string(p);
-        }
-    }
+    public string? CurrentFileName() => TryHandle(out var handle)
+        ? WithNativeString(NativeMethods.rf_current_file_name(handle),
+            name => string.IsNullOrEmpty(name) ? null : name)
+        : null;
 
     // ------------------------------------------------------------------
     // Remote file browser. Every call below queues work or reads a
@@ -412,13 +349,8 @@ public sealed class SessionController : IDisposable
 
     // Queues a listing of `path`; an empty path lists the host's root view.
     // Returns the request id, or 0 when the request could not be queued.
-    public uint RequestDirectoryListing(string path)
-    {
-        var handle = _handle;
-        if (handle == IntPtr.Zero || _disposed)
-            return 0;
-        return NativeMethods.rf_request_dir_list(handle, path ?? string.Empty);
-    }
+    public uint RequestDirectoryListing(string path) => TryHandle(out var handle)
+        ? NativeMethods.rf_request_dir_list(handle, path ?? string.Empty) : 0;
 
     // Takes the next finished listing, or null while none is ready.
     public RemoteDirectoryListing? TryTakeDirectoryListing()
@@ -469,82 +401,39 @@ public sealed class SessionController : IDisposable
     // Queues an upload of `localPath` into the host directory `remoteDir`
     // (empty = the host's default receive directory). Returns the transfer
     // id, or 0 when it could not be queued.
-    public uint StartUpload(string localPath, string remoteDir)
-    {
-        var handle = _handle;
-        if (handle == IntPtr.Zero || _disposed || string.IsNullOrEmpty(localPath))
-            return 0;
-        return NativeMethods.rf_start_upload(handle, localPath, remoteDir ?? string.Empty);
-    }
+    public uint StartUpload(string localPath, string remoteDir) => TryHandle(out var handle) &&
+        !string.IsNullOrEmpty(localPath)
+        ? NativeMethods.rf_start_upload(handle, localPath, remoteDir ?? string.Empty) : 0;
 
     // Queues a download of the host file `remotePath` to `localPath`.
     // Returns the transfer id, or 0 when it could not be queued.
-    public uint StartDownload(string remotePath, string localPath)
-    {
-        var handle = _handle;
-        if (handle == IntPtr.Zero || _disposed || string.IsNullOrEmpty(remotePath) || string.IsNullOrEmpty(localPath))
-            return 0;
-        return NativeMethods.rf_start_download(handle, remotePath, localPath);
-    }
+    public uint StartDownload(string remotePath, string localPath) => TryHandle(out var handle) &&
+        !string.IsNullOrEmpty(remotePath) && !string.IsNullOrEmpty(localPath)
+        ? NativeMethods.rf_start_download(handle, remotePath, localPath) : 0;
 
-    public bool PauseTransfer(uint id)
-    {
-        var handle = _handle;
-        if (handle == IntPtr.Zero || _disposed || id == 0)
-            return false;
-        return NativeMethods.rf_pause_transfer(handle, id) != 0;
-    }
+    public bool PauseTransfer(uint id) => TryHandle(out var handle) && id != 0 &&
+        NativeMethods.rf_pause_transfer(handle, id) != 0;
 
-    public bool ResumeTransfer(uint id)
-    {
-        var handle = _handle;
-        if (handle == IntPtr.Zero || _disposed || id == 0)
-            return false;
-        return NativeMethods.rf_resume_transfer(handle, id) != 0;
-    }
+    public bool ResumeTransfer(uint id) => TryHandle(out var handle) && id != 0 &&
+        NativeMethods.rf_resume_transfer(handle, id) != 0;
 
-    public bool CancelTransfer(uint id)
-    {
-        var handle = _handle;
-        if (handle == IntPtr.Zero || _disposed || id == 0)
-            return false;
-        return NativeMethods.rf_cancel_transfer(handle, id) != 0;
-    }
+    public bool CancelTransfer(uint id) => TryHandle(out var handle) && id != 0 &&
+        NativeMethods.rf_cancel_transfer(handle, id) != 0;
 
-    public void ClearFinishedTransfers()
-    {
-        var handle = _handle;
-        if (handle == IntPtr.Zero || _disposed)
-            return;
-        NativeMethods.rf_clear_finished_transfers(handle);
-    }
+    public void ClearFinishedTransfers() => Guard(h => NativeMethods.rf_clear_finished_transfers(h));
 
     // Host-side file operations. Each returns a request id, or 0 when the
     // request could not be queued; the result arrives through
     // TryTakeFileOpResult.
-    public uint RequestDelete(string path)
-    {
-        var handle = _handle;
-        if (handle == IntPtr.Zero || _disposed || string.IsNullOrEmpty(path))
-            return 0;
-        return NativeMethods.rf_request_delete(handle, path);
-    }
+    public uint RequestDelete(string path) => TryHandle(out var handle) && !string.IsNullOrEmpty(path)
+        ? NativeMethods.rf_request_delete(handle, path) : 0;
 
-    public uint RequestRename(string path, string newName)
-    {
-        var handle = _handle;
-        if (handle == IntPtr.Zero || _disposed || string.IsNullOrEmpty(path) || string.IsNullOrEmpty(newName))
-            return 0;
-        return NativeMethods.rf_request_rename(handle, path, newName);
-    }
+    public uint RequestRename(string path, string newName) => TryHandle(out var handle) &&
+        !string.IsNullOrEmpty(path) && !string.IsNullOrEmpty(newName)
+        ? NativeMethods.rf_request_rename(handle, path, newName) : 0;
 
-    public uint RequestMkdir(string path)
-    {
-        var handle = _handle;
-        if (handle == IntPtr.Zero || _disposed || string.IsNullOrEmpty(path))
-            return 0;
-        return NativeMethods.rf_request_mkdir(handle, path);
-    }
+    public uint RequestMkdir(string path) => TryHandle(out var handle) && !string.IsNullOrEmpty(path)
+        ? NativeMethods.rf_request_mkdir(handle, path) : 0;
 
     // Takes the next finished file operation result. Status is 0 for ok,
     // 1 denied, 2 not found, 3 not empty, 4 already exists, 5 failed.
@@ -552,23 +441,17 @@ public sealed class SessionController : IDisposable
     {
         requestId = 0;
         status = 0;
-        var handle = _handle;
-        if (handle == IntPtr.Zero || _disposed)
-            return false;
-        return NativeMethods.rf_fetch_file_op_result(handle, out requestId, out status) != 0;
+        return TryHandle(out var handle) && NativeMethods.rf_fetch_file_op_result(handle, out requestId, out status) != 0;
     }
 
-    public bool CanManageVirtualDisplay => !_disposed && _handle != IntPtr.Zero &&
-        NativeMethods.rf_can_manage_virtual_display(_handle) != 0;
+    public bool CanManageVirtualDisplay => TryHandle(out var handle) &&
+        NativeMethods.rf_can_manage_virtual_display(handle) != 0;
 
-    public void SetVirtualDisplayWatchMode(bool watch)
-    {
-        if (!_disposed && _handle != IntPtr.Zero)
-            NativeMethods.rf_set_virtual_display_watch_mode(_handle, watch ? 1 : 0);
-    }
+    public void SetVirtualDisplayWatchMode(bool watch) =>
+        Guard(h => NativeMethods.rf_set_virtual_display_watch_mode(h, watch ? 1 : 0));
 
-    public bool RequestVirtualDisplay(uint requestId, bool add) => !_disposed && _handle != IntPtr.Zero &&
-        NativeMethods.rf_request_virtual_display(_handle, requestId, add ? 1 : 0) != 0;
+    public bool RequestVirtualDisplay(uint requestId, bool add) => TryHandle(out var handle) &&
+        NativeMethods.rf_request_virtual_display(handle, requestId, add ? 1 : 0) != 0;
 
     public bool TryFetchVirtualDisplayResult(out uint requestId, out int status, out bool active)
     {
@@ -582,15 +465,10 @@ public sealed class SessionController : IDisposable
         return true;
     }
 
-    public bool CanManageMonitors => !_disposed && _handle != IntPtr.Zero &&
-        NativeMethods.rf_can_manage_monitors(_handle) != 0;
+    public bool CanManageMonitors => TryHandle(out var handle) && NativeMethods.rf_can_manage_monitors(handle) != 0;
 
-    public bool RequestMonitorList(uint requestId)
-    {
-        var handle = _handle;
-        return handle != IntPtr.Zero && !_disposed && requestId != 0 &&
-            NativeMethods.rf_request_monitor_list(handle, requestId) != 0;
-    }
+    public bool RequestMonitorList(uint requestId) => TryHandle(out var handle) && requestId != 0 &&
+        NativeMethods.rf_request_monitor_list(handle, requestId) != 0;
 
     public RemoteMonitorListing? TryTakeMonitorList()
     {
@@ -613,28 +491,18 @@ public sealed class SessionController : IDisposable
         return new RemoteMonitorListing(requestId, status, monitors);
     }
 
-    public bool RequestMonitorSwitch(uint requestId, int monitorIndex)
-    {
-        var handle = _handle;
-        return handle != IntPtr.Zero && !_disposed && requestId != 0 && monitorIndex >= 0 && monitorIndex <= 255 &&
-            NativeMethods.rf_request_monitor_switch(handle, requestId, monitorIndex) != 0;
-    }
+    public bool RequestMonitorSwitch(uint requestId, int monitorIndex) => TryHandle(out var handle) &&
+        requestId != 0 && monitorIndex is >= 0 and <= 255 &&
+        NativeMethods.rf_request_monitor_switch(handle, requestId, monitorIndex) != 0;
 
-    public bool CancelMonitorRequest(uint requestId)
-    {
-        var handle = _handle;
-        return handle != IntPtr.Zero && !_disposed && requestId != 0 &&
-            NativeMethods.rf_cancel_monitor_request(handle, requestId) != 0;
-    }
+    public bool CancelMonitorRequest(uint requestId) => TryHandle(out var handle) && requestId != 0 &&
+        NativeMethods.rf_cancel_monitor_request(handle, requestId) != 0;
 
     public bool TryTakeMonitorSwitchResult(out uint requestId, out int status)
     {
         requestId = 0;
         status = 0;
-        var handle = _handle;
-        if (handle == IntPtr.Zero || _disposed)
-            return false;
-        return NativeMethods.rf_fetch_monitor_switch_result(handle, out requestId, out status) != 0;
+        return TryHandle(out var handle) && NativeMethods.rf_fetch_monitor_switch_result(handle, out requestId, out status) != 0;
     }
 
     // Decodes a NUL-terminated UTF-8 buffer; invalid bytes become U+FFFD.
@@ -674,36 +542,27 @@ public sealed class SessionController : IDisposable
     public void ReportClipboardResult(ulong clock, bool applied) =>
         Guard(h => NativeMethods.rf_report_clipboard_result(h, clock, applied ? 1 : 0));
 
-    public int PostLocalClipboardFiles()
-    {
-        var handle = _handle;
-        return handle == IntPtr.Zero || _disposed ? 0 : NativeMethods.rf_post_local_clipboard_files(handle);
-    }
+    public int PostLocalClipboardFiles() => TryHandle(out var handle)
+        ? NativeMethods.rf_post_local_clipboard_files(handle) : 0;
 
-    public int ApplyClipboardFiles(ulong clock, byte[] data)
-    {
-        var handle = _handle;
-        if (handle == IntPtr.Zero || _disposed || data.Length == 0)
-            return -1;
-        return NativeMethods.rf_apply_clipboard_files(handle, clock, data, data.Length);
-    }
+    public int ApplyClipboardFiles(ulong clock, byte[] data) => TryHandle(out var handle) && data.Length > 0
+        ? NativeMethods.rf_apply_clipboard_files(handle, clock, data, data.Length) : -1;
 
     public void ClearClipboardFiles() => Guard(NativeMethods.rf_clear_clipboard_files);
 
-    public int ApplyClipboardHtml(byte[] payload)
+    public int ApplyClipboardHtml(byte[] payload) => TryHandle(out var handle) && payload.Length > 0
+        ? NativeMethods.rf_apply_clipboard_html(handle, payload, payload.Length) : -1;
+
+    private bool TryHandle(out IntPtr handle)
     {
-        var handle = _handle;
-        return handle == IntPtr.Zero || _disposed || payload.Length == 0
-            ? -1
-            : NativeMethods.rf_apply_clipboard_html(handle, payload, payload.Length);
+        handle = _disposed ? IntPtr.Zero : _handle;
+        return handle != IntPtr.Zero;
     }
 
     private void Guard(Action<IntPtr> action)
     {
-        var handle = _handle;
-        if (handle == IntPtr.Zero || _disposed)
-            return;
-        action(handle);
+        if (TryHandle(out var handle))
+            action(handle);
     }
 
     public void Dispose()

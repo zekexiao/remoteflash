@@ -244,9 +244,6 @@ public:
     void postMouseMove(float x, float y);
     // Release every held key/button of this session (focus loss, disconnect).
     void postReleaseAll();
-    // Paste the clipboard version identified by `clock` (the one this client
-    // last published) - requires kCapPasteVersioned both ways.
-    void postPaste();
     // Host Secure Attention Sequence (Ctrl+Alt+Del). Only the Windows service
     // host advertises kCapSecureAttention; the request is an ordered InputOp
     // gated on kCapKeyPhysical so watch mode and read-only sessions cannot use it.
@@ -419,11 +416,6 @@ public:
     std::optional<MonitorListing> fetchMonitorList();
     bool requestMonitorSwitch(uint32_t requestId, uint8_t index);
     std::optional<MonitorSwitchResultMsg> fetchMonitorSwitchResult();
-    // The clipboard clock of the version last published by this client; 0 =
-    // never. UI uses it for a "send and paste" flow.
-    // Ask the session to paste the version at `clock` (mobile explicit flow).
-    void postPasteClock(uint64_t clock);
-
     // Decode capabilities advertised to the host in every hello (kCodecCap*
     // bitmask). Static per device; call once before connecting. Zero means
     // unknown - the host falls back to its own codec preference.
@@ -621,6 +613,7 @@ private:
     // the reliable window. Clipboard and file traffic keep their own queues;
     // input runs ahead of both (§2 control priority).
     std::deque<OpDesc> opIn_;
+    void pushOp(OpDesc d, bool cap);
     std::deque<std::vector<uint8_t>> clipResultOut_;  // UI-confirmed ClipResult messages (guarded by resultMutex_)
     // realtime pointer slot (latest-wins), coalesced outside the reliable layer.
     std::mutex moveMutex_;

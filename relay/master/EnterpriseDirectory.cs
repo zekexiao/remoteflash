@@ -11,8 +11,6 @@
 // fetched with LINQ and the permission is folded in memory, because a
 // portable aggregate would have to be written twice.
 
-using System.Security.Cryptography;
-using Microsoft.EntityFrameworkCore;
 
 namespace Remoteflash.Master;
 
@@ -108,6 +106,13 @@ public sealed class EnterpriseDirectory(Store store)
         }
     }
 
+    private T Admin<T>(string org, string actor, Func<MasterDbContext, T> body) =>
+        store.EnterpriseTransaction(db =>
+        {
+            RequireAdmin(db, org, actor);
+            return body(db);
+        });
+
     public Organization? OrganizationFor(string actor) => store.EnterpriseTransaction(db => OrganizationFor(db, actor));
 
     internal static Organization? OrganizationFor(MasterDbContext db, string actor)
@@ -200,19 +205,15 @@ public sealed class EnterpriseDirectory(Store store)
     }
 
     public List<OrganizationMember> Members(string org, string actor, int limit, int offset) =>
-        store.EnterpriseTransaction(db =>
-        {
-            RequireAdmin(db, org, actor);
-            return db.Members.AsNoTracking()
-                .Where(m => m.Org == org)
-                .Join(db.Users.AsNoTracking(), m => m.Member, u => u.Id, (m, u) => new { m.Member, u.Email, m.Role })
-                .OrderBy(row => row.Member)
-                .Skip(offset)
-                .Take(limit)
-                .ToList()
-                .Select(row => new OrganizationMember(row.Member, row.Email, row.Role))
-                .ToList();
-        });
+        Admin(org, actor, db => db.Members.AsNoTracking()
+            .Where(m => m.Org == org)
+            .Join(db.Users.AsNoTracking(), m => m.Member, u => u.Id, (m, u) => new { m.Member, u.Email, m.Role })
+            .OrderBy(row => row.Member)
+            .Skip(offset)
+            .Take(limit)
+            .ToList()
+            .Select(row => new OrganizationMember(row.Member, row.Email, row.Role))
+            .ToList());
 
     internal static void SetRole(MasterDbContext db, string org, string actor, string member, string role)
     {
@@ -269,18 +270,14 @@ public sealed class EnterpriseDirectory(Store store)
     }
 
     public List<OrganizationGroup> Groups(string org, string actor, int limit, int offset) =>
-        store.EnterpriseTransaction(db =>
-        {
-            RequireAdmin(db, org, actor);
-            return db.Groups.AsNoTracking()
-                .Where(g => g.Org == org)
-                .OrderBy(g => g.Id)
-                .Skip(offset)
-                .Take(limit)
-                .ToList()
-                .Select(g => new OrganizationGroup(g.Id, g.Name))
-                .ToList();
-        });
+        Admin(org, actor, db => db.Groups.AsNoTracking()
+            .Where(g => g.Org == org)
+            .OrderBy(g => g.Id)
+            .Skip(offset)
+            .Take(limit)
+            .ToList()
+            .Select(g => new OrganizationGroup(g.Id, g.Name))
+            .ToList());
 
     public OrganizationGroup CreateGroup(string org, string actor, string name) => store.EnterpriseTransaction(db =>
     {
@@ -292,11 +289,8 @@ public sealed class EnterpriseDirectory(Store store)
         return new OrganizationGroup(id, name);
     });
 
-    public void SetGroupMember(string org, string actor, string group, string member, bool enabled)
-    {
-        var resources = ResourceService.For(store);
-        lock (resources?.Gate ?? this)
-        store.EnterpriseTransaction(db =>
+    public void SetGroupMember(string org, string actor, string group, string member, bool enabled) =>
+        Locked(resources => store.EnterpriseTransaction(db =>
         {
             RequireAdmin(db, org, actor);
             GroupMemberRow? row = db.GroupMembers.SingleOrDefault(x =>
@@ -327,14 +321,10 @@ public sealed class EnterpriseDirectory(Store store)
             RevokeLostLeases(db, org, actor: member);
             Record(db, org, actor, enabled ? "group_member_add" : "group_member_remove", $"{group}/{member}");
             return true;
-        });
-    }
+        }));
 
-    public void SetDeviceAccess(string org, string actor, string group, string device, string permission)
-    {
-        var resources = ResourceService.For(store);
-        lock (resources?.Gate ?? this)
-        store.EnterpriseTransaction(db =>
+    public void SetDeviceAccess(string org, string actor, string group, string device, string permission) =>
+        Locked(resources => store.EnterpriseTransaction(db =>
         {
             RequireAdmin(db, org, actor);
             if (permission is not ("view" or "control" or "none"))
@@ -384,7 +374,12 @@ public sealed class EnterpriseDirectory(Store store)
             RevokeLostLeases(db, org, device: device);
             Record(db, org, actor, "device_access_" + permission, $"{group}/{device}");
             return true;
-        });
+        }));
+
+    private void Locked(Action<ResourceService?> action)
+    {
+        var resources = ResourceService.For(store);
+        lock (resources?.Gate ?? this) action(resources);
     }
 
     /// <summary>The device row when a member of the organization owns it, else null.</summary>
@@ -399,9 +394,8 @@ public sealed class EnterpriseDirectory(Store store)
     }
 
     public List<OrganizationDevice> Devices(string org, string actor, int limit, int offset) =>
-        store.EnterpriseTransaction(db =>
+        Admin(org, actor, db =>
         {
-            RequireAdmin(db, org, actor);
             List<DeviceRow> devices = db.Devices.AsNoTracking()
                 .Join(db.Members.AsNoTracking().Where(m => m.Org == org), d => d.UserId, m => m.Member, (d, m) => d)
                 .OrderBy(d => d.DeviceId)
@@ -620,44 +614,28 @@ public sealed class EnterpriseDirectory(Store store)
                lease.Expires >= (long)grant.Expires;
     });
 
-    public void RevokeSession(string org, string actor, string id) => store.EnterpriseTransaction(db =>
-    {
-        RequireAdmin(db, org, actor);
-        SessionLeaseRow? lease = db.SessionLeases.SingleOrDefault(l => l.Org == org && l.Id == id);
-        if (lease is null)
-        {
-            throw Missing();
-        }
-        lease.Revoked = true;
-        db.SaveChanges();
-        Record(db, org, actor, "session_revoke", id);
-        return true;
-    });
+    public void RevokeSession(string org, string actor, string id) => Admin(org, actor, db =>
+        RevokeLease(db, db.SessionLeases.SingleOrDefault(l => l.Org == org && l.Id == id), org, actor, id));
 
     /// <summary>Unexpired leases, newest first; revoked ones stay listed until they expire.</summary>
     public List<SessionLease> ListSessions(string org, string actor, int limit, int offset) =>
-        store.EnterpriseTransaction(db =>
-        {
-            RequireAdmin(db, org, actor);
-            return Sessions(db, org, limit, offset);
-        });
+        Admin(org, actor, db => Sessions(db, org, limit, offset));
 
     /// <summary>Every organization's unexpired leases for the deployment console.</summary>
     public List<SessionLease> ListAllSessions(int limit) =>
         store.EnterpriseTransaction(db => Sessions(db, null, limit, 0));
 
     public void RevokeSessionAsDeploymentAdmin(string id) => store.EnterpriseTransaction(db =>
+        RevokeLease(db, db.SessionLeases.SingleOrDefault(l => l.Id == id), null, "deployment-admin", id));
+
+    private static bool RevokeLease(MasterDbContext db, SessionLeaseRow? lease, string? org, string actor, string id)
     {
-        SessionLeaseRow? lease = db.SessionLeases.SingleOrDefault(l => l.Id == id);
-        if (lease is null)
-        {
-            throw Missing();
-        }
+        if (lease is null) throw Missing();
         lease.Revoked = true;
         db.SaveChanges();
-        Record(db, lease.Org, "deployment-admin", "session_revoke", id);
+        Record(db, org ?? lease.Org, actor, "session_revoke", id);
         return true;
-    });
+    }
 
     private static List<SessionLease> Sessions(MasterDbContext db, string? org, int limit, int offset)
     {
@@ -822,11 +800,7 @@ public sealed class EnterpriseDirectory(Store store)
     }
 
     public List<JoinLink> JoinLinks(string org, string actor, int limit, int offset) =>
-        store.EnterpriseTransaction(db =>
-        {
-            RequireAdmin(db, org, actor);
-            return JoinLinkRows(db, org, limit, offset);
-        });
+        Admin(org, actor, db => JoinLinkRows(db, org, limit, offset));
 
     public void RevokeJoinLink(string org, string actor, string id, bool adminKey = false) =>
         store.EnterpriseTransaction(db =>
@@ -1049,18 +1023,14 @@ public sealed class EnterpriseDirectory(Store store)
         });
 
     public List<OrganizationAudit> Audit(string org, string actor, int limit, int offset) =>
-        store.EnterpriseTransaction(db =>
-        {
-            RequireAdmin(db, org, actor);
-            return db.OrganizationAudits.AsNoTracking()
-                .Where(a => a.Org == org)
-                .OrderByDescending(a => a.Id)
-                .Skip(offset)
-                .Take(limit)
-                .ToList()
-                .Select(a => new OrganizationAudit(a.Id, a.Time, a.Actor, a.Action, a.Target))
-                .ToList();
-        });
+        Admin(org, actor, db => db.OrganizationAudits.AsNoTracking()
+            .Where(a => a.Org == org)
+            .OrderByDescending(a => a.Id)
+            .Skip(offset)
+            .Take(limit)
+            .ToList()
+            .Select(a => new OrganizationAudit(a.Id, a.Time, a.Actor, a.Action, a.Target))
+            .ToList());
 
     private static void Record(MasterDbContext db, string org, string actor, string action, string target)
     {

@@ -1,7 +1,3 @@
-using System.Collections.Concurrent;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Protocols;
@@ -97,12 +93,13 @@ public sealed class OidcLogin(Config config) : IDisposable
             foreach (var flow in _poll.Values)
                 if (flow.Expires <= DateTimeOffset.UtcNow)
                     Retire(flow);
-            foreach (var (key, flow) in _states)
-                if (flow.Expires <= DateTimeOffset.UtcNow)
-                    _states.TryRemove(key, out _);
-            foreach (var (key, flow) in _approvals)
-                if (flow.Expires <= DateTimeOffset.UtcNow)
-                    _approvals.TryRemove(key, out _);
+            void Prune(ConcurrentDictionary<string, Flow> flows)
+            {
+                foreach (var (key, flow) in flows)
+                    if (flow.Expires <= DateTimeOffset.UtcNow) flows.TryRemove(key, out _);
+            }
+            Prune(_states);
+            Prune(_approvals);
             if (_poll.Count(entry => entry.Value.Admin == admin) >= 256)
                 throw new AccountException(429, "rate_limited", "Too many pending sign-ins");
             var metadata = await Metadata(ct).ConfigureAwait(false);

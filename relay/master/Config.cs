@@ -1,6 +1,3 @@
-using System.Net;
-using System.Net.Sockets;
-using System.Text;
 
 namespace Remoteflash.Master;
 
@@ -109,83 +106,37 @@ public sealed class Config
                 values.TryAdd("oidc-" + option, configured);
         }
 
+        var setters = new Dictionary<string, Action<string>>(StringComparer.Ordinal)
+        {
+            ["deployment-id"] = value => config.DeploymentId = value,
+            ["public-addr"] = value => config.PublicAddr = value,
+            ["public-origin"] = value => config.PublicOrigin = value.Trim().TrimEnd('/'),
+            ["public-relay"] = value => config.PublicRelay = value.Trim(),
+            ["oidc-issuer"] = value => config.OidcIssuer = value,
+            ["oidc-client"] = value => config.OidcClient = value,
+            ["oidc-redirect"] = value => config.OidcRedirect = value,
+            ["oidc-admin-origin"] = value => config.OidcAdminOrigin = value.TrimEnd('/'),
+            ["port"] = value => config.Port = int.TryParse(value, out int port) && port is > 0 and <= 65535
+                ? port : throw new ConfigException($"invalid port {value}"),
+            ["forwarder-secret"] = value => config.ForwarderSecret = value,
+            ["forwarder-secret-file"] = value => config.ForwarderSecretFile = value,
+            ["trusted-proxy"] = value => config.TrustedProxies = ParseNetworks(value),
+            ["regions"] = value => config.Regions = RegionMap.Parse(value),
+            ["token-secret"] = value => config.TokenSecret = value,
+            ["token-secret-file"] = value => config.TokenSecretFile = value,
+            ["admin-addr"] = value => config.AdminAddr = value,
+            ["admin-key"] = value => config.AdminKey = value,
+            ["admin-key-file"] = value => config.AdminKeyFile = value,
+            ["account-dir"] = value => config.AccountDir = value,
+            ["forget-id"] = value => config.ForgetId = value,
+            ["log-level"] = value => config.LogLevel = value,
+            ["log-format"] = value => config.LogFormat = value,
+        };
         foreach (var (name, value) in values)
         {
-            switch (name)
-            {
-                case "deployment-id":
-                    config.DeploymentId = value;
-                    break;
-                case "public-addr":
-                    config.PublicAddr = value;
-                    break;
-                case "public-origin":
-                    config.PublicOrigin = value.Trim().TrimEnd('/');
-                    break;
-                case "public-relay":
-                    config.PublicRelay = value.Trim();
-                    break;
-                case "oidc-issuer":
-                    config.OidcIssuer = value;
-                    break;
-                case "oidc-client":
-                    config.OidcClient = value;
-                    break;
-                case "oidc-redirect":
-                    config.OidcRedirect = value;
-                    break;
-                case "oidc-admin-origin":
-                    config.OidcAdminOrigin = value.TrimEnd('/');
-                    break;
-                case "port":
-                    if (!int.TryParse(value, out int port) || port is <= 0 or > 65535)
-                    {
-                        throw new ConfigException($"invalid port {value}");
-                    }
-                    config.Port = port;
-                    break;
-                case "forwarder-secret":
-                    config.ForwarderSecret = value;
-                    break;
-                case "forwarder-secret-file":
-                    config.ForwarderSecretFile = value;
-                    break;
-                case "trusted-proxy":
-                    config.TrustedProxies = ParseNetworks(value);
-                    break;
-                case "regions":
-                    config.Regions = RegionMap.Parse(value);
-                    break;
-                case "token-secret":
-                    config.TokenSecret = value;
-                    break;
-                case "token-secret-file":
-                    config.TokenSecretFile = value;
-                    break;
-                case "admin-addr":
-                    config.AdminAddr = value;
-                    break;
-                case "admin-key":
-                    config.AdminKey = value;
-                    break;
-                case "admin-key-file":
-                    config.AdminKeyFile = value;
-                    break;
-                case "account-dir":
-                    config.AccountDir = value;
-                    break;
-                case "forget-id":
-                    config.ForgetId = value;
-                    break;
-                case "log-level":
-                    config.LogLevel = value;
-                    break;
-                case "log-format":
-                    config.LogFormat = value;
-                    break;
-                default:
-                    throw new ConfigException($"unknown flag --{name}");
-            }
+            if (!setters.TryGetValue(name, out var setter))
+                throw new ConfigException($"unknown flag --{name}");
+            setter(value);
         }
 
         // Secrets may come from a file or the environment so they stay out of the

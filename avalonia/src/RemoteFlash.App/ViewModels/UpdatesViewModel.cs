@@ -1,10 +1,3 @@
-using System.ComponentModel;
-using System.Runtime.InteropServices;
-using System.Text.Json;
-using Avalonia.Threading;
-using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.Input;
-using RemoteFlash.App.Services;
 
 namespace RemoteFlash.App.ViewModels;
 

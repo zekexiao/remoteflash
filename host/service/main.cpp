@@ -17,6 +17,7 @@
 #include <memory>
 #include <string>
 
+#include "../utf8_conv.h"
 #include "remoteflash/log.h"
 #include "service.h"
 #include "service_protocol.h"
@@ -25,16 +26,6 @@
 using namespace remoteflash::service;
 
 namespace {
-
-std::string narrow(const std::wstring& wide) {
-    if (wide.empty())
-        return {};
-    const int needed =
-        WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
-    std::string out(static_cast<size_t>(needed), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), out.data(), needed, nullptr, nullptr);
-    return out;
-}
 
 SERVICE_STATUS_HANDLE g_statusHandle = nullptr;
 SERVICE_STATUS g_status{};
@@ -256,7 +247,7 @@ int wmain(int argc, wchar_t** argv) {
         std::string stateDir;
         for (int i = 2; i + 1 < argc; ++i) {
             if (std::wstring(argv[i]) == L"--state-dir") {
-                stateDir = narrow(argv[i + 1]);
+                stateDir = wideToUtf8(argv[i + 1]);
                 ++i;
             }
         }

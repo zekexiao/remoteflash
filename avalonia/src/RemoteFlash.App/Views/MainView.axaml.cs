@@ -1,15 +1,4 @@
-using System.ComponentModel;
-using Avalonia;
 using Avalonia.Automation;
-using Avalonia.Controls;
-using Avalonia.Input;
-using Avalonia.Input.Platform;
-using Avalonia.Interactivity;
-using Avalonia.Platform;
-using Avalonia.Threading;
-using Avalonia.VisualTree;
-using RemoteFlash.App.Services;
-using RemoteFlash.App.ViewModels;
 
 namespace RemoteFlash.App.Views;
 
@@ -239,16 +228,12 @@ public partial class MainView : UserControl
 
     private async void PasteShareLink_Click(object? sender, RoutedEventArgs e)
     {
-        var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
-        if (clipboard is null || _vm is not { } vm)
+        if (_vm is not { } vm)
             return;
-        var text = await clipboard.TryGetTextAsync();
+        var text = await ClipboardText.PasteAsync(TopLevel.GetTopLevel(this));
         if (string.IsNullOrEmpty(text))
-        {
             vm.SheetError = Strings.NoTextOnTheLocalClipboard;
-            return;
-        }
-        if (!vm.ApplyShareLink(text))
+        else if (!vm.ApplyShareLink(text))
             vm.SheetError = Strings.ClipboardLinkInvalid;
     }
 
@@ -256,25 +241,10 @@ public partial class MainView : UserControl
     {
         if (_vm is not { } vm)
             return;
-        byte[]? image;
-        try
-        {
-            image = await QrCodeScanner.PickImageAsync(TopLevel.GetTopLevel(this));
-        }
-        catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException)
-        {
-            vm.SheetError = Strings.QrCodeNoResult;
-            return;
-        }
-        if (image is null)
-            return;
-        string? text = QrCodeScanner.Decode(image);
-        if (string.IsNullOrWhiteSpace(text))
-        {
-            vm.SheetError = Strings.QrCodeNoResult;
-            return;
-        }
-        if (!vm.ApplyIncomingLink(text))
+        var (text, error) = await QrCodeScanner.ScanAsync(TopLevel.GetTopLevel(this));
+        if (error.Length > 0)
+            vm.SheetError = error;
+        else if (text is { } value && !vm.ApplyIncomingLink(value))
             vm.SheetError = Strings.QrCodeInvalidLink;
     }
 }

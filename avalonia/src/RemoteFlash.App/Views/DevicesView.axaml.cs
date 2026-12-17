@@ -1,12 +1,3 @@
-using Avalonia;
-using Avalonia.Controls;
-using Avalonia.Controls.Primitives;
-using Avalonia.Input;
-using Avalonia.Interactivity;
-using Avalonia.VisualTree;
-using RemoteFlash.App.ViewModels;
-using System.ComponentModel;
-using System.Collections.Specialized;
 
 namespace RemoteFlash.App.Views;
 
@@ -160,13 +151,6 @@ public partial class DevicesView : UserControl
         if (sender is Button { DataContext: DeviceGroup group }) Vm?.ToggleGroup(group);
     }
 
-    private void EditGroup_Click(object? sender, RoutedEventArgs e)
-    {
-        if (sender is not Button button) return;
-        Vm?.EditGroup(button.DataContext as DeviceGroup, button.Tag is "delete");
-        DeviceScroll.Offset = new Vector(0, 0);
-    }
-
     private void CancelGroup_Click(object? sender, RoutedEventArgs e)
     {
         if (Vm != null) Vm.GroupEditorOpen = false;
@@ -177,15 +161,6 @@ public partial class DevicesView : UserControl
         if (Entry(sender) is { } entry)
             Vm?.Main.ConnectDeviceCommand.Execute(entry);
     }
-
-    private void Detail_Click(object? sender, RoutedEventArgs e)
-    {
-        if (Entry(sender) is { } entry)
-            Vm?.OpenDeviceDetail(entry);
-    }
-
-    private void Watch_Click(object? sender, RoutedEventArgs e) => StartMode(sender, DeviceConnectMode.Watch);
-    private void Files_Click(object? sender, RoutedEventArgs e) => StartMode(sender, DeviceConnectMode.Files);
 
     private void StartMode(object? sender, DeviceConnectMode mode)
     {

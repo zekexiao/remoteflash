@@ -1,5 +1,7 @@
 #include "passwords.h"
 
+#include <sodium.h>
+
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -66,26 +68,8 @@ std::string Passwords::generateReconnect() {
     uint8_t bytes[32];
     for (uint8_t& b : bytes)
         b = static_cast<uint8_t>(remoteflash::cryptoRandomUniform(256));
-    static constexpr char kAlphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    std::string out;
-    out.reserve(43);
-    size_t i = 0;
-    for (; i + 2 < sizeof(bytes); i += 3) {
-        const uint32_t v =
-            (static_cast<uint32_t>(bytes[i]) << 16) | (static_cast<uint32_t>(bytes[i + 1]) << 8) | bytes[i + 2];
-        out.push_back(kAlphabet[(v >> 18) & 63]);
-        out.push_back(kAlphabet[(v >> 12) & 63]);
-        out.push_back(kAlphabet[(v >> 6) & 63]);
-        out.push_back(kAlphabet[v & 63]);
-    }
-    if (i < sizeof(bytes)) {
-        const uint32_t v = static_cast<uint32_t>(bytes[i]) << 16 |
-                           (i + 1 < sizeof(bytes) ? static_cast<uint32_t>(bytes[i + 1]) << 8 : 0);
-        out.push_back(kAlphabet[(v >> 18) & 63]);
-        out.push_back(kAlphabet[(v >> 12) & 63]);
-        if (i + 1 < sizeof(bytes))
-            out.push_back(kAlphabet[(v >> 6) & 63]);
-    }
+    char out[sodium_base64_ENCODED_LEN(sizeof(bytes), sodium_base64_VARIANT_URLSAFE_NO_PADDING)];
+    sodium_bin2base64(out, sizeof(out), bytes, sizeof(bytes), sodium_base64_VARIANT_URLSAFE_NO_PADDING);
     return out;
 }
 

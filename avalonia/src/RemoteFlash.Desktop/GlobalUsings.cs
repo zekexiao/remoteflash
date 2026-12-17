@@ -1,0 +1,9 @@
+global using Avalonia;
+global using Avalonia.Controls;
+global using Avalonia.Media;
+global using Avalonia.Threading;
+global using RemoteFlash.App.Services;
+global using RemoteFlash.Native;
+global using RemoteFlash.App.Controls;
+global using RemoteFlash.App.ViewModels;
+global using RemoteFlash.App.Views;

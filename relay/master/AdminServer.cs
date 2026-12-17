@@ -3,16 +3,8 @@
 // public listener serves what hosts and controllers need to sign in, register
 // through a join link and obtain session grants.
 
-using System.Net;
 using System.Net.WebSockets;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
-using System.Text.Json.Nodes;
-using System.Text.Json.Serialization;
-using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
-using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Remoteflash.Master.Http;
@@ -137,6 +129,14 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
     {
         string get = HttpMethods.Get, post = HttpMethods.Post, delete = HttpMethods.Delete, put = HttpMethods.Put;
 
+        void MapGetOrPost(string pattern, RequestDelegate get, RequestDelegate post,
+            Func<RequestDelegate, RequestDelegate>? wrap = null)
+        {
+            RequestDelegate handler = c => HttpMethods.IsGet(c.Request.Method) ? get(c)
+                : HttpMethods.IsPost(c.Request.Method) ? post(c) : MethodNotAllowed(c, "GET or POST required");
+            Map(pattern, null, wrap is null ? handler : wrap(handler));
+        }
+
         // Match all verbs so each endpoint can preserve its 404/405 body and auth precedence.
         void Map(string pattern, string? method, RequestDelegate handler, bool console = false,
             bool hideOtherMethods = false)
@@ -159,11 +159,21 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
                 if (method is not null && !HttpMethods.Equals(context.Request.Method, method))
                 {
                     return hideOtherMethods ? NotFound(context) : console
-                        ? Text(context, 405, "method not allowed\n")
-                        : Json(context, new ErrorResponse("method_not_allowed", "请求方法不支持"), 405);
+                        ? Text(context, 405, "method not allowed\n") : MethodNotAllowed(context);
                 }
                 return handler(context);
             });
+        }
+
+        void ConsoleBody(string pattern, Func<JsonDocument, string> action, bool notify = false)
+        {
+            Map(pattern, post, async c =>
+            {
+                using var body = await ReadBodyAsync(c, limit: 4096).ConfigureAwait(false);
+                string detail = action(body);
+                if (notify) master.NotifyResourcePolicyChanged();
+                await AdminOk(c, detail).ConfigureAwait(false);
+            }, console: true);
         }
 
         if (!publicListener)
@@ -175,64 +185,47 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
             Map("/admin.js", null, c => Asset(c, AdminJs, "text/javascript; charset=utf-8"));
             Map("/alpine-csp.js", null, c => Asset(c, AlpineJs, "text/javascript; charset=utf-8"));
             Map("/api/status", null, c => Json(c, master.Status()), console: true);
-            Map("/api/trends", get, c => Json(c, AdminTrends.Build(master.Store!,
-                int.TryParse(c.Request.Query["days"], out int days) ? days : 30)), console: true);
+            Map("/api/trends", get, c => Json(c, AdminTrends.Build(master.Store!, QueryInt(c, "days", 30, 0, 90))),
+                console: true);
             Map("/api/ws", null, HandleAdminSocketAsync);
-            Map("/api/audit", get, c => Json(c, new AuditResponse(master.Audit.Recent(
-                int.TryParse(c.Request.Query["limit"], out int limit) ? Math.Clamp(limit, 1, 500) : 100))),
+            Map("/api/audit", get, c => Json(c, new AuditResponse(master.Audit.Recent(QueryInt(c, "limit", 100, 1, 500)))),
                 console: true);
             Map("/api/forget-id", post, ForgetIdAsync, console: true);
             Map("/api/forwarders/drain", post, ForwarderDrainAsync, console: true);
             if (master.Organizations is EnterpriseDirectory joinDirectory)
             {
                 Map("/api/orgs", get, c => Json(c, joinDirectory.Organizations()), console: true);
-                Map("/api/join-links", null, async c =>
+                Map("/api/join-links", null, c => c.Request.Method switch
                 {
-                    if (HttpMethods.IsGet(c.Request.Method))
-                    {
-                        int limit = int.TryParse(c.Request.Query["limit"], out int parsed) ? Math.Clamp(parsed, 1, 100) : 50;
-                        await Json(c, joinDirectory.JoinLinksFor(c.Request.Query["org"].ToString(), limit))
-                            .ConfigureAwait(false);
-                        return;
-                    }
-                    if (!HttpMethods.IsPost(c.Request.Method))
-                    {
-                        await NotFound(c).ConfigureAwait(false);
-                        return;
-                    }
-                    using JsonDocument body = await ReadBodyAsync(c).ConfigureAwait(false);
-                    await CreateJoinLinkAsync(c, joinDirectory, Field(body, "org"), "deployment-admin", adminKey: true)
-                        .ConfigureAwait(false);
+                    "GET" => Json(c, joinDirectory.JoinLinksFor(c.Request.Query["org"].ToString(),
+                        QueryInt(c, "limit", 50, 1, 100))),
+                    "POST" => CreateJoinLinkAsync(c, joinDirectory, null, "deployment-admin", adminKey: true),
+                    _ => NotFound(c),
                 }, console: true);
-                Map("/api/join-links/revoke", post, async c =>
+                ConsoleBody("/api/join-links/revoke", body =>
                 {
-                    using var body = await ReadBodyAsync(c, limit: 4096).ConfigureAwait(false);
-                    string org = Field(body, "org"), id = Field(body, "id");
-                    joinDirectory.RevokeJoinLink(org, "deployment-admin", id, adminKey: true);
-                    await AdminOk(c, "join-link-revoke " + id).ConfigureAwait(false);
-                }, console: true);
-                Map("/api/devices/control", post, async c =>
+                    string id = Field(body, "id");
+                    joinDirectory.RevokeJoinLink(Field(body, "org"), "deployment-admin", id, adminKey: true);
+                    return "join-link-revoke " + id;
+                });
+                ConsoleBody("/api/devices/control", body =>
                 {
-                    using var body = await ReadBodyAsync(c, limit: 4096).ConfigureAwait(false);
                     string device = Field(body, "device");
                     joinDirectory.SetDeviceControl(Field(body, "org"), "deployment-admin", device,
                         BoolField(body, "allow_control"), adminKey: true);
-                    await AdminOk(c, "device-control " + device).ConfigureAwait(false);
-                }, console: true);
+                    return "device-control " + device;
+                });
             }
             if (master.Organizations is EnterpriseDirectory leases)
             {
                 Map("/api/sessions", get, c => Json(c, new SessionsResponse(leases.ListAllSessions(
-                    int.TryParse(c.Request.Query["limit"], out int limit) ? Math.Clamp(limit, 1, 500) : 200))),
-                    console: true);
-                Map("/api/sessions/revoke", post, async c =>
+                    QueryInt(c, "limit", 200, 1, 500)))), console: true);
+                ConsoleBody("/api/sessions/revoke", body =>
                 {
-                    using JsonDocument body = await ReadBodyAsync(c, limit: 4096).ConfigureAwait(false);
                     string id = Field(body, "id");
                     leases.RevokeSessionAsDeploymentAdmin(id);
-                    master.NotifyResourcePolicyChanged();
-                    await AdminOk(c, "session-revoke " + id).ConfigureAwait(false);
-                }, console: true);
+                    return "session-revoke " + id;
+                }, notify: true);
             }
         }
         // Load balancers and container health checks probe this. It reports
@@ -518,6 +511,30 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
             string Org(HttpContext c) => Route(c, "orgId");
             int Limit(HttpContext c) => int.TryParse(c.Request.Query["limit"], out int n) ? Math.Clamp(n, 1, 100) : 50;
             int Offset(HttpContext c) => int.TryParse(c.Request.Query["offset"], out int n) ? Math.Clamp(n, 0, 100000) : 0;
+            void OrgCall(string suffix, string method, Action<HttpContext, string, string> apply, bool notify = false) =>
+                Map(root + suffix, method, c =>
+                {
+                    lock (account.Auth.Gate)
+                    {
+                        string org = Org(c), actor = Actor(c);
+                        apply(c, org, actor);
+                        if (notify) master.NotifyResourcePolicyChanged();
+                    }
+                    return Ok(c);
+                });
+            void OrgWrite(string suffix, string method, Action<HttpContext, JsonDocument, string, string> apply,
+                bool notify = false)
+                => Map(root + suffix, method, async c =>
+                {
+                    using var body = await ReadBodyAsync(c).ConfigureAwait(false);
+                    lock (account.Auth.Gate)
+                    {
+                        string org = Org(c), actor = Actor(c);
+                        apply(c, body, org, actor);
+                        if (notify) master.NotifyResourcePolicyChanged();
+                    }
+                    await Ok(c).ConfigureAwait(false);
+                });
             var bootstrap = Admin(async c =>
             {
                 using var body = await ReadBodyAsync(c).ConfigureAwait(false);
@@ -548,29 +565,16 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
             Map(root + "/groups", get, c => Json(c, orgs.Groups(Org(c), Actor(c), Limit(c), Offset(c))));
             Map(root + "/devices", get, c => Json(c, orgs.Devices(Org(c), Actor(c), Limit(c), Offset(c))));
             Map(root + "/audit", get, c => Json(c, orgs.Audit(Org(c), Actor(c), Limit(c), Offset(c))));
-            Map(root + "/members/{userId}/roles", put, async c =>
+            OrgWrite("/members/{userId}/roles", put, (c, body, org, actor) =>
             {
-                using var body = await ReadBodyAsync(c).ConfigureAwait(false);
                 string id = Route(c, "userId");
-                lock (account.Auth.Gate)
-                {
-                    string actor = Actor(c);
-                    account.Auth.ChangeMember(id, password, db => EnterpriseDirectory.SetRole(db, Org(c), actor, id, Field(body, "role")));
-                    master.NotifyResourcePolicyChanged();
-                }
-                await Ok(c).ConfigureAwait(false);
-            });
-            Map(root + "/members/{userId}/oidc", put, async c =>
+                account.Auth.ChangeMember(id, password, db => EnterpriseDirectory.SetRole(db, org, actor, id, Field(body, "role")));
+            }, notify: true);
+            OrgWrite("/members/{userId}/oidc", put, (c, body, org, actor) =>
             {
-                using var body = await ReadBodyAsync(c).ConfigureAwait(false);
+                if (account.Auth.Settings.Mode == "local") throw AccountAuth.Bad("OIDC is disabled");
                 string id = Route(c, "userId");
-                lock (account.Auth.Gate)
-                {
-                    if (account.Auth.Settings.Mode == "local") throw AccountAuth.Bad("OIDC is disabled");
-                    string actor = Actor(c);
-                    account.Auth.ChangeMember(id, password, db => EnterpriseDirectory.AssignSubject(db, Org(c), actor, id, Field(body, "subject")));
-                }
-                await Ok(c).ConfigureAwait(false);
+                account.Auth.ChangeMember(id, password, db => EnterpriseDirectory.AssignSubject(db, org, actor, id, Field(body, "subject")));
             });
             if (oidc is not null)
                 Map(root + "/members/invite", post, async c =>
@@ -605,61 +609,36 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
                 lock (account.Auth.Gate) group = orgs.CreateGroup(Org(c), Actor(c), OrganizationName(body));
                 await Json(c, group, 201).ConfigureAwait(false);
             });
-            Map(root + "/groups/{groupId}/members/{userId}", put, async c =>
+            OrgWrite("/groups/{groupId}/members/{userId}", put, (c, body, org, actor) =>
             {
-                using var body = await ReadBodyAsync(c).ConfigureAwait(false);
                 string state = Field(body, "state");
                 if (state is not ("add" or "remove"))
                     throw new AccountException(400, "bad_state", "Expected add or remove");
-                lock (account.Auth.Gate)
-                    orgs.SetGroupMember(Org(c), Actor(c), Route(c, "groupId"), Route(c, "userId"), state == "add");
-                master.NotifyResourcePolicyChanged();
-                await Ok(c).ConfigureAwait(false);
-            });
-            Map(root + "/devices/{deviceId}/policy", put, async c =>
-            {
-                using var body = await ReadBodyAsync(c).ConfigureAwait(false);
-                lock (account.Auth.Gate)
-                    orgs.SetDeviceAccess(Org(c), Actor(c), Field(body, "group"), Route(c, "deviceId"), Field(body, "permission"));
-                master.NotifyResourcePolicyChanged();
-                await Ok(c).ConfigureAwait(false);
-            });
+                orgs.SetGroupMember(org, actor, Route(c, "groupId"), Route(c, "userId"), state == "add");
+            }, notify: true);
+            OrgWrite("/devices/{deviceId}/policy", put, (c, body, org, actor) =>
+                orgs.SetDeviceAccess(org, actor, Field(body, "group"), Route(c, "deviceId"), Field(body, "permission")),
+                notify: true);
             Map(root + "/join-links", null, c => c.Request.Method switch
             {
                 "GET" => Json(c, orgs.JoinLinks(Org(c), Actor(c), Limit(c), Offset(c))),
                 "POST" => CreateJoinLinkAsync(c, orgs, Org(c), Actor(c)),
                 _ => NotFound(c),
             });
-            Map(root + "/join-links/{linkId}/revoke", post, c =>
-            {
-                lock (account.Auth.Gate) orgs.RevokeJoinLink(Org(c), Actor(c), Route(c, "linkId"));
-                return Ok(c);
-            });
-            Map(root + "/devices/{deviceId}/control", put, async c =>
-            {
-                using var body = await ReadBodyAsync(c).ConfigureAwait(false);
-                lock (account.Auth.Gate) orgs.SetDeviceControl(Org(c), Actor(c), Route(c, "deviceId"), BoolField(body, "allow_control"));
-                await Ok(c).ConfigureAwait(false);
-            });
+            OrgCall("/join-links/{linkId}/revoke", post,
+                (c, org, actor) => orgs.RevokeJoinLink(org, actor, Route(c, "linkId")));
+            OrgWrite("/devices/{deviceId}/control", put,
+                (c, body, org, actor) => orgs.SetDeviceControl(org, actor, Route(c, "deviceId"), BoolField(body, "allow_control")));
             Map(root + "/sessions", get, c => Json(c, orgs.ListSessions(Org(c), Actor(c), Limit(c), Offset(c))));
-            Map(root + "/sessions/{sessionId}/revoke", post, c =>
-            {
-                lock (account.Auth.Gate) orgs.RevokeSession(Org(c), Actor(c), Route(c, "sessionId"));
-                master.NotifyResourcePolicyChanged();
-                return Ok(c);
-            });
-            Map(root + "/devices/{deviceId}/revoke", post, c =>
+            OrgCall("/sessions/{sessionId}/revoke", post,
+                (c, org, actor) => orgs.RevokeSession(org, actor, Route(c, "sessionId")), notify: true);
+            OrgCall("/devices/{deviceId}/revoke", post, (c, org, actor) =>
             {
                 string device = Route(c, "deviceId");
-                lock (account.Auth.Gate)
-                {
-                    string actor = Actor(c);
-                    orgs.RequireDeviceAdmin(Org(c), actor, device);
-                    account.DeleteDevice(device);
-                    master.ForgetId(device);
-                    orgs.RecordActor(actor, "device_revoke", device, admin: true);
-                }
-                return Ok(c);
+                orgs.RequireDeviceAdmin(org, actor, device);
+                account.DeleteDevice(device);
+                master.ForgetId(device);
+                orgs.RecordActor(actor, "device_revoke", device, admin: true);
             });
         }
 
@@ -678,27 +657,17 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
                 var entry = account.Store.RecentAudit(AuditLog.MaxEvents).FirstOrDefault(Matches);
                 return entry == null ? NotFound(c) : Json(c, entry);
             }));
-            Map("/v1/admin/plans", null, Admin(async c =>
-            {
-                if (HttpMethods.IsGet(c.Request.Method))
+            MapGetOrPost("/v1/admin/plans",
+                c => Json(c, account.Plans.Snapshot()),
+                async c =>
                 {
-                    await Json(c, account.Plans.Snapshot());
-                    return;
-                }
-                if (!HttpMethods.IsPost(c.Request.Method))
-                {
-                    await Json(c, new ErrorResponse("method_not_allowed", "GET or POST required"), 405);
-                    return;
-                }
-                RequireAuthJson(c.Request.ContentType);
-                using var body = await ReadBodyAsync(c).ConfigureAwait(false);
-                var request = Parse<JsonObject>(body.RootElement);
-                string action = Field(body, "action");
-                if (action is not ("save" or "delete" or "rollback" or "assign" or "override" or "pause" or "resume" or "extend" or "bonus"))
-                    throw AccountAuth.Bad("Unknown plan action");
-                var result = ApplyPlan(c, account, request);
-                await Json(c, result);
-            }));
+                    RequireAuthJson(c.Request.ContentType);
+                    using var body = await ReadBodyAsync(c).ConfigureAwait(false);
+                    var request = Parse<JsonObject>(body.RootElement);
+                    if (Field(body, "action") is not ("save" or "delete" or "rollback" or "assign" or "override" or "pause" or "resume" or "extend" or "bonus"))
+                        throw AccountAuth.Bad("Unknown plan action");
+                    await Json(c, ApplyPlan(c, account, request));
+                }, Admin);
             Map("/v1/admin/resources", get, Admin(c =>
             {
                 string id = c.Request.Query["userId"].ToString();
@@ -776,55 +745,38 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
             {
                 bool get = HttpMethods.IsGet(c.Request.Method);
                 bool post = HttpMethods.IsPost(c.Request.Method) && account.Auth.Settings.Mode != "oidc";
-                if (!get && !post)
-                {
-                    return Json(c, new ErrorResponse("method_not_allowed", "请求方法不支持"), 405);
-                }
+                if (!get && !post) return MethodNotAllowed(c);
                 return Admin(inner => get
                     ? Json(inner, account.AdminSnapshot())
                     : CreateEnterpriseUserAsync(inner, account))(c);
             });
             Map("/v1/admin/stats", get, Admin(c => Json(c, account.Stats())));
-            Map("/v1/admin/billing/rates", null, Admin(async c =>
-            {
-                if (HttpMethods.IsGet(c.Request.Method))
+            MapGetOrPost("/v1/admin/billing/rates",
+                c => Json(c, account.Billing.GetConfig()),
+                async c =>
                 {
-                    await Json(c, account.Billing.GetConfig()).ConfigureAwait(false);
-                    return;
-                }
-                if (!HttpMethods.IsPost(c.Request.Method))
-                {
-                    await Json(c, new ErrorResponse("method_not_allowed", "GET or POST required"), 405).ConfigureAwait(false);
-                    return;
-                }
-                RequireAuthJson(c.Request.ContentType);
-                using var body = await ReadBodyAsync(c).ConfigureAwait(false);
-                var result = account.Billing.SetConfig(Parse<JsonObject>(body.RootElement));
-                Record(c, "admin", "admin", "billing-rates " + result["currency"]);
-                await Json(c, result).ConfigureAwait(false);
-            }));
-            Map("/v1/admin/billing/statements", null, Admin(async c =>
-            {
-                if (HttpMethods.IsGet(c.Request.Method))
+                    RequireAuthJson(c.Request.ContentType);
+                    using var body = await ReadBodyAsync(c).ConfigureAwait(false);
+                    var result = account.Billing.SetConfig(Parse<JsonObject>(body.RootElement));
+                    Record(c, "admin", "admin", "billing-rates " + result["currency"]);
+                    await Json(c, result).ConfigureAwait(false);
+                }, Admin);
+            MapGetOrPost("/v1/admin/billing/statements",
+                c =>
                 {
                     string? queryUser = c.Request.Query["userId"].ToString();
-                    await Json(c, account.Billing.ListStatements(string.IsNullOrEmpty(queryUser) ? null : queryUser,
-                        int.TryParse(c.Request.Query["limit"], out int limit) ? limit : 100)).ConfigureAwait(false);
-                    return;
-                }
-                if (!HttpMethods.IsPost(c.Request.Method))
+                    return Json(c, account.Billing.ListStatements(string.IsNullOrEmpty(queryUser) ? null : queryUser,
+                        int.TryParse(c.Request.Query["limit"], out int limit) ? limit : 100));
+                },
+                async c =>
                 {
-                    await Json(c, new ErrorResponse("method_not_allowed", "GET or POST required"), 405).ConfigureAwait(false);
-                    return;
-                }
-                RequireAuthJson(c.Request.ContentType);
-                using var body = await ReadBodyAsync(c).ConfigureAwait(false);
-                string userId = Field(body, "userId");
-                long start = LongField(body, "periodStart"), end = LongField(body, "periodEnd");
-                var result = account.Billing.GenerateStatement(userId, start, end);
-                Record(c, "admin", "admin", "billing-statement " + result["id"]);
-                await Json(c, result).ConfigureAwait(false);
-            }));
+                    RequireAuthJson(c.Request.ContentType);
+                    using var body = await ReadBodyAsync(c).ConfigureAwait(false);
+                    string userId = Field(body, "userId");
+                    var result = account.Billing.GenerateStatement(userId, LongField(body, "periodStart"), LongField(body, "periodEnd"));
+                    Record(c, "admin", "admin", "billing-statement " + result["id"]);
+                    await Json(c, result).ConfigureAwait(false);
+                }, Admin);
             Map("/v1/admin/billing/statements/{statementId}/settle", post, Admin(async c =>
             {
                 RequireAuthJson(c.Request.ContentType);
@@ -1251,33 +1203,30 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
     private static JsonObject PublicResourceUsage(AccountService account, string userId, string? deviceId = null)
     {
         JsonObject snapshot = account.Resources.Snapshot(userId);
-        var sessions = new JsonArray();
-        if (snapshot["sessions"] is JsonArray active)
-            foreach (JsonObject session in active.OfType<JsonObject>())
-                if (deviceId is null || session["device"]?.GetValue<string>() == deviceId)
-                    sessions.Add(new JsonObject());
-
-        var usage = new JsonArray();
-        if (snapshot["usage"] is JsonArray rows)
+        static JsonArray Rows(JsonNode? source, string? device, params string[] keys)
+        {
+            var output = new JsonArray();
+            if (source is not JsonArray rows) return output;
             foreach (JsonObject row in rows.OfType<JsonObject>())
             {
-                var total = new JsonObject();
-                foreach (string key in new[] { "date", "seconds", "relayBytes", "reservedBytes" })
-                    total[key] = row[key]?.DeepClone();
-                usage.Add(total);
+                if (device is not null && row["device"]?.GetValue<string>() != device) continue;
+                if (keys.Length == 0)
+                {
+                    output.Add(new JsonObject());
+                    continue;
+                }
+                var item = new JsonObject();
+                foreach (string key in keys) item[key] = row[key]?.DeepClone();
+                output.Add(item);
             }
-
-        var deliveries = new JsonArray();
-        if (snapshot["deliveries"] is JsonArray states)
-            foreach (JsonObject state in states.OfType<JsonObject>())
-            {
-                if (deviceId is not null && state["device"]?.GetValue<string>() != deviceId) continue;
-                var delivery = new JsonObject();
-                foreach (string key in new[] { "status", "sent", "acknowledged" })
-                    delivery[key] = state[key]?.DeepClone();
-                deliveries.Add(delivery);
-            }
-        return new JsonObject { ["sessions"] = sessions, ["usage"] = usage, ["deliveries"] = deliveries };
+            return output;
+        }
+        return new JsonObject
+        {
+            ["sessions"] = Rows(snapshot["sessions"], deviceId),
+            ["usage"] = Rows(snapshot["usage"], null, "date", "seconds", "relayBytes", "reservedBytes"),
+            ["deliveries"] = Rows(snapshot["deliveries"], deviceId, "status", "sent", "acknowledged"),
+        };
     }
 
     private static readonly JsonSerializerOptions SocketJson = new(JsonSerializerDefaults.Web);
@@ -1293,7 +1242,7 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
         }
         if (!HttpMethods.IsGet(context.Request.Method))
         {
-            await Json(context, new ErrorResponse("method_not_allowed", "请求方法不支持"), 405).ConfigureAwait(false);
+            await MethodNotAllowed(context).ConfigureAwait(false);
             return;
         }
         if (!context.WebSockets.IsWebSocketRequest)
@@ -1415,9 +1364,7 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
     private bool AdminSocketAllowed(HttpContext context, out string? selectedProtocol)
     {
         selectedProtocol = null;
-        string key = BearerToken(context);
-        if (key.Length == 0)
-            key = context.Request.Headers["X-Admin-Key"].ToString();
+        string key = AdminKey(context);
         bool protocolOffered = false;
         if (key.Length == 0)
         {
@@ -1433,15 +1380,20 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
         if (_config.AdminKey.Length == 0)
         {
             if (!HttpAudit.RemoteIsLoopback(HttpAudit.RequestHost(context, _config.TrustedProxies))) return false;
-            if (protocolOffered) selectedProtocol = SocketProtocol;
-            return true;
         }
-        if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(key),
-                Encoding.UTF8.GetBytes(_config.AdminKey)))
-            return false;
+        else if (!AdminKeyMatches(key)) return false;
         if (protocolOffered) selectedProtocol = SocketProtocol;
         return true;
     }
+
+    private string AdminKey(HttpContext context)
+    {
+        string key = BearerToken(context);
+        return key.Length > 0 ? key : context.Request.Headers["X-Admin-Key"].ToString();
+    }
+
+    private bool AdminKeyMatches(string key) =>
+        CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(key), Encoding.UTF8.GetBytes(_config.AdminKey));
 
     private static string DecodeSocketKey(string encoded)
     {
@@ -1465,19 +1417,12 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
                string.Equals(uri.Authority, context.Request.Host.Value, StringComparison.OrdinalIgnoreCase);
     }
 
-    private bool AdminAllowed(HttpContext context)
-    {
-        if (_config.AdminKey.Length == 0)
-        {
-            return HttpAudit.RemoteIsLoopback(HttpAudit.RequestHost(context, _config.TrustedProxies));
-        }
-        string key = BearerToken(context);
-        if (key.Length == 0)
-        {
-            key = context.Request.Headers["X-Admin-Key"].ToString();
-        }
-        return CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(key), Encoding.UTF8.GetBytes(_config.AdminKey));
-    }
+    private bool AdminAllowed(HttpContext context) => _config.AdminKey.Length == 0
+        ? HttpAudit.RemoteIsLoopback(HttpAudit.RequestHost(context, _config.TrustedProxies))
+        : AdminKeyMatches(AdminKey(context));
+
+    private static Task MethodNotAllowed(HttpContext context, string message = "请求方法不支持") =>
+        Json(context, new ErrorResponse("method_not_allowed", message), 405);
 
     private static T Parse<T>(JsonElement value) where T : class
     {
@@ -1563,7 +1508,7 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
         }
     }
 
-    private async Task CreateJoinLinkAsync(HttpContext context, EnterpriseDirectory orgs, string org, string actor,
+    private async Task CreateJoinLinkAsync(HttpContext context, EnterpriseDirectory orgs, string? org, string actor,
         bool adminKey = false)
     {
         if (_config.PublicOrigin.Length == 0)
@@ -1572,6 +1517,7 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
                 "Set --public-origin on the master before issuing registration links");
         }
         using JsonDocument body = await ReadBodyAsync(context).ConfigureAwait(false);
+        org ??= Field(body, "org");
         JoinLinkIssue issue;
         var account = master.Account!;
         lock (account.Auth.Gate)
@@ -1616,6 +1562,9 @@ public sealed class AdminServer(Master master, bool publicListener = false, Oidc
         body.RootElement.TryGetProperty(key, out JsonElement value) && value.ValueKind == JsonValueKind.True;
 
     private static string Route(HttpContext context, string key) => context.Request.RouteValues[key] as string ?? "";
+
+    private static int QueryInt(HttpContext context, string key, int fallback, int min, int max) =>
+        int.TryParse(context.Request.Query[key], out int value) ? Math.Clamp(value, min, max) : fallback;
 
     private static string Field(JsonDocument body, string key) =>
         body.RootElement.TryGetProperty(key, out JsonElement value) && value.ValueKind == JsonValueKind.String

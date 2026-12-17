@@ -5,14 +5,6 @@
 // The ed25519 key is stored as a raw 32-byte seed in account.ed25519. Users,
 // sessions, devices and revocation cutoffs live in the master database.
 
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
-using System.Text.Json.Nodes;
-using System.Text.Json.Serialization;
-using System.Text.RegularExpressions;
-using Org.BouncyCastle.Crypto.Parameters;
-using Org.BouncyCastle.Crypto.Signers;
 
 namespace Remoteflash.Master;
 
@@ -54,6 +46,8 @@ public sealed class AccountUser
     [JsonPropertyName("plan")] public string Plan { get; set; } = "";
     [JsonPropertyName("created_at")] public long CreatedAt { get; set; }
     [JsonPropertyName("status")] public string Status { get; set; } = "active";
+
+    internal AccountUser Copy() => (AccountUser)MemberwiseClone();
 }
 
 public sealed class AccountSession
@@ -179,17 +173,7 @@ public sealed partial class AccountService
         Plans = new PlanService(store, _data, _gate);
         Resources = new ResourceService(this);
         Billing = new BillingService(this);
-        if (PruneLocked())
-        {
-            try
-            {
-                SaveLocked();
-            }
-            catch (Exception error)
-            {
-                Log.Error("cannot prune account data", ("error", error.Message));
-            }
-        }
+        PruneAndSave();
         Log.Info("loaded account users", ("count", _data.Users.Count), ("database", store.Path));
     }
 
@@ -217,10 +201,7 @@ public sealed partial class AccountService
         {
             seed = File.ReadAllBytes(seedPath);
         }
-        catch (FileNotFoundException)
-        {
-        }
-        catch (DirectoryNotFoundException)
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
         {
         }
         if (seed is null)
@@ -275,10 +256,7 @@ public sealed partial class AccountService
         {
             File.SetUnixFileMode(path, (UnixFileMode)mode);
         }
-        catch (IOException)
-        {
-        }
-        catch (UnauthorizedAccessException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
         }
     }
@@ -286,6 +264,19 @@ public sealed partial class AccountService
     private void SaveLocked()
     {
         _store.SaveAccount(_data);
+    }
+
+    private void SaveOrUndo(Action undo)
+    {
+        try { SaveLocked(); }
+        catch { undo(); throw; }
+    }
+
+    private void PruneAndSave()
+    {
+        if (!PruneLocked()) return;
+        try { SaveLocked(); }
+        catch (Exception error) { Log.Error("cannot prune account data", ("error", error.Message)); }
     }
 
     private static long Now() => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -478,15 +469,7 @@ public sealed partial class AccountService
             if (!_data.Users.TryGetValue(userId, out var user) || user.Status != "active")
                 throw new AccountException(403, "forbidden", "No active organization membership");
             string token = IssueSessionLocked(user.Id);
-            try
-            {
-                SaveLocked();
-            }
-            catch
-            {
-                _data.Sessions.Remove(Sha256Hex(token));
-                throw;
-            }
+            SaveOrUndo(() => _data.Sessions.Remove(Sha256Hex(token)));
             return (Clone(user), token);
         }
     }
@@ -565,15 +548,7 @@ public sealed partial class AccountService
                 CreatedAt = now,
                 LastSeen = now,
             };
-            try
-            {
-                SaveLocked();
-            }
-            catch
-            {
-                _data.Devices.Remove(deviceId);
-                throw;
-            }
+            SaveOrUndo(() => _data.Devices.Remove(deviceId));
             byte[] cert = MakeDeviceCert(deviceId, hostKey, tenantId);
             return new AccountClaim
             {
@@ -597,9 +572,7 @@ public sealed partial class AccountService
         lock (_gate)
         {
             if (!_data.Devices.TryGetValue(deviceId, out AccountDevice? device) ||
-                device.RefreshHash != Sha256Hex(refresh) ||
-                hostKey.Length != device.HostKey.Length ||
-                !CryptographicOperations.FixedTimeEquals(hostKey, device.HostKey))
+                !CredentialMatches(device, refresh, hostKey))
             {
                 throw new AccountException(401, "bad_device_credential", "设备凭据无效");
             }
@@ -630,14 +603,16 @@ public sealed partial class AccountService
     /// policy endpoint uses it so a computer can read its policy while nobody
     /// is signed in.
     /// </summary>
+    private static bool CredentialMatches(AccountDevice device, string refresh, byte[] hostKey) =>
+        device.RefreshHash == Sha256Hex(refresh) && hostKey.Length == device.HostKey.Length &&
+        CryptographicOperations.FixedTimeEquals(hostKey, device.HostKey);
+
     public bool DeviceCredentialValid(string deviceId, string refresh, byte[] hostKey)
     {
         lock (_gate)
         {
             return _data.Devices.TryGetValue(deviceId, out AccountDevice? device) &&
-                   device.RefreshHash == Sha256Hex(refresh) &&
-                   hostKey.Length == device.HostKey.Length &&
-                   CryptographicOperations.FixedTimeEquals(hostKey, device.HostKey) &&
+                   CredentialMatches(device, refresh, hostKey) &&
                    _data.Users.TryGetValue(device.UserId, out var owner) && owner.Status == "active" &&
                    _store.EnterpriseTransaction(db => EnterpriseDirectory.OrganizationFor(db, owner.Id) != null);
         }
@@ -792,41 +767,26 @@ public sealed partial class AccountService
     }
 
     /// <summary>Admin deletion: removes any device by id.</summary>
-    public void DeleteDevice(string deviceId)
-    {
-        lock (_gate)
-        {
-            if (!_data.Devices.ContainsKey(deviceId))
-            {
-                throw new AccountException(404, "not_found", "设备不存在");
-            }
-            DeleteDeviceLocked(deviceId);
-        }
-    }
+    public void DeleteDevice(string deviceId) => DeleteDeviceWhere(deviceId, _ => true, required: true);
 
     /// <summary>Owner deletion from the client.</summary>
-    public void DeleteDeviceForOwner(string userId, string deviceId)
-    {
-        lock (_gate)
-        {
-            if (!_data.Devices.TryGetValue(deviceId, out AccountDevice? device) || device.UserId != userId)
-            {
-                throw new AccountException(404, "not_found", "设备不存在");
-            }
-            DeleteDeviceLocked(deviceId);
-        }
-    }
+    public void DeleteDeviceForOwner(string userId, string deviceId) =>
+        DeleteDeviceWhere(deviceId, device => device.UserId == userId, required: true);
 
     /// <summary>
     /// Admin cleanup used by --forget-id. Returns false when the device was
     /// already absent so the caller can fall back to the relay binding.
     /// </summary>
-    public bool TryDeleteDevice(string deviceId)
+    public bool TryDeleteDevice(string deviceId) =>
+        DeleteDeviceWhere(deviceId, _ => true, required: false);
+
+    private bool DeleteDeviceWhere(string deviceId, Func<AccountDevice, bool> match, bool required)
     {
         lock (_gate)
         {
-            if (!_data.Devices.ContainsKey(deviceId))
+            if (!_data.Devices.TryGetValue(deviceId, out AccountDevice? device) || !match(device))
             {
+                if (required) throw new AccountException(404, "not_found", "设备不存在");
                 return false;
             }
             DeleteDeviceLocked(deviceId);
@@ -927,20 +887,7 @@ public sealed partial class AccountService
     /// </summary>
     public void Prune()
     {
-        lock (_gate)
-        {
-            if (PruneLocked())
-            {
-                try
-                {
-                    SaveLocked();
-                }
-                catch (Exception error)
-                {
-                    Log.Error("cannot prune account data", ("error", error.Message));
-                }
-            }
-        }
+        lock (_gate) PruneAndSave();
     }
 
     private bool PruneLocked()
@@ -989,17 +936,13 @@ public sealed partial class AccountService
         return builder.ToString();
     }
 
-    private AccountUser Clone(AccountUser user) => new()
+    private AccountUser Clone(AccountUser user)
     {
-        AuthRevision = user.AuthRevision,
-        Id = user.Id,
-        Email = user.Email,
-        PasswordSalt = (byte[])user.PasswordSalt.Clone(),
-        PasswordHash = (byte[])user.PasswordHash.Clone(),
-        PasswordIterations = user.PasswordIterations,
-        TenantId = (byte[])user.TenantId.Clone(),
-        Plan = Plans.EffectiveId(user.Id),
-        CreatedAt = user.CreatedAt,
-        Status = user.Status,
-    };
+        var copy = user.Copy();
+        copy.PasswordSalt = (byte[])user.PasswordSalt.Clone();
+        copy.PasswordHash = (byte[])user.PasswordHash.Clone();
+        copy.TenantId = (byte[])user.TenantId.Clone();
+        copy.Plan = Plans.EffectiveId(user.Id);
+        return copy;
+    }
 }

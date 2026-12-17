@@ -1,10 +1,3 @@
-using System.Buffers.Binary;
-using System.ComponentModel;
-using System.Diagnostics;
-using System.Globalization;
-using System.Runtime.InteropServices;
-using System.Text;
-using RemoteFlash.Native;
 
 namespace RemoteFlash.App.Services;
 
@@ -98,7 +91,6 @@ public sealed class HostManager : IDisposable
 
     private void BeginShareEpochLocked() => ++_shareEpoch;
 
-    public bool Running => _running;
     public string? LastError { get; private set; }
 
     public bool Available => ResolveExecutable() is not null || ServiceInstalled;
@@ -799,20 +791,7 @@ public sealed class HostManager : IDisposable
                 if (_service is null || serviceConnection != _serviceConnectionId ||
                     !ReferenceEquals(source, _service))
                     return;
-
-                if (name == "incoming")
-                {
-                    if (IncomingSession.TryParseSnapshot(value, out var sessions))
-                        SetIncomingSessions(sessions);
-                }
-                else if (name == "service")
-                {
-                    HandleServiceEvent(value);
-                }
-                else
-                {
-                    HostEvent?.Invoke(name, value);
-                }
+                DispatchLineLocked(name, value);
             }
             return;
         }
@@ -836,6 +815,19 @@ public sealed class HostManager : IDisposable
         {
             HostEvent?.Invoke(name, value);
         }
+    }
+
+    private void DispatchLineLocked(string name, string value)
+    {
+        if (name == "incoming")
+        {
+            if (IncomingSession.TryParseSnapshot(value, out var sessions))
+                SetIncomingSessions(sessions);
+        }
+        else if (name == "service")
+            HandleServiceEvent(value);
+        else
+            HostEvent?.Invoke(name, value);
     }
 
     private void SetIncomingSessions(IReadOnlyList<IncomingSession> sessions)
@@ -1001,10 +993,7 @@ public sealed class HostManager : IDisposable
         {
             File.Delete(path);
         }
-        catch (IOException)
-        {
-        }
-        catch (UnauthorizedAccessException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
         }
     }
@@ -1229,10 +1218,7 @@ public sealed class HostManager : IDisposable
             process.StandardInput.WriteLine(line);
             process.StandardInput.Flush();
         }
-        catch (IOException)
-        {
-        }
-        catch (InvalidOperationException)
+        catch (Exception error) when (error is IOException or InvalidOperationException)
         {
         }
     }

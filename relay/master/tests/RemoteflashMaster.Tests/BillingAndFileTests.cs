@@ -281,6 +281,39 @@ public sealed class BillingAndFileTests
     });
 
     [Fact]
+    public void BillingConfigParsingPreservesEmptyNullAndMalformedRows() => Databases.Each(open =>
+    {
+        using var dir = new TempDirectory();
+        using var store = open("billing-config-parse");
+        var account = new AccountService(dir.Root, store) { Iterations = 1000 };
+        var orgs = new EnterpriseDirectory(store);
+        string user = AdminServer.ProvisionEnterpriseUser(account, "billing-config-parse", "parse@example.com",
+            "password123", "member", "", "").User.Id;
+        void Set(string json) => store.EnterpriseTransaction(db =>
+        {
+            var row = db.BillingConfigs.SingleOrDefault();
+            if (row is null) db.BillingConfigs.Add(new BillingConfigRow { Singleton = true, Json = json });
+            else row.Json = json;
+            return true;
+        });
+        long now = (long)Protocol.NowSeconds(), today = now / 86400;
+        long start = today * 86400, end = (today + 1) * 86400;
+        account.Billing.Clock = () => (today + 2) * 86400;
+
+        Assert.False(account.Billing.GetConfig()["configured"]!.GetValue<bool>());
+        Set("");
+        Assert.False(account.Billing.GetConfig()["configured"]!.GetValue<bool>());
+        Set("null");
+        JsonObject parsedNull = account.Billing.GetConfig();
+        Assert.True(parsedNull["configured"]!.GetValue<bool>());
+        Assert.Null(parsedNull["currency"]);
+        Assert.Throws<AccountException>(() => account.Billing.GenerateStatement(user, start, end));
+        Set("{bad");
+        Assert.ThrowsAny<System.Text.Json.JsonException>(() => account.Billing.GetConfig());
+        Assert.Throws<AccountException>(() => account.Billing.GenerateStatement(user, start, end));
+    });
+
+    [Fact]
     public void FileBatchReportWireLayoutIsSignedAndFixed()
     {
         Assert.Equal(120, Wire.FileBatchReportSize);
@@ -499,6 +532,8 @@ public sealed class BillingAndFileTests
         var trends = AdminTrends.Build(store, 7);
         var buckets = trends["buckets"]!.AsArray();
         Assert.Equal(7, buckets.Count);
+        Assert.Equal(30, AdminTrends.Build(store, 0)["days"]!.GetValue<int>());
+        Assert.Equal(30, AdminTrends.Build(store, -5)["days"]!.GetValue<int>());
         var yesterdayBucket = buckets.Single(b => b!["dayStart"]!.GetValue<long>() == yesterday)!;
         Assert.Equal(1, yesterdayBucket["newUsers"]!.GetValue<long>());
         Assert.Equal(1, yesterdayBucket["users"]!.GetValue<long>());

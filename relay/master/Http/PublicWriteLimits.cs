@@ -1,5 +1,3 @@
-using System.Net;
-using Microsoft.AspNetCore.Http;
 
 namespace Remoteflash.Master.Http;
 

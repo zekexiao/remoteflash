@@ -46,22 +46,13 @@
     <SolidColorBrush x:Key="RadioButtonCheckGlyphStrokePressed" Color="{DynamicResource MonoAccentForegroundColor}" />
     <SolidColorBrush x:Key="RadioButtonCheckGlyphStrokeDisabled" Color="{DynamicResource MonoAccentForegroundColor}" />
   </Styles.Resources>
-  <Style Selector="CheckBox">
+  <Style Selector="CheckBox, RadioButton">
     <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
   </Style>
-  <Style Selector="RadioButton">
+  <Style Selector="CheckBox /template/ ContentPresenter#PART_ContentPresenter, RadioButton /template/ ContentPresenter#PART_ContentPresenter">
     <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
   </Style>
-  <Style Selector="CheckBox /template/ ContentPresenter#PART_ContentPresenter">
-    <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
-  </Style>
-  <Style Selector="RadioButton /template/ ContentPresenter#PART_ContentPresenter">
-    <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
-  </Style>
-  <Style Selector="CheckBox:disabled /template/ ContentPresenter#PART_ContentPresenter">
-    <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
-  </Style>
-  <Style Selector="RadioButton:disabled /template/ ContentPresenter#PART_ContentPresenter">
+  <Style Selector="CheckBox:disabled /template/ ContentPresenter#PART_ContentPresenter, RadioButton:disabled /template/ ContentPresenter#PART_ContentPresenter">
     <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
   </Style>
   <!-- Component styles only. Colours come from the semantic brushes in App.axaml
@@ -111,12 +102,7 @@
     <Setter Property="Foreground" Value="{DynamicResource MutedTextBrush}" />
   </Style>
 
-  <Style Selector="TextBlock.muted">
-    <Setter Property="FontSize" Value="12" />
-    <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}" />
-  </Style>
-
-  <Style Selector="TextBlock.secondary">
+  <Style Selector="TextBlock.muted, TextBlock.secondary">
     <Setter Property="FontSize" Value="12" />
     <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}" />
   </Style>
@@ -313,12 +299,6 @@
     <Setter Property="BorderThickness" Value="1,0,0,0" />
   </Style>
 
-  <!-- With the detail pane open the row keeps only its primary Connect action;
-       share, remove and password actions are in the pane. -->
-  <Style Selector="Grid.detailOpen StackPanel.rowSecondary">
-    <Setter Property="IsVisible" Value="False" />
-  </Style>
-
   <Style Selector="Border.pill">
     <Setter Property="Background" Value="{DynamicResource ControlFillBrush}" />
     <Setter Property="CornerRadius" Value="{DynamicResource ItemRadius}" />
@@ -328,10 +308,6 @@
 
   <Style Selector="Border.pillAccent">
     <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
-  </Style>
-
-  <Style Selector="Border.pillSuccess">
-    <Setter Property="Background" Value="{DynamicResource SuccessSoftBrush}" />
   </Style>
 
   <Style Selector="Border.tile">
@@ -825,14 +801,6 @@
     <Setter Property="CornerRadius" Value="0" />
   </Style>
 
-  <Style Selector="ToggleButton.fold.foldFirst /template/ ContentPresenter#PART_ContentPresenter">
-    <Setter Property="CornerRadius" Value="11,11,0,0" />
-  </Style>
-
-  <Style Selector="ToggleButton.fold.foldLast:not(:checked) /template/ ContentPresenter#PART_ContentPresenter">
-    <Setter Property="CornerRadius" Value="0,0,11,11" />
-  </Style>
-
   <Style Selector="ToggleButton.fold:pointerover /template/ ContentPresenter#PART_ContentPresenter">
     <Setter Property="Background" Value="{DynamicResource ControlHoverBrush}" />
   </Style>
@@ -880,7 +848,7 @@
   <!-- Session chrome: quiet chips that never compete with the picture. The
        session page runs inside a dark ThemeVariantScope and always uses the
        session brushes, whatever the app appearance is. -->
-  <Style Selector="Button.chrome">
+  <Style Selector="Button.chrome, Button.chromeDanger">
     <Setter Property="Background" Value="{DynamicResource SessionChipBrush}" />
     <Setter Property="BorderBrush" Value="Transparent" />
     <Setter Property="BorderThickness" Value="0" />
@@ -889,6 +857,9 @@
     <Setter Property="MinHeight" Value="26" />
     <Setter Property="Padding" Value="10,0" />
     <Setter Property="FontSize" Value="12" />
+  </Style>
+
+  <Style Selector="Button.chrome">
     <Setter Property="Foreground" Value="{DynamicResource SessionTextBrush}" />
   </Style>
 
@@ -951,14 +922,6 @@
   </Style>
 
   <Style Selector="Button.chromeDanger">
-    <Setter Property="Background" Value="{DynamicResource SessionChipBrush}" />
-    <Setter Property="BorderBrush" Value="Transparent" />
-    <Setter Property="BorderThickness" Value="0" />
-    <Setter Property="CornerRadius" Value="{DynamicResource ItemRadius}" />
-    <Setter Property="Height" Value="26" />
-    <Setter Property="MinHeight" Value="26" />
-    <Setter Property="Padding" Value="10,0" />
-    <Setter Property="FontSize" Value="12" />
     <Setter Property="Foreground" Value="{DynamicResource SessionDangerBrush}" />
   </Style>
 

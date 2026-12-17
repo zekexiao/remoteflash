@@ -103,12 +103,6 @@ public:
         updateScore();
     }
 
-    void clearMediaLoss() {
-        mediaValid_ = false;
-        mediaLoss_ = 0;
-        updateScore();
-    }
-
     uint64_t srttUs() const { return srttUs_; }
     uint64_t jitterUs() const { return rttVarUs_; }
     uint32_t pingLossPermille() const { return static_cast<uint32_t>(loss_); }

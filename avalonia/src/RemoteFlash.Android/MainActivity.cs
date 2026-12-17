@@ -1,13 +1,10 @@
 using Android.App;
-using Android.Content;
 using Android.Content.PM;
 using Android.Media;
 using Android.Net;
 using Android.OS;
-using Android.Views;
 using Android.Views.InputMethods;
 using Avalonia.Android;
-using RemoteFlash.App.Services;
 using RemoteFlash.App.ViewModels;
 using RfApp = RemoteFlash.App.App;
 

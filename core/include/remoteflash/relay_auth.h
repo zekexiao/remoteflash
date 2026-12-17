@@ -29,8 +29,7 @@ inline bool authTimestampFresh(uint64_t ts, uint64_t now = authNowSec()) {
 
 inline size_t writeAuthHeader(uint8_t* out, AuthMode mode, uint64_t timestamp, uint16_t payloadLen) {
     out[0] = static_cast<uint8_t>(mode);
-    for (int i = 0; i < 8; ++i)
-        out[1 + i] = static_cast<uint8_t>(timestamp >> (8 * i));
+    writeLe64(out + 1, timestamp);
     out[9] = static_cast<uint8_t>(payloadLen & 0xff);
     out[10] = static_cast<uint8_t>(payloadLen >> 8);
     return kAuthHeaderSize;
@@ -104,9 +103,7 @@ inline bool verifyAuth(const uint8_t* msg, size_t size, size_t baseLen, std::str
         return false;
 
     const auto mode = static_cast<AuthMode>(msg[baseLen]);
-    uint64_t ts = 0;
-    for (int i = 0; i < 8; ++i)
-        ts |= static_cast<uint64_t>(msg[baseLen + 1 + i]) << (8 * i);
+    const uint64_t ts = readLe64(msg + baseLen + 1);
     const size_t payloadLen = static_cast<size_t>(msg[baseLen + 9]) | (static_cast<size_t>(msg[baseLen + 10]) << 8);
     if (size != baseLen + kAuthHeaderSize + payloadLen + (mode == AuthMode::AccessKey ? kAccessKeyMacSize : 0))
         return false;

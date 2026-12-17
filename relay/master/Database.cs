@@ -15,7 +15,9 @@
 // SequenceEqual. The tables are small (one row per device, per lease), so the
 // extra round trip costs nothing.
 
-using Microsoft.EntityFrameworkCore;
+
+using System.Linq.Expressions;
+using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 namespace Remoteflash.Master;
 
@@ -76,341 +78,123 @@ public sealed class MasterDbContext(DbContextOptions<MasterDbContext> options) :
             entity.IndexerProperty<int?>("status");
             entity.HasKey("device");
         });
-        builder.Entity<PlanEntry>(entity =>
-        {
-            entity.ToTable("plan_entries");
-            entity.HasKey(row => row.Key);
-            entity.Property(row => row.Key).HasColumnName("entry_key");
-            entity.Property(row => row.Value).HasColumnName("entry_value");
-        });
-        builder.Entity<AuthEntry>(entity =>
-        {
-            entity.ToTable("auth_entries");
-            entity.HasKey(row => row.Key);
-            entity.Property(row => row.Key).HasColumnName("entry_key");
-            entity.Property(row => row.Value).HasColumnName("entry_value");
-            entity.Property(row => row.Expires).HasColumnName("expires");
-        });
-        builder.Entity<DeploymentRow>(entity =>
-        {
-            entity.ToTable("remoteflash_deployment", table => table.HasCheckConstraint("deployment_singleton", "singleton"));
-            entity.HasKey(row => row.Singleton);
-            entity.Property(row => row.Singleton).HasColumnName("singleton");
-            entity.Property(row => row.Deployment).HasColumnName("deployment");
-            entity.Property(row => row.SchemaVersion).HasColumnName("version");
-        });
+        Table<PlanEntry>(builder, "plan_entries", row => row.Key);
+        Table<AuthEntry>(builder, "auth_entries", row => row.Key);
+        Table<DeploymentRow>(builder, "remoteflash_deployment", row => row.Singleton,
+            "deployment_singleton", "singleton");
+        Table<HostBindingRow>(builder, "host_bindings", row => row.Id);
+        Table<ForwarderDrainRow>(builder, "forwarder_drains", row => row.Endpoint);
+        Table<UserRow>(builder, "account_users", row => row.Id)
+            .HasIndex(row => row.Email).IsUnique().HasDatabaseName("account_users_email");
+        Table<SessionRow>(builder, "account_sessions", row => row.TokenHash)
+            .HasIndex(row => row.UserId).HasDatabaseName("account_sessions_user");
+        Table<DeviceRow>(builder, "account_devices", row => row.DeviceId)
+            .HasIndex(row => row.UserId).HasDatabaseName("account_devices_user");
+        Table<RevocationRow>(builder, "account_revocations", row => new { row.Kind, row.Key });
+        Table<AuditEventRow>(builder, "audit_events", row => row.Id).Property(row => row.Id).ValueGeneratedOnAdd();
+        Table<IdentityProviderRow>(builder, "enterprise_identity_provider", row => row.Singleton,
+            "identity_provider_singleton", "singleton");
+        Table<OrganizationRow>(builder, "enterprise_organizations", row => row.Id);
+        var members = Table<MemberRow>(builder, "enterprise_members", row => new { row.Org, row.Member },
+            "enterprise_members_role", "role IN ('admin', 'member')");
+        // An account belongs to exactly one organization, and one identity
+        // provider subject belongs to at most one account.
+        members.HasIndex(row => row.Member).IsUnique().HasDatabaseName("enterprise_members_member");
+        members.HasIndex(row => row.OidcSubject).IsUnique().HasDatabaseName("enterprise_subject_unique");
+        members.HasOne<OrganizationRow>().WithMany().HasForeignKey(row => row.Org).OnDelete(DeleteBehavior.Restrict);
+        Table<GroupRow>(builder, "enterprise_groups", row => new { row.Org, row.Id })
+            .HasOne<OrganizationRow>().WithMany().HasForeignKey(row => row.Org).OnDelete(DeleteBehavior.Restrict);
+        var groupMembers = Table<GroupMemberRow>(builder, "enterprise_group_members",
+            row => new { row.Org, row.GroupId, row.Member });
+        groupMembers.HasOne<GroupRow>().WithMany().HasForeignKey(row => new { row.Org, row.GroupId })
+            .HasPrincipalKey(group => new { group.Org, group.Id }).OnDelete(DeleteBehavior.Cascade);
+        groupMembers.HasOne<MemberRow>().WithMany().HasForeignKey(row => new { row.Org, row.Member })
+            .HasPrincipalKey(member => new { member.Org, member.Member }).OnDelete(DeleteBehavior.Cascade);
+        Table<DeviceAccessRow>(builder, "enterprise_device_access", row => new { row.Org, row.GroupId, row.Device },
+            "enterprise_device_access_permission", "permission IN ('view', 'control')")
+            .HasOne<GroupRow>().WithMany().HasForeignKey(row => new { row.Org, row.GroupId })
+            .HasPrincipalKey(group => new { group.Org, group.Id }).OnDelete(DeleteBehavior.Cascade);
+        Table<OrganizationAuditRow>(builder, "enterprise_audit", row => row.Id).Property(row => row.Id).ValueGeneratedOnAdd();
+        builder.Entity<OrganizationAuditRow>().HasIndex(row => new { row.Org, row.Id }).IsDescending(false, true)
+            .HasDatabaseName("enterprise_audit_org");
+        builder.Entity<OrganizationAuditRow>().HasOne<OrganizationRow>().WithMany()
+            .HasForeignKey(row => row.Org).OnDelete(DeleteBehavior.Restrict);
+        var leases = Table<SessionLeaseRow>(builder, "enterprise_session_leases", row => row.Id);
+        leases.HasIndex(row => row.Expires).HasDatabaseName("enterprise_session_leases_expiry");
+        leases.HasOne<OrganizationRow>().WithMany().HasForeignKey(row => row.Org).OnDelete(DeleteBehavior.Restrict);
+        var links = Table<JoinLinkRow>(builder, "enterprise_join_links", row => row.Id);
+        links.HasIndex(row => row.TokenHash).IsUnique().HasDatabaseName("enterprise_join_links_token");
+        links.HasIndex(row => new { row.Org, row.Created }).IsDescending(false, true)
+            .HasDatabaseName("enterprise_join_links_org");
+        links.HasOne<OrganizationRow>().WithMany().HasForeignKey(row => row.Org).OnDelete(DeleteBehavior.Restrict);
+        Table<DeviceControlRow>(builder, "enterprise_device_control", row => row.Device)
+            .HasOne<OrganizationRow>().WithMany().HasForeignKey(row => row.Org).OnDelete(DeleteBehavior.Restrict);
+        Table<LeaderLeaseRow>(builder, "rf_leader_lease", row => row.Singleton, "leader_lease_singleton", "singleton");
+        Table<LoginMetricRow>(builder, "rf_login_metrics", row => row.Day);
+        Table<FileBatchRow>(builder, "rf_file_batches", row => row.Id)
+            .HasIndex(row => new { row.Device, row.State }).HasDatabaseName("rf_file_batches_device");
+        Table<BillingMeterRow>(builder, "rf_billing_meter", row => new { row.Actor, row.Org, row.Day, row.PlanId });
+        Table<SubscriptionDayRow>(builder, "rf_billing_subscription_days", row => new { row.UserId, row.Day });
+        var statements = Table<BillingStatementRow>(builder, "rf_billing_statements", row => row.Id);
+        statements.HasIndex(row => new { row.UserId, row.PeriodStart, row.PeriodEnd }).IsUnique()
+            .HasDatabaseName("rf_billing_statements_period");
+        statements.HasIndex(row => new { row.Currency, row.ExternalRef }).IsUnique()
+            .HasDatabaseName("rf_billing_statements_external");
+        Table<BillingConfigRow>(builder, "rf_billing_config", row => row.Singleton, "billing_config_singleton", "singleton");
 
-        builder.Entity<HostBindingRow>(entity =>
+        // Every column is the snake_case form of its property, with the few
+        // legacy names below. Checking the model here keeps both providers and
+        // existing databases on the same fixed schema.
+        var entities = builder.Model.GetEntityTypes()
+            .Select(entity => (entity.ClrType, entity.IsPropertyBag,
+                Props: entity.GetProperties().Select(property => property.Name).ToList()))
+            .ToList();
+        foreach (var (clrType, isPropertyBag, props) in entities)
         {
-            entity.ToTable("host_bindings");
-            entity.HasKey(row => row.Id);
-            entity.Property(row => row.Id).HasColumnName("id");
-            entity.Property(row => row.HostKey).HasColumnName("host_key");
-        });
+            if (isPropertyBag) continue;
+            foreach (string property in props)
+            {
+                string column = (clrType.Name, property) switch
+                {
+                    (nameof(DeploymentRow), nameof(DeploymentRow.SchemaVersion)) => "version",
+                    (nameof(PlanEntry), "Key") => "entry_key",
+                    (nameof(PlanEntry), "Value") => "entry_value",
+                    (nameof(AuthEntry), "Key") => "entry_key",
+                    (nameof(AuthEntry), "Value") => "entry_value",
+                    _ => Snake(property),
+                };
+                builder.Entity(clrType).Property(property).HasColumnName(column);
+            }
+        }
+    }
 
-        builder.Entity<ForwarderDrainRow>(entity =>
-        {
-            entity.ToTable("forwarder_drains");
-            entity.HasKey(row => row.Endpoint);
-            entity.Property(row => row.Endpoint).HasColumnName("endpoint");
-        });
+    private static EntityTypeBuilder<T> Table<T>(ModelBuilder builder, string table,
+        Expression<Func<T, object?>> key, string? checkName = null, string? checkSql = null) where T : class
+    {
+        EntityTypeBuilder<T> entity = builder.Entity<T>();
+        if (checkName is null) entity.ToTable(table);
+        else entity.ToTable(table, t => t.HasCheckConstraint(checkName, checkSql!));
+        entity.HasKey(key);
+        return entity;
+    }
 
-        builder.Entity<UserRow>(entity =>
+    private static string Snake(string name)
+    {
+        var builder = new StringBuilder(name.Length + 4);
+        for (int i = 0; i < name.Length; i++)
         {
-            entity.ToTable("account_users");
-            entity.HasKey(row => row.Id);
-            entity.Property(row => row.Id).HasColumnName("id");
-            entity.Property(row => row.Email).HasColumnName("email");
-            entity.Property(row => row.PasswordSalt).HasColumnName("password_salt");
-            entity.Property(row => row.PasswordHash).HasColumnName("password_hash");
-            entity.Property(row => row.PasswordIterations).HasColumnName("password_iterations");
-            entity.Property(row => row.TenantId).HasColumnName("tenant_id");
-            entity.Property(row => row.Plan).HasColumnName("plan");
-            entity.Property(row => row.CreatedAt).HasColumnName("created_at");
-            entity.Property(row => row.Status).HasColumnName("status");
-            entity.HasIndex(row => row.Email).IsUnique().HasDatabaseName("account_users_email");
-        });
-
-        builder.Entity<SessionRow>(entity =>
-        {
-            entity.ToTable("account_sessions");
-            entity.HasKey(row => row.TokenHash);
-            entity.Property(row => row.TokenHash).HasColumnName("token_hash");
-            entity.Property(row => row.UserId).HasColumnName("user_id");
-            entity.Property(row => row.CreatedAt).HasColumnName("created_at");
-            entity.Property(row => row.ExpiresAt).HasColumnName("expires_at");
-            entity.HasIndex(row => row.UserId).HasDatabaseName("account_sessions_user");
-        });
-
-        builder.Entity<DeviceRow>(entity =>
-        {
-            entity.ToTable("account_devices");
-            entity.HasKey(row => row.DeviceId);
-            entity.Property(row => row.DeviceId).HasColumnName("device_id");
-            entity.Property(row => row.HostKey).HasColumnName("host_key");
-            entity.Property(row => row.UserId).HasColumnName("user_id");
-            entity.Property(row => row.Name).HasColumnName("name");
-            entity.Property(row => row.RefreshHash).HasColumnName("refresh_hash");
-            entity.Property(row => row.CreatedAt).HasColumnName("created_at");
-            entity.Property(row => row.LastSeen).HasColumnName("last_seen");
-            entity.HasIndex(row => row.UserId).HasDatabaseName("account_devices_user");
-        });
-
-        builder.Entity<RevocationRow>(entity =>
-        {
-            entity.ToTable("account_revocations");
-            entity.HasKey(row => new { row.Kind, row.Key });
-            entity.Property(row => row.Kind).HasColumnName("kind");
-            entity.Property(row => row.Key).HasColumnName("key");
-            entity.Property(row => row.Cutoff).HasColumnName("cutoff");
-        });
-
-        builder.Entity<AuditEventRow>(entity =>
-        {
-            entity.ToTable("audit_events");
-            entity.HasKey(row => row.Id);
-            entity.Property(row => row.Id).HasColumnName("id").ValueGeneratedOnAdd();
-            entity.Property(row => row.Time).HasColumnName("time");
-            entity.Property(row => row.Kind).HasColumnName("kind");
-            entity.Property(row => row.Actor).HasColumnName("actor");
-            entity.Property(row => row.Detail).HasColumnName("detail");
-            entity.Property(row => row.Remote).HasColumnName("remote");
-        });
-
-        builder.Entity<IdentityProviderRow>(entity =>
-        {
-            entity.ToTable("enterprise_identity_provider",
-                table => table.HasCheckConstraint("identity_provider_singleton", "singleton"));
-            entity.HasKey(row => row.Singleton);
-            entity.Property(row => row.Singleton).HasColumnName("singleton");
-            entity.Property(row => row.Issuer).HasColumnName("issuer");
-            entity.Property(row => row.Client).HasColumnName("client");
-        });
-
-        builder.Entity<OrganizationRow>(entity =>
-        {
-            entity.ToTable("enterprise_organizations");
-            entity.HasKey(row => row.Id);
-            entity.Property(row => row.Id).HasColumnName("id");
-            entity.Property(row => row.Name).HasColumnName("name");
-        });
-
-        builder.Entity<MemberRow>(entity =>
-        {
-            entity.ToTable("enterprise_members",
-                table => table.HasCheckConstraint("enterprise_members_role", "role IN ('admin', 'member')"));
-            entity.HasKey(row => new { row.Org, row.Member });
-            entity.Property(row => row.Org).HasColumnName("org");
-            entity.Property(row => row.Member).HasColumnName("member");
-            entity.Property(row => row.Role).HasColumnName("role");
-            entity.Property(row => row.OidcSubject).HasColumnName("oidc_subject");
-            // An account belongs to exactly one organization, and one identity
-            // provider subject belongs to at most one account.
-            entity.HasIndex(row => row.Member).IsUnique().HasDatabaseName("enterprise_members_member");
-            entity.HasIndex(row => row.OidcSubject).IsUnique().HasDatabaseName("enterprise_subject_unique");
-            entity.HasOne<OrganizationRow>().WithMany().HasForeignKey(row => row.Org)
-                .OnDelete(DeleteBehavior.Restrict);
-        });
-
-        builder.Entity<GroupRow>(entity =>
-        {
-            entity.ToTable("enterprise_groups");
-            entity.HasKey(row => new { row.Org, row.Id });
-            entity.Property(row => row.Org).HasColumnName("org");
-            entity.Property(row => row.Id).HasColumnName("id");
-            entity.Property(row => row.Name).HasColumnName("name");
-            entity.HasOne<OrganizationRow>().WithMany().HasForeignKey(row => row.Org)
-                .OnDelete(DeleteBehavior.Restrict);
-        });
-
-        builder.Entity<GroupMemberRow>(entity =>
-        {
-            entity.ToTable("enterprise_group_members");
-            entity.HasKey(row => new { row.Org, row.GroupId, row.Member });
-            entity.Property(row => row.Org).HasColumnName("org");
-            entity.Property(row => row.GroupId).HasColumnName("group_id");
-            entity.Property(row => row.Member).HasColumnName("member");
-            entity.HasOne<GroupRow>().WithMany().HasForeignKey(row => new { row.Org, row.GroupId })
-                .HasPrincipalKey(group => new { group.Org, group.Id }).OnDelete(DeleteBehavior.Cascade);
-            entity.HasOne<MemberRow>().WithMany().HasForeignKey(row => new { row.Org, row.Member })
-                .HasPrincipalKey(member => new { member.Org, member.Member }).OnDelete(DeleteBehavior.Cascade);
-        });
-
-        builder.Entity<DeviceAccessRow>(entity =>
-        {
-            entity.ToTable("enterprise_device_access",
-                table => table.HasCheckConstraint("enterprise_device_access_permission",
-                    "permission IN ('view', 'control')"));
-            entity.HasKey(row => new { row.Org, row.GroupId, row.Device });
-            entity.Property(row => row.Org).HasColumnName("org");
-            entity.Property(row => row.GroupId).HasColumnName("group_id");
-            entity.Property(row => row.Device).HasColumnName("device");
-            entity.Property(row => row.HostKey).HasColumnName("host_key");
-            entity.Property(row => row.Permission).HasColumnName("permission");
-            entity.HasOne<GroupRow>().WithMany().HasForeignKey(row => new { row.Org, row.GroupId })
-                .HasPrincipalKey(group => new { group.Org, group.Id }).OnDelete(DeleteBehavior.Cascade);
-        });
-
-        builder.Entity<OrganizationAuditRow>(entity =>
-        {
-            entity.ToTable("enterprise_audit");
-            entity.HasKey(row => row.Id);
-            entity.Property(row => row.Id).HasColumnName("id").ValueGeneratedOnAdd();
-            entity.Property(row => row.Org).HasColumnName("org");
-            entity.Property(row => row.Time).HasColumnName("time");
-            entity.Property(row => row.Actor).HasColumnName("actor");
-            entity.Property(row => row.Action).HasColumnName("action");
-            entity.Property(row => row.Target).HasColumnName("target");
-            entity.HasIndex(row => new { row.Org, row.Id }).IsDescending(false, true)
-                .HasDatabaseName("enterprise_audit_org");
-            entity.HasOne<OrganizationRow>().WithMany().HasForeignKey(row => row.Org)
-                .OnDelete(DeleteBehavior.Restrict);
-        });
-
-        builder.Entity<SessionLeaseRow>(entity =>
-        {
-            entity.ToTable("enterprise_session_leases");
-            entity.HasKey(row => row.Id);
-            entity.Property(row => row.Id).HasColumnName("id");
-            entity.Property(row => row.Org).HasColumnName("org");
-            entity.Property(row => row.Actor).HasColumnName("actor");
-            entity.Property(row => row.Device).HasColumnName("device");
-            entity.Property(row => row.HostKey).HasColumnName("host_key");
-            entity.Property(row => row.Controller).HasColumnName("controller");
-            entity.Property(row => row.Permissions).HasColumnName("permissions");
-            entity.Property(row => row.Issued).HasColumnName("issued");
-            entity.Property(row => row.BilledUntil).HasColumnName("billed_until");
-            entity.Property(row => row.HostActive).HasColumnName("host_active");
-            entity.Property(row => row.HostEnded).HasColumnName("host_ended");
-            entity.Property(row => row.Expires).HasColumnName("expires");
-            entity.Property(row => row.Revoked).HasColumnName("revoked");
-            entity.HasIndex(row => row.Expires).HasDatabaseName("enterprise_session_leases_expiry");
-            entity.HasOne<OrganizationRow>().WithMany().HasForeignKey(row => row.Org)
-                .OnDelete(DeleteBehavior.Restrict);
-        });
-
-        builder.Entity<JoinLinkRow>(entity =>
-        {
-            entity.ToTable("enterprise_join_links");
-            entity.HasKey(row => row.Id);
-            entity.Property(row => row.Id).HasColumnName("id");
-            entity.Property(row => row.Org).HasColumnName("org");
-            entity.Property(row => row.TokenHash).HasColumnName("token_hash");
-            entity.Property(row => row.Name).HasColumnName("name");
-            entity.Property(row => row.CreatedBy).HasColumnName("created_by");
-            entity.Property(row => row.Created).HasColumnName("created");
-            entity.Property(row => row.Expires).HasColumnName("expires");
-            entity.Property(row => row.MaxUses).HasColumnName("max_uses");
-            entity.Property(row => row.Uses).HasColumnName("uses");
-            entity.Property(row => row.Revoked).HasColumnName("revoked");
-            entity.HasIndex(row => row.TokenHash).IsUnique().HasDatabaseName("enterprise_join_links_token");
-            entity.HasIndex(row => new { row.Org, row.Created }).IsDescending(false, true)
-                .HasDatabaseName("enterprise_join_links_org");
-            entity.HasOne<OrganizationRow>().WithMany().HasForeignKey(row => row.Org)
-                .OnDelete(DeleteBehavior.Restrict);
-        });
-
-        builder.Entity<DeviceControlRow>(entity =>
-        {
-            entity.ToTable("enterprise_device_control");
-            entity.HasKey(row => row.Device);
-            entity.Property(row => row.Device).HasColumnName("device");
-            entity.Property(row => row.Org).HasColumnName("org");
-            entity.Property(row => row.AllowControl).HasColumnName("allow_control");
-            entity.Property(row => row.Updated).HasColumnName("updated");
-            entity.HasOne<OrganizationRow>().WithMany().HasForeignKey(row => row.Org)
-                .OnDelete(DeleteBehavior.Restrict);
-        });
-
-        builder.Entity<LeaderLeaseRow>(entity =>
-        {
-            entity.ToTable("rf_leader_lease",
-                table => table.HasCheckConstraint("leader_lease_singleton", "singleton"));
-            entity.HasKey(row => row.Singleton);
-            entity.Property(row => row.Singleton).HasColumnName("singleton");
-            entity.Property(row => row.Owner).HasColumnName("owner");
-            entity.Property(row => row.Epoch).HasColumnName("epoch");
-        });
-
-        builder.Entity<LoginMetricRow>(entity =>
-        {
-            entity.ToTable("rf_login_metrics");
-            entity.HasKey(row => row.Day);
-            entity.Property(row => row.Day).HasColumnName("day");
-            entity.Property(row => row.Failures).HasColumnName("failures");
-            entity.Property(row => row.Blocks).HasColumnName("blocks");
-        });
-
-        builder.Entity<FileBatchRow>(entity =>
-        {
-            entity.ToTable("rf_file_batches");
-            entity.HasKey(row => row.Id);
-            entity.Property(row => row.Id).HasColumnName("id");
-            entity.Property(row => row.Device).HasColumnName("device");
-            entity.Property(row => row.Owner).HasColumnName("owner");
-            entity.Property(row => row.Org).HasColumnName("org");
-            entity.Property(row => row.Direction).HasColumnName("direction");
-            entity.Property(row => row.State).HasColumnName("state");
-            entity.Property(row => row.Declared).HasColumnName("declared");
-            entity.Property(row => row.Bytes).HasColumnName("bytes");
-            entity.Property(row => row.Opened).HasColumnName("opened");
-            entity.Property(row => row.Updated).HasColumnName("updated");
-            entity.Property(row => row.Closed).HasColumnName("closed");
-            entity.HasIndex(row => new { row.Device, row.State }).HasDatabaseName("rf_file_batches_device");
-        });
-
-        builder.Entity<BillingMeterRow>(entity =>
-        {
-            entity.ToTable("rf_billing_meter");
-            entity.HasKey(row => new { row.Actor, row.Org, row.Day, row.PlanId });
-            entity.Property(row => row.Actor).HasColumnName("actor");
-            entity.Property(row => row.Org).HasColumnName("org");
-            entity.Property(row => row.Day).HasColumnName("day");
-            entity.Property(row => row.PlanId).HasColumnName("plan_id");
-            entity.Property(row => row.Seconds).HasColumnName("seconds");
-            entity.Property(row => row.RelayBytes).HasColumnName("relay_bytes");
-            entity.Property(row => row.FileBytes).HasColumnName("file_bytes");
-        });
-
-        builder.Entity<SubscriptionDayRow>(entity =>
-        {
-            entity.ToTable("rf_billing_subscription_days");
-            entity.HasKey(row => new { row.UserId, row.Day });
-            entity.Property(row => row.UserId).HasColumnName("user_id");
-            entity.Property(row => row.Day).HasColumnName("day");
-            entity.Property(row => row.PlanId).HasColumnName("plan_id");
-        });
-
-        builder.Entity<BillingStatementRow>(entity =>
-        {
-            entity.ToTable("rf_billing_statements");
-            entity.HasKey(row => row.Id);
-            entity.Property(row => row.Id).HasColumnName("id");
-            entity.Property(row => row.UserId).HasColumnName("user_id");
-            entity.Property(row => row.Org).HasColumnName("org");
-            entity.Property(row => row.PeriodStart).HasColumnName("period_start");
-            entity.Property(row => row.PeriodEnd).HasColumnName("period_end");
-            entity.Property(row => row.Currency).HasColumnName("currency");
-            entity.Property(row => row.AmountMicros).HasColumnName("amount_micros");
-            entity.Property(row => row.Status).HasColumnName("status");
-            entity.Property(row => row.ExternalRef).HasColumnName("external_ref");
-            entity.Property(row => row.SettledAt).HasColumnName("settled_at");
-            entity.Property(row => row.CreatedAt).HasColumnName("created_at");
-            entity.Property(row => row.LinesJson).HasColumnName("lines_json");
-            entity.HasIndex(row => new { row.UserId, row.PeriodStart, row.PeriodEnd }).IsUnique()
-                .HasDatabaseName("rf_billing_statements_period");
-            entity.HasIndex(row => new { row.Currency, row.ExternalRef }).IsUnique()
-                .HasDatabaseName("rf_billing_statements_external");
-        });
-
-        builder.Entity<BillingConfigRow>(entity =>
-        {
-            entity.ToTable("rf_billing_config",
-                table => table.HasCheckConstraint("billing_config_singleton", "singleton"));
-            entity.HasKey(row => row.Singleton);
-            entity.Property(row => row.Singleton).HasColumnName("singleton");
-            entity.Property(row => row.Json).HasColumnName("json");
-        });
+            char c = name[i];
+            if (c is >= 'A' and <= 'Z')
+            {
+                if (i > 0) builder.Append('_');
+                builder.Append(char.ToLowerInvariant(c));
+            }
+            else
+            {
+                builder.Append(c);
+            }
+        }
+        return builder.ToString();
     }
 }
 

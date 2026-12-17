@@ -24,6 +24,16 @@ uint16_t normCoord(float v) {
     return static_cast<uint16_t>(std::clamp(v, 0.0f, 1.0f) * 65535.0f);
 }
 
+template <typename T>
+std::optional<T> takeFront(std::mutex& mutex, std::deque<T>& queue) {
+    std::lock_guard lk(mutex);
+    if (queue.empty())
+        return std::nullopt;
+    T out = std::move(queue.front());
+    queue.pop_front();
+    return out;
+}
+
 bool deploymentLabel(std::string_view value) {
     return !value.empty() && value.size() <= 253 && std::ranges::all_of(value, [](char c) {
         return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.';
@@ -233,11 +243,6 @@ void StreamClient::stop() {
     dropIncomingClipboardFiles();
     clipFilesSupported_.store(false);
     {
-        std::lock_guard lk(fileBrowserMutex_);
-        // Clipboard file bridges are per session; drop cached local file
-        // lists too so a later paste cannot read stale files.
-    }
-    {
         std::lock_guard lk(resultMutex_);
         pasteIn_.clear();
         clipResults_.clear();
@@ -302,16 +307,21 @@ bool StreamClient::popCompressedFrame(CompleteFrame& out, int timeoutMs) {
 // is assigned by the net thread when the reliable layer accepts the op.
 // ----------------------------------------------------------------------
 
+void StreamClient::pushOp(OpDesc d, bool cap) {
+    std::lock_guard lk(inputMutex_);
+    opIn_.push_back(std::move(d));
+    if (cap)
+        while (opIn_.size() > 256)  // typing faster than the wire: oldest is worthless
+            opIn_.pop_front();
+}
+
 void StreamClient::postKey(uint16_t page, uint16_t usage, bool down) {
     OpDesc d;
     d.kind = InputOpKind::Key;
     d.page = page;
     d.usage = usage;
     d.down = down ? 1 : 0;
-    std::lock_guard lk(inputMutex_);
-    opIn_.push_back(std::move(d));
-    while (opIn_.size() > 256)  // typing faster than the wire: oldest is worthless
-        opIn_.pop_front();
+    pushOp(std::move(d), true);
 }
 
 void StreamClient::postCommitText(std::string utf8) {
@@ -320,10 +330,7 @@ void StreamClient::postCommitText(std::string utf8) {
     OpDesc d;
     d.kind = InputOpKind::CommitText;
     d.text = std::move(utf8);
-    std::lock_guard lk(inputMutex_);
-    opIn_.push_back(std::move(d));
-    while (opIn_.size() > 256)
-        opIn_.pop_front();
+    pushOp(std::move(d), true);
 }
 
 void StreamClient::postEdit(uint8_t action) {
@@ -332,8 +339,7 @@ void StreamClient::postEdit(uint8_t action) {
     OpDesc d;
     d.kind = InputOpKind::Edit;
     d.action = action;
-    std::lock_guard lk(inputMutex_);
-    opIn_.push_back(std::move(d));
+    pushOp(std::move(d), false);
 }
 
 void StreamClient::postMouseButton(int button, bool down, float x, float y) {
@@ -345,10 +351,7 @@ void StreamClient::postMouseButton(int button, bool down, float x, float y) {
     d.down = down ? 1 : 0;
     d.x = normCoord(x);
     d.y = normCoord(y);
-    std::lock_guard lk(inputMutex_);
-    opIn_.push_back(std::move(d));
-    while (opIn_.size() > 256)
-        opIn_.pop_front();
+    pushOp(std::move(d), true);
 }
 
 void StreamClient::postWheel(int dxUnits, int dyUnits, float x, float y) {
@@ -358,10 +361,7 @@ void StreamClient::postWheel(int dxUnits, int dyUnits, float x, float y) {
     d.dy = static_cast<int16_t>(std::clamp(dyUnits, -1200, 1200));
     d.x = normCoord(x);
     d.y = normCoord(y);
-    std::lock_guard lk(inputMutex_);
-    opIn_.push_back(std::move(d));
-    while (opIn_.size() > 256)
-        opIn_.pop_front();
+    pushOp(std::move(d), true);
 }
 
 void StreamClient::postMouseMove(float x, float y) {
@@ -375,12 +375,7 @@ void StreamClient::postMouseMove(float x, float y) {
 void StreamClient::postReleaseAll() {
     OpDesc d;
     d.kind = InputOpKind::ReleaseAll;
-    std::lock_guard lk(inputMutex_);
-    opIn_.push_back(std::move(d));
-}
-
-void StreamClient::postPaste() {
-    postPasteClock(clipPublishClock_.load());
+    pushOp(std::move(d), false);
 }
 
 bool StreamClient::canSendSecureAttention() const {
@@ -395,19 +390,8 @@ bool StreamClient::postSecureAttention() {
         return false;
     OpDesc d;
     d.kind = InputOpKind::SecureAttention;
-    std::lock_guard lk(inputMutex_);
-    opIn_.push_back(std::move(d));
+    pushOp(std::move(d), false);
     return true;
-}
-
-void StreamClient::postPasteClock(uint64_t clock) {
-    if (clock == 0)
-        return;  // nothing published by this client yet
-    OpDesc d;
-    d.kind = InputOpKind::Paste;
-    d.clock = clock;
-    std::lock_guard lk(inputMutex_);
-    opIn_.push_back(std::move(d));
 }
 
 // ----------------------------------------------------------------------
@@ -531,8 +515,7 @@ std::shared_ptr<ClipFileBridge> StreamClient::prepareIncomingClipboardFiles(uint
     std::lock_guard lk(clipFilesMutex_);
     if (clock != lastIncomingFilesClock_ || files != lastIncomingFiles_)
         return nullptr;
-    if (activeClipFileBridge_)
-        activeClipFileBridge_->cancelAll();
+    releaseClipFileBridge(activeClipFileBridge_);
     {
         // Best-effort cleanup of staged downloads from the previous remote
         // file clipboard; open paste streams keep their handles on Windows.
@@ -589,21 +572,11 @@ void StreamClient::reportClipboardResult(uint64_t clock, ClipStatus status) {
 }
 
 std::optional<IncomingPaste> StreamClient::fetchPasteResult() {
-    std::lock_guard lk(resultMutex_);
-    if (pasteIn_.empty())
-        return std::nullopt;
-    auto out = pasteIn_.front();
-    pasteIn_.pop_front();
-    return out;
+    return takeFront(resultMutex_, pasteIn_);
 }
 
 std::optional<ClipResultMsg> StreamClient::fetchClipResult() {
-    std::lock_guard lk(resultMutex_);
-    if (clipResults_.empty())
-        return std::nullopt;
-    auto out = clipResults_.front();
-    clipResults_.pop_front();
-    return out;
+    return takeFront(resultMutex_, clipResults_);
 }
 
 // ----------------------------------------------------------------------
@@ -714,12 +687,7 @@ uint32_t StreamClient::requestDirList(std::string path) {
 }
 
 std::optional<StreamClient::DirListing> StreamClient::fetchDirListing() {
-    std::lock_guard lk(fileBrowserMutex_);
-    if (dirResults_.empty())
-        return std::nullopt;
-    DirListing out = std::move(dirResults_.front());
-    dirResults_.pop_front();
-    return out;
+    return takeFront(fileBrowserMutex_, dirResults_);
 }
 
 uint32_t StreamClient::startUpload(std::string localPath, std::string remoteDir) {

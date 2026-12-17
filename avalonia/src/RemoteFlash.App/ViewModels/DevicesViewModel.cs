@@ -1,9 +1,3 @@
-using System.Collections.ObjectModel;
-using System.Globalization;
-using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.Input;
-using RemoteFlash.App.Services;
-using RemoteFlash.Native;
 
 namespace RemoteFlash.App.ViewModels;
 
@@ -109,9 +103,6 @@ public sealed partial class DevicesViewModel : ObservableObject
     internal string AccountDeviceScope { get; set; } = "";
 
     [ObservableProperty] private string _newDeviceId = "";
-    // Kept for settings and quick-connect compatibility. LAN editing uses the
-    // single address field and TryParseLanTarget, so this is not rendered.
-    [ObservableProperty] private string _newDevicePort = "47800";
     [ObservableProperty] private string _newDeviceName = "";
     [ObservableProperty] private string _newDeviceGroup = "";
     [ObservableProperty, NotifyPropertyChangedFor(nameof(NewDeviceByAddress),

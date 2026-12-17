@@ -621,6 +621,7 @@ private:
     void promoteTransfers(Candidate& c, uint64_t now, uint32_t perms);
     void pumpUpload(Candidate& c, Transfer& t, uint64_t now);
     void pumpDownload(Candidate& c, Transfer& t, uint64_t now);
+    void finishUploadIfDone(Transfer& t);
     bool openUploadFile(Transfer& t);
     bool openDownloadFile(Transfer& t);
     void finishTransfer(Transfer& t);

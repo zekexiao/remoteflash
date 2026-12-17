@@ -18,7 +18,6 @@
 #include "common/state_dir.h"
 #include "remoteflash/relay_auth.h"
 
-namespace {
 std::filesystem::path clipboardStageDir() {
     std::string base = remoteflash::state::file("clipboard-stage");
     if (base.empty()) {
@@ -27,7 +26,6 @@ std::filesystem::path clipboardStageDir() {
     }
     return nativePath(base);
 }
-}  // namespace
 
 HostNetwork::HostNetwork(UvSocket& sock, uint16_t hostPort, ClientState& state, SendStore& store, uint16_t session,
                          remoteflash::media::DisplayBounds monRect, Passwords& passwords,

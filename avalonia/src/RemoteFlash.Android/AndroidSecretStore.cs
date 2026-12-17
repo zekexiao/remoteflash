@@ -3,7 +3,6 @@ using Android.Security.Keystore;
 using Java.Security;
 using Javax.Crypto;
 using Javax.Crypto.Spec;
-using RemoteFlash.App.Services;
 
 namespace RemoteFlash.Android;
 
@@ -13,7 +12,6 @@ namespace RemoteFlash.Android;
 public sealed class AndroidSecretStore : ISecretStore
 {
     private const string Alias = "remoteflash-control-secrets";
-    private const int IvLength = 12;
 
     private static readonly object Gate = new();
     private static IKey? _key;
