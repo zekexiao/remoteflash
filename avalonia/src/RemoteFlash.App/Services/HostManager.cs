@@ -1153,6 +1153,19 @@ public sealed class HostManager : IDisposable
         }
     }
 
+    // Portable mode owns the relaunch itself, so it can promise one whenever
+    // sharing is still wanted. Stopping clears that promise; a disposed broker
+    // emits nothing. Mirrors the service's `exited <code> retrying` / `stopped`
+    // vocabulary so the view interprets both modes identically.
+    internal static string? PortableExitEvent(bool wanted, bool disposed, int? exitCode)
+    {
+        if (!wanted)
+            return "stopped";
+        if (disposed)
+            return null;
+        return $"exited {(exitCode is null ? "?" : exitCode.Value.ToString(CultureInfo.InvariantCulture))} retrying";
+    }
+
     private void OnProcessExited(Process process)
     {
         int? code = null;
@@ -1176,16 +1189,12 @@ public sealed class HostManager : IDisposable
             BeginShareEpochLocked();
             generation = _generation;
             var restart = _wanted && !_disposed;
+            var exitEvent = PortableExitEvent(_wanted, _disposed, code);
             SetRunning(false);
+            if (exitEvent is not null)
+                HostEvent?.Invoke("service", exitEvent);
             if (!restart)
-            {
-                if (!_wanted)
-                    HostEvent?.Invoke("service", "stopped");
                 return;
-            }
-            // This broker owns the relaunch, so it can promise it; the service
-            // uses the same vocabulary for the restart it schedules itself.
-            HostEvent?.Invoke("service", $"exited {code?.ToString() ?? "?"} retrying");
         }
 
         _ = RestartAfterBackoffAsync(generation);

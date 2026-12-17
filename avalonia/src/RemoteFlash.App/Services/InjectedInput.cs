@@ -10,8 +10,8 @@ namespace RemoteFlash.App.Services;
 // pointer path needs the matching check.
 public static class InjectedInput
 {
-    // Keep in sync with kInjectedInputTag in host/input_inject.cpp.
-    private const long Tag = 0x52464C4D;
+    // Keep in sync with kInjectedInputTag in host/input_inject.h.
+    internal const long Tag = 0x52464C4D;
 
     // True while the pointer event being raised came from the host's own
     // injection. Safe to call from any platform; it only does something on
@@ -22,6 +22,10 @@ public static class InjectedInput
             return false;
         return (GetMessageExtraInfo().ToInt64() & 0xFFFFFFFFL) == Tag;
     }
+
+    // Pointer handlers drop events while watching or while re-receiving the
+    // host's own injected input.
+    public static bool ShouldIgnorePointerInput(bool watchMode) => watchMode || IsEcho();
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetMessageExtraInfo();

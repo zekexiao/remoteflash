@@ -573,6 +573,61 @@ public sealed class SessionController : IDisposable
         return true;
     }
 
+    public bool CanManageMonitors => !_disposed && _handle != IntPtr.Zero &&
+        NativeMethods.rf_can_manage_monitors(_handle) != 0;
+
+    public bool RequestMonitorList(uint requestId)
+    {
+        var handle = _handle;
+        return handle != IntPtr.Zero && !_disposed && requestId != 0 &&
+            NativeMethods.rf_request_monitor_list(handle, requestId) != 0;
+    }
+
+    public RemoteMonitorListing? TryTakeMonitorList()
+    {
+        var handle = _handle;
+        if (handle == IntPtr.Zero || _disposed)
+            return null;
+        if (NativeMethods.rf_fetch_monitor_list(handle, out var requestId, out var status, out var count) == 0)
+            return null;
+        var names = new byte[RemoteNameBufferSize];
+        count = Math.Clamp(count, 0, 16);
+        var monitors = new List<RemoteMonitorEntry>(count);
+        for (var i = 0; i < count; i++)
+        {
+            if (NativeMethods.rf_monitor_entry(handle, i, out var index, out var flags, out var width,
+                    out var height, out var left, out var top, out var right, out var bottom, names, names.Length) == 0)
+                break;
+            monitors.Add(new RemoteMonitorEntry(index, flags, width, height, left, top, right, bottom,
+                DecodeUtf8(names)));
+        }
+        return new RemoteMonitorListing(requestId, status, monitors);
+    }
+
+    public bool RequestMonitorSwitch(uint requestId, int monitorIndex)
+    {
+        var handle = _handle;
+        return handle != IntPtr.Zero && !_disposed && requestId != 0 && monitorIndex >= 0 && monitorIndex <= 255 &&
+            NativeMethods.rf_request_monitor_switch(handle, requestId, monitorIndex) != 0;
+    }
+
+    public bool CancelMonitorRequest(uint requestId)
+    {
+        var handle = _handle;
+        return handle != IntPtr.Zero && !_disposed && requestId != 0 &&
+            NativeMethods.rf_cancel_monitor_request(handle, requestId) != 0;
+    }
+
+    public bool TryTakeMonitorSwitchResult(out uint requestId, out int status)
+    {
+        requestId = 0;
+        status = 0;
+        var handle = _handle;
+        if (handle == IntPtr.Zero || _disposed)
+            return false;
+        return NativeMethods.rf_fetch_monitor_switch_result(handle, out requestId, out status) != 0;
+    }
+
     // Decodes a NUL-terminated UTF-8 buffer; invalid bytes become U+FFFD.
     private static string DecodeUtf8(byte[] buffer)
     {

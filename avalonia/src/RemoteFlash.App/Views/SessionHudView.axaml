@@ -5,7 +5,8 @@
              x:Class="RemoteFlash.App.Views.SessionHudView"
              x:DataType="vm:SessionHudState"
              IsHitTestVisible="False">
-  <Border AutomationProperties.LiveSetting="Polite"
+  <Border Name="HudRoot"
+          AutomationProperties.LiveSetting="Polite"
           Background="#AD0D1017"
           BorderBrush="#3DFFFFFF"
           BorderThickness="1"
@@ -14,14 +15,15 @@
           HorizontalAlignment="Left"
           VerticalAlignment="Top">
     <StackPanel Spacing="4">
-      <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+      <WrapPanel Name="HudTitleRow" Orientation="Horizontal" ItemSpacing="6" LineSpacing="2"
+                 VerticalAlignment="Center">
         <Ellipse Classes="connectionDot"
                  Classes.pending="{Binding IsPending}"
                  Classes.connected="{Binding IsConnected}"
                  Classes.failed="{Binding IsError}"
                  Width="7" Height="7" VerticalAlignment="Center" />
-        <TextBlock Text="{Binding Target}" FontSize="11" FontWeight="SemiBold"
-                   Foreground="#F2FFFFFF" VerticalAlignment="Center" />
+        <TextBlock Name="HudTargetText" Text="{Binding Target}" FontSize="11" FontWeight="SemiBold"
+                   Foreground="#F2FFFFFF" VerticalAlignment="Center" TextWrapping="Wrap" />
         <TextBlock Text="·" FontSize="11" Foreground="#66FFFFFF" VerticalAlignment="Center"
                    IsVisible="{Binding HasPath}" />
         <TextBlock Text="{Binding PathLabel}" FontSize="11" Foreground="#C8FFFFFF"
@@ -34,9 +36,10 @@
                 IsVisible="{Binding Connected}">
           <TextBlock Text="{Binding QualityLabel}" FontSize="10" Foreground="#DDEBF9FF" />
         </Border>
-      </StackPanel>
+      </WrapPanel>
 
-      <StackPanel Orientation="Horizontal" Spacing="10" IsVisible="{Binding Connected}">
+      <WrapPanel Name="HudMetricsRow" Orientation="Horizontal" ItemSpacing="10" LineSpacing="2"
+                 IsVisible="{Binding Connected}">
         <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
           <TextBlock Text="{x:Static loc:Strings.HudFpsLabel}" Classes="hudLabel" />
           <TextBlock Text="{Binding FpsText}" Classes="hudValue hudFps" />
@@ -61,25 +64,27 @@
                      Classes.hudWarn="{Binding IsLossWarn}"
                      Classes.hudBad="{Binding IsLossBad}" />
         </StackPanel>
-      </StackPanel>
+      </WrapPanel>
 
       <StackPanel Spacing="2" IsVisible="{Binding Connected}">
-        <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding HasLocalSummary}">
+        <WrapPanel Name="HudLocalRow" Orientation="Horizontal" ItemSpacing="6" LineSpacing="2"
+                   IsVisible="{Binding HasLocalSummary}">
           <TextBlock Text="{x:Static loc:Strings.HudLocalLabel}" Classes="hudLabel" VerticalAlignment="Center" />
-          <TextBlock Text="{Binding LocalSummary}" Classes="mono" FontSize="10" Foreground="#C8FFFFFF"
-                     VerticalAlignment="Center" />
-        </StackPanel>
-        <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding HasRemoteSummary}">
+          <TextBlock Name="HudLocalSummaryText" Text="{Binding LocalSummary}" Classes="mono" FontSize="10"
+                     Foreground="#C8FFFFFF" VerticalAlignment="Center" TextWrapping="Wrap" />
+        </WrapPanel>
+        <WrapPanel Name="HudRemoteRow" Orientation="Horizontal" ItemSpacing="6" LineSpacing="2"
+                   IsVisible="{Binding HasRemoteSummary}">
           <TextBlock Text="{x:Static loc:Strings.HudRemoteLabel}" Classes="hudLabel" VerticalAlignment="Center" />
-          <TextBlock Text="{Binding RemoteSummary}" Classes="mono" FontSize="10" Foreground="#C8FFFFFF"
-                     VerticalAlignment="Center" />
-        </StackPanel>
+          <TextBlock Name="HudRemoteSummaryText" Text="{Binding RemoteSummary}" Classes="mono" FontSize="10"
+                     Foreground="#C8FFFFFF" VerticalAlignment="Center" TextWrapping="Wrap" />
+        </WrapPanel>
       </StackPanel>
 
-      <TextBlock Text="{Binding SystemSummary}" Classes="mono" FontSize="10" Foreground="#C8FFFFFF"
-                 TextWrapping="Wrap" MaxWidth="320" HorizontalAlignment="Left"
+      <TextBlock Name="HudSystemSummary" Text="{Binding SystemSummary}" Classes="mono" FontSize="10"
+                 Foreground="#C8FFFFFF" TextWrapping="Wrap" MaxWidth="320" HorizontalAlignment="Left"
                  IsVisible="{Binding Connected}" />
-      <TextBlock Text="{Binding StatusText}" FontSize="11" Foreground="#D8FFFFFF"
+      <TextBlock Name="HudStatusText" Text="{Binding StatusText}" FontSize="11" Foreground="#D8FFFFFF"
                  Classes.hudBad="{Binding IsError}"
                  TextWrapping="Wrap" MaxWidth="360"
                  IsVisible="{Binding ShowStatusText}" />

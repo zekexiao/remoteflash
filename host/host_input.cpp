@@ -18,7 +18,7 @@ void HostNetwork::onInputAuthorizationChanged(HostSession& s) {
 }
 
 void HostNetwork::applyPendingMove(HostSession& s) {
-    if (!s.pendingMove || !s.activePath || displayPaused)
+    if (!s.pendingMove || !s.activePath || inputPaused())
         return;
     if (s.pendingMove->afterOp == 0 || s.pendingMove->afterOp <= s.lastConsumedSeq) {
         injectPointerMove(s.pendingMove->x, s.pendingMove->y, monRect);
@@ -52,7 +52,7 @@ InputPipeline::Verdict HostNetwork::gate(const HostSession& s, uint64_t seq, con
         return InputPipeline::Verdict::ConsumeStale;
     if (op.kind == InputOpKind::ReleaseAll)
         return InputPipeline::Verdict::Execute;  // cleanup is always allowed
-    if (displayPaused)
+    if (inputPaused())
         return InputPipeline::Verdict::ConsumeStale;
     if (op.auth.senderAllowRev > s.clientAuthz.revision())
         return InputPipeline::Verdict::Wait;  // AllowUpdate not here yet
@@ -95,7 +95,7 @@ void HostNetwork::handlePointerMove(HostPath& p, const PointerMoveMsg& move) {
         return;
     if (move.auth.senderAllowRev != s->clientAuthz.revision() || move.auth.receiverAllowRev != s->hostAllowRev)
         return;
-    if (displayPaused || !(effective(*s) & kCapPointer))
+    if (inputPaused() || !(effective(*s) & kCapPointer))
         return;
     if (move.pointerSeq <= s->lastPointerSeq)
         return;

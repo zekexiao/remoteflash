@@ -19,6 +19,10 @@ if(WIN32)
 endif()
 add_test(NAME remoteflash_host_state_tests COMMAND remoteflash_host_state_tests)
 
+add_executable(remoteflash_service_restart_tests service_restart_tests.cpp)
+target_include_directories(remoteflash_service_restart_tests PRIVATE ../host)
+add_test(NAME remoteflash_service_restart_tests COMMAND remoteflash_service_restart_tests)
+
 add_executable(remoteflash_detail_refresh_test detail_refresh_test.cpp)
 target_include_directories(remoteflash_detail_refresh_test PRIVATE ../host)
 target_compile_features(remoteflash_detail_refresh_test PRIVATE cxx_std_20)

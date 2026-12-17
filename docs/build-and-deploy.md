@@ -263,6 +263,8 @@ dotnet publish avalonia/src/RemoteFlash.Desktop/RemoteFlash.Desktop.csproj `
 
 [构建预设](../CMakePresets.json)使用系统 vcpkg（`VCPKG_ROOT`），vcpkg 依赖见[清单](../vcpkg.json)。首次配置完成后可运行 [build.ps1](../build.ps1)（`powershell -ExecutionPolicy Bypass -File build.ps1`）构建、测试并把 Avalonia 桌面端发布到 `build/win-release/app`，日志写入 `build_log.txt`；它会先关闭占用构建输出的当前用户 `remoteflash*` 进程，这一步不需要提权。已安装的服务以 LocalSystem 运行，只能由管理员停止，脚本默认不去动它：服务二进制被锁时构建直接失败并提示先手动停服务，加 `-Elevate` 才会经 UAC 停止服务。没有 CMake 缓存时会自动配置；加 `-Configure` 可强制重新配置，加 `-Installer` 可继续生成安装包（需要先发布客户端），只改 C++ 时加 `-SkipAvalonia`，不想跑测试时加 `-SkipTests`。
 
+安装包由 `tools/installer/build_installer.ps1` 装配和打包：脚本先检查发布目录中的客户端及原生依赖，把客户端、`remoteflash_service.exe` 和可选的 `vc_redist.x64.exe` 复制到干净 stage，再调用 Inno Setup 输出 `tools/installer/Output/remoteflash-<version>-setup.exe` 及同名 `.sha256`（内容为 `<sha256>  <文件名>`，无尾随换行）。可用 `-AppDir`、`-NativeBinDir`、`-StageDir` 指向临时目录做本地验证而不覆盖现有产物，`-Hash` 写入文件描述，`REMOTEFLASH_RELEASE_VERSION`（允许 `v` 前缀）覆盖版本号。核对时比较 `Get-FileHash <setup.exe> -Algorithm SHA256` 与 `.sha256` 内容，并检查文件名和安装程序版本信息。
+
 从 `build/win-release/app/` 启动 `remoteflash.exe`。便携分发时保留整个目录，目标机器需安装 x64 Microsoft Visual C++ Redistributable。
 
 ## 构建 macOS 控制端（仅 Apple 芯片）

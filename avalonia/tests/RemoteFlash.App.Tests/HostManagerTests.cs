@@ -32,6 +32,22 @@ public sealed class HostManagerTests
     }
 
     [Theory]
+    [InlineData(true, false, 1, "exited 1 retrying")]
+    [InlineData(true, false, 0, "exited 0 retrying")]
+    [InlineData(true, false, -1073741819, "exited -1073741819 retrying")]
+    [InlineData(true, false, int.MaxValue, "exited 2147483647 retrying")]
+    [InlineData(true, false, null, "exited ? retrying")]
+    [InlineData(false, false, 1, "stopped")]
+    [InlineData(false, false, int.MaxValue, "stopped")]
+    [InlineData(false, true, 1, "stopped")]
+    [InlineData(true, true, 1, null)]
+    public void PortableHostExitPromisesARestartOnlyWhileSharingIsStillWanted(bool wanted, bool disposed,
+        int? exitCode, string? expected)
+    {
+        Assert.Equal(expected, HostManager.PortableExitEvent(wanted, disposed, exitCode));
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void DiagnosticLogUsesMostRecentlyWrittenFileAcrossHostModes(bool portableIsNewer)

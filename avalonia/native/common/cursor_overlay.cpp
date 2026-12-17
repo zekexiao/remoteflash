@@ -24,6 +24,316 @@ constexpr const char* kIBeamRows[] = {
     "  X.X",   "  X.X",   "  X.X",   "  X.X", "  X.X", "XXX.XXX", "X..X..X", "XXX XXX",
 };
 
+constexpr const char* kWaitRows[] = {
+    "",
+    "",
+    "        XXXXXXX",
+    "      XX.......XX",
+    "     X...XXXXX...X",
+    "    X..XX     XX..X",
+    "   X..X    X    X..X",
+    "   X.X    X.X    X.X",
+    "  X..X    X.X    X..X",
+    "  X.X     X.X     X.X",
+    "  X.X     X.X     X.X",
+    "  X.X     X..XX   X.X",
+    "  X.X      XX..X  X.X",
+    "  X.X        XX   X.X",
+    "  X..X           X..X",
+    "   X.X           X.X",
+    "   X..X         X..X",
+    "    X..XX     XX..X",
+    "     X...XXXXX...X",
+    "      XX.......XX",
+    "        XXXXXXX",
+    "",
+    "",
+};
+
+constexpr const char* kCrossRows[] = {
+    "",
+    "",
+    "           X",
+    "          X.X",
+    "          X.X",
+    "          X.X",
+    "          X.X",
+    "          X.X",
+    "          X.X",
+    "          X.X",
+    "   XXXXXXXX.XXXXXXXX",
+    "  X.................X",
+    "   XXXXXXXX.XXXXXXXX",
+    "          X.X",
+    "          X.X",
+    "          X.X",
+    "          X.X",
+    "          X.X",
+    "          X.X",
+    "          X.X",
+    "           X",
+    "",
+    "",
+};
+
+constexpr const char* kNoRows[] = {
+    "",
+    "",
+    "        XXXXXXX",
+    "      XX.......XX",
+    "     X...XXXXX...X",
+    "    X..XX     XX..X",
+    "   X..X        X...X",
+    "   X.X        X.XX.X",
+    "  X..X       X.X X..X",
+    "  X.X       X.X   X.X",
+    "  X.X      X.X    X.X",
+    "  X.X     X.X     X.X",
+    "  X.X    X.X      X.X",
+    "  X.X   X.X       X.X",
+    "  X..X X.X       X..X",
+    "   X.XX.X        X.X",
+    "   X...X        X..X",
+    "    X..XX     XX..X",
+    "     X...XXXXX...X",
+    "      XX.......XX",
+    "        XXXXXXX",
+    "",
+    "",
+};
+
+constexpr const char* kSizeAllRows[] = {
+    "",
+    "           X",
+    "          X.X",
+    "         X...X",
+    "         X...X",
+    "        X.....X",
+    "        X.X.X.X",
+    "         XX.XX",
+    "     XX   X.X   XX",
+    "   XX..X  X.X  X..XX",
+    "  X...XXXXX.XXXXX...X",
+    " X...................X",
+    "  X...XXXXX.XXXXX...X",
+    "   XX..X  X.X  X..XX",
+    "     XX   X.X   XX",
+    "         XX.XX",
+    "        X.X.X.X",
+    "        X.....X",
+    "         X...X",
+    "         X...X",
+    "          X.X",
+    "           X",
+    "",
+};
+
+constexpr const char* kSizeNSRows[] = {
+    "           X",    "          X.X",  "         X...X", "         X...X", "        X.....X", "        X.X.X.X",
+    "         XX.XX",  "          X.X",  "          X.X",  "          X.X",  "          X.X",   "          X.X",
+    "          X.X",   "          X.X",  "          X.X",  "          X.X",  "         XX.XX",  "        X.X.X.X",
+    "        X.....X", "         X...X", "         X...X", "          X.X",  "           X",
+};
+
+constexpr const char* kSizeWERows[] = {
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "    XX           XX",
+    "  XX..X         X..XX",
+    " X...XXXXXXXXXXXXX...X",
+    "X.....................X",
+    " X...XXXXXXXXXXXXX...X",
+    "  XX..X         X..XX",
+    "    XX           XX",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+};
+
+constexpr const char* kSizeNWSERows[] = {
+    "",
+    "",
+    "   XXX",
+    "  X...XX",
+    "  X.....X",
+    "  X...XX",
+    "   X.X.X",
+    "   X.XX.X",
+    "    X  X.X",
+    "        X.X",
+    "         X.X",
+    "          X.X",
+    "           X.X",
+    "            X.X",
+    "             X.X  X",
+    "              X.XX.X",
+    "               X.X.X",
+    "               XX...X",
+    "              X.....X",
+    "               XX...X",
+    "                 XXX",
+    "",
+    "",
+};
+
+constexpr const char* kSizeNESWRows[] = {
+    "",
+    "",
+    "                 XXX",
+    "               XX...X",
+    "              X.....X",
+    "               XX...X",
+    "               X.X.X",
+    "              X.XX.X",
+    "             X.X  X",
+    "            X.X",
+    "           X.X",
+    "          X.X",
+    "         X.X",
+    "        X.X",
+    "    X  X.X",
+    "   X.XX.X",
+    "   X.X.X",
+    "  X...XX",
+    "  X.....X",
+    "  X...XX",
+    "   XXX",
+    "",
+    "",
+};
+
+constexpr const char* kUpArrowRows[] = {
+    "           X",
+    "          X.X",
+    "         X...X",
+    "         X...X",
+    "        X.....X",
+    "        X.X.X.X",
+    "         XX.XX",
+    "          X.X",
+    "          X.X",
+    "          X.X",
+    "          X.X",
+    "          X.X",
+    "          X.X",
+    "          X.X",
+    "          X.X",
+    "          X.X",
+    "          X.X",
+    "          X.X",
+    "          X.X",
+    "          X.X",
+    "           X",
+    "",
+    "",
+};
+
+constexpr const char* kHandRows[] = {
+    "X",
+    "XX          X  X",
+    "X.X        X.XX.X X",
+    "X..X       X.XX.XX.X",
+    "X...X      X.XX.XX.X",
+    "X....X     X.XX.XX.X",
+    "X.....X    X.XX.XX.X",
+    "X......X   X.XX.XX.X",
+    "X.......X  X.XX.XX.X",
+    "X........X  X  X  X",
+    "X.........X",
+    "X..........X",
+    "X......XXXXX",
+    "X...X..X",
+    "X..XX..X",
+    "X.X  X..X",
+    "XX   X..X",
+    "X     X..X",
+    "      X..X",
+    "       XX",
+};
+
+constexpr const char* kAppStartingRows[] = {
+    "            XXXXX",
+    "           X.....X",
+    "          X..XXX..X",
+    "         X..X   X..X",
+    "         X.X     X.X",
+    "         X.X     X.X",
+    "         X.X     X.X",
+    "         X..X   X..X",
+    "          X..XXX..X",
+    "           X.....X",
+    "            XXXXX",
+    "",
+    "",
+    "X",
+    "XX",
+    "X.X",
+    "X..X",
+    "X...X",
+    "X....X",
+    "X.....X",
+    "X......X",
+    "X.......X",
+    "X........X",
+    "X.........X",
+    "X..........X",
+    "X......XXXXX",
+    "X...X..X",
+    "X..XX..X",
+    "X.X  X..X",
+    "XX   X..X",
+    "X     X..X",
+    "      X..X",
+    "       XX",
+};
+
+constexpr const char* kHelpRows[] = {
+    "            XXXXX",
+    "           X.....X",
+    "          X..XXX..X",
+    "         X...X  X..X",
+    "         X.XX.X  X.X",
+    "         X.X X.X X.X",
+    "         X.X  X.XX.X",
+    "         X..X  X...X",
+    "          X..XXX..X",
+    "           X.....X",
+    "            XXXXX",
+    "",
+    "",
+    "X",
+    "XX",
+    "X.X",
+    "X..X",
+    "X...X",
+    "X....X",
+    "X.....X",
+    "X......X",
+    "X.......X",
+    "X........X",
+    "X.........X",
+    "X..........X",
+    "X......XXXXX",
+    "X...X..X",
+    "X..XX..X",
+    "X.X  X..X",
+    "XX   X..X",
+    "X     X..X",
+    "      X..X",
+    "       XX",
+};
+
 struct Sprite {
     const char* const* rows;
     int h;
@@ -33,6 +343,30 @@ struct Sprite {
 
 constexpr Sprite kArrow{kArrowRows, static_cast<int>(std::size(kArrowRows)), 0, 0, 12};
 constexpr Sprite kIBeam{kIBeamRows, static_cast<int>(std::size(kIBeamRows)), 3, 8, 7};
+constexpr Sprite kWait{kWaitRows, static_cast<int>(std::size(kWaitRows)), 11, 11, 23};
+constexpr Sprite kCross{kCrossRows, static_cast<int>(std::size(kCrossRows)), 11, 11, 23};
+constexpr Sprite kHand{kHandRows, static_cast<int>(std::size(kHandRows)), 0, 0, 21};
+constexpr Sprite kNo{kNoRows, static_cast<int>(std::size(kNoRows)), 11, 11, 23};
+constexpr Sprite kSizeAll{kSizeAllRows, static_cast<int>(std::size(kSizeAllRows)), 11, 11, 23};
+constexpr Sprite kSizeNS{kSizeNSRows, static_cast<int>(std::size(kSizeNSRows)), 11, 11, 23};
+constexpr Sprite kSizeWE{kSizeWERows, static_cast<int>(std::size(kSizeWERows)), 11, 11, 23};
+constexpr Sprite kSizeNWSE{kSizeNWSERows, static_cast<int>(std::size(kSizeNWSERows)), 11, 11, 23};
+constexpr Sprite kSizeNESW{kSizeNESWRows, static_cast<int>(std::size(kSizeNESWRows)), 11, 11, 23};
+constexpr Sprite kAppStarting{kAppStartingRows, static_cast<int>(std::size(kAppStartingRows)), 0, 13, 21};
+constexpr Sprite kHelp{kHelpRows, static_cast<int>(std::size(kHelpRows)), 0, 13, 21};
+constexpr Sprite kUpArrow{kUpArrowRows, static_cast<int>(std::size(kUpArrowRows)), 11, 11, 23};
+
+constexpr const Sprite* kSprites[] = {
+    &kArrow,  &kIBeam,  &kWait,     &kCross,    &kHand,        &kNo,   &kSizeAll,
+    &kSizeNS, &kSizeWE, &kSizeNWSE, &kSizeNESW, &kAppStarting, &kHelp, &kUpArrow,
+};
+static_assert(std::size(kSprites) == static_cast<size_t>(CursorShape::UpArrow) + 1);
+
+const Sprite& spriteForShape(int shape) {
+    if (shape >= 0 && shape < static_cast<int>(std::size(kSprites)))
+        return *kSprites[shape];
+    return kArrow;
+}
 
 uint32_t* pixelRow(char* pixels, int stride, int x, int y) {
     return reinterpret_cast<uint32_t*>(pixels + static_cast<std::ptrdiff_t>(y) * stride) + x;
@@ -44,7 +378,7 @@ PixelRect CursorOverlay::draw(char* pixels, int stride, const PixelRect& picture
     painted_ = {};
     if (!cursor.visible || picture.w <= 0 || picture.h <= 0)
         return {};
-    const Sprite& sprite = cursor.shape == static_cast<int>(CursorShape::IBeam) ? kIBeam : kArrow;
+    const Sprite& sprite = spriteForShape(cursor.shape);
     const int left =
         picture.x + static_cast<int>(std::lround(std::clamp(cursor.x, 0.0, 1.0) * (picture.w - 1))) - sprite.hotX;
     const int top =

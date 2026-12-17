@@ -29,7 +29,10 @@ public sealed class ConnectionProfile
     public bool RelayTcpOnly { get; init; }
     public Uri? RelayProxy { get; init; }
     public Func<string, Uri?>? ResolveRelayProxy { get; init; }
-    // kCodecCap bitmask advertised to the host (0 = platform default).
+    // kCodecCap* bitmask advertised to the host (0 = platform default). New
+    // clients should include kCodecCapH264Chroma444/kCodecCapHevcChroma444 for
+    // per-codec 4:4:4 support; kCodecCapChroma444 remains the legacy both-codec
+    // claim for older hosts.
     public int CodecCaps { get; init; }
     public byte[]? AccountTicket { get; init; }
 }

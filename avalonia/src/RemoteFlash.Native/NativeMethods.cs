@@ -196,6 +196,29 @@ internal static class NativeMethods
     internal static extern int rf_fetch_virtual_display_result(IntPtr handle, out uint requestId, out int status, out int active);
 
     [DllImport(Library)]
+    internal static extern int rf_can_manage_monitors(IntPtr handle);
+
+    [DllImport(Library)]
+    internal static extern int rf_request_monitor_list(IntPtr handle, uint requestId);
+
+    [DllImport(Library)]
+    internal static extern int rf_fetch_monitor_list(IntPtr handle, out uint requestId, out int status, out int count);
+
+    [DllImport(Library)]
+    internal static extern int rf_monitor_entry(IntPtr handle, int index, out int monitorIndex, out int flags,
+        out int width, out int height, out int left, out int top, out int right, out int bottom,
+        [Out] byte[] name, int nameSize);
+
+    [DllImport(Library)]
+    internal static extern int rf_request_monitor_switch(IntPtr handle, uint requestId, int monitorIndex);
+
+    [DllImport(Library)]
+    internal static extern int rf_cancel_monitor_request(IntPtr handle, uint requestId);
+
+    [DllImport(Library)]
+    internal static extern int rf_fetch_monitor_switch_result(IntPtr handle, out uint requestId, out int status);
+
+    [DllImport(Library)]
     internal static extern int rf_post_clipboard(IntPtr handle, int mode, byte[] data, int size);
 
     [DllImport(Library)]

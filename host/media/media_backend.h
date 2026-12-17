@@ -16,5 +16,7 @@ struct MediaBackend {
 
 MediaBackend createMediaBackend();
 EncoderCaps probeEncoderCaps(unsigned vendorId);
+// Enumerates the host's existing displays without depending on a live capture.
+std::vector<MonitorInfo> enumerateMonitors();
 
 }  // namespace remoteflash::media

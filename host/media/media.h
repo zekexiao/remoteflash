@@ -6,6 +6,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "detail_refresh.h"
 #include "remoteflash/protocol.h"
@@ -81,10 +82,26 @@ struct CaptureFormat {
     int height = 0;
     int refreshHz = 0;  // 0 = unknown; the host derives its default fps ceiling from it
     unsigned vendorId = 0;
+    int monitorIndex = -1;    // Enumerated capture index this source was opened on.
     std::string description;
+    std::string monitorName;  // Short platform name used to mark the current monitor in listings.
     DisplayBounds bounds;
 #ifdef _WIN32
     std::wstring monitorId;  // Monitor device interface, stable across DXGI index changes.
+#endif
+};
+
+// One host display, in the same adapter/output order as FrameSource initialize
+// selects. `index` is the value CaptureOptions::monitorIndex accepts.
+struct MonitorInfo {
+    int index = 0;
+    std::string name;
+    DisplayBounds bounds;
+    int width = 0;
+    int height = 0;
+    bool primary = false;
+#ifdef _WIN32
+    std::wstring monitorId;
 #endif
 };
 

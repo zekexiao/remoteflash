@@ -38,6 +38,7 @@ public class MainActivity : AvaloniaMainActivity
 
     private ConnectivityManager? _connectivity;
     private NetworkCallback? _networkCallback;
+    private AndroidImeInput? _imeInput;
     // The Android namespace is relative to this one, so the uri type of the
     // framework needs the global name.
     private TaskCompletionSource<global::Android.Net.Uri?>? _pendingSaveLocation;
@@ -53,6 +54,8 @@ public class MainActivity : AvaloniaMainActivity
         PlatformFeatures.PickQrImage = PickQrImageAsync;
         base.OnCreate(savedInstanceState);
         Current = this;
+        _imeInput = new AndroidImeInput(this);
+        PlatformFeatures.ImeInput = _imeInput;
         // The phone has no storage permission: the file transfer page stages
         // its downloads in the app's own folder and moves them to a visible
         // place afterwards. The application context keeps the static hooks
@@ -120,6 +123,10 @@ public class MainActivity : AvaloniaMainActivity
     {
         ReleaseSleepInhibition();
         UnregisterNetworkMonitor();
+        _imeInput?.Detach();
+        if (ReferenceEquals(PlatformFeatures.ImeInput, _imeInput))
+            PlatformFeatures.ImeInput = null;
+        _imeInput = null;
         if (ReferenceEquals(Current, this))
             Current = null;
         base.OnDestroy();
@@ -255,40 +262,98 @@ public class MainActivity : AvaloniaMainActivity
     }
 
     // Prefer codecs that have a hardware implementation, and tell the host
-    // nothing when none is identified. kCodecCapChroma444 is deliberately not
-    // advertised: the host applies that bit independently of the codec, so a
-    // device that can decode H.264 High 4:4:4 would still be sent HEVC Main
-    // 4:4:4 whenever the host is configured for HEVC, and MediaCodec has no
-    // stable binding to request that profile. Keeping 4:4:4 on Android needs a
-    // per-codec capability in the protocol.
+    // nothing when none is identified. H.264 4:4:4 is advertised only when
+    // the AVC decoder that would actually be selected (hardware first, same
+    // precedence as the codec mask below) reports the AVC High 4:4:4
+    // Predictive profile. Merely listing an AVC decoder is not enough: a
+    // device may only expose Baseline/Main/High, and the host would then send
+    // 4:4:4 video it cannot decode. HEVC 4:4:4 stays clear because MediaCodec
+    // has no stable profile binding to request HEVC Main 4:4:4. Nor is the
+    // legacy kCodecCapChroma444 claim sent: older hosts treat that bit as
+    // covering both codecs and would send HEVC 4:4:4. Keep this mask in sync
+    // with kCodecCap* in protocol.h.
     private static int QueryCodecCaps()
     {
+        const int h264 = 1 << 0;
+        const int hevc = 1 << 1;
+        const int h264Chroma444 = 1 << 3;
+        const string avcMime = "video/avc";
         var any = 0;
         var hardware = 0;
+        MediaCodecInfo? selectedAvc = null;
+        MediaCodecInfo? fallbackAvc = null;
         var list = new MediaCodecList(MediaCodecListKind.RegularCodecs);
         foreach (var info in list.GetCodecInfos() ?? [])
         {
             if (info.IsEncoder)
                 continue;
+            var hasAvc = false;
+            // MediaCodecInfo.IsHardwareAccelerated was added in API 29;
+            // the app's minimum is API 28.
+            var isHardware = OperatingSystem.IsAndroidVersionAtLeast(29) && info.IsHardwareAccelerated;
             foreach (var type in info.GetSupportedTypes() ?? [])
             {
                 var bit = type?.ToLowerInvariant() switch
                 {
-                    "video/avc" => 1,
-                    "video/hevc" => 2,
+                    avcMime => h264,
+                    "video/hevc" => hevc,
                     _ => 0,
                 };
                 if (bit == 0)
                     continue;
+                if (bit == h264)
+                    hasAvc = true;
                 any |= bit;
-                // MediaCodecInfo.IsHardwareAccelerated was added in API 29;
-                // the app's minimum is API 28.
-                if (OperatingSystem.IsAndroidVersionAtLeast(29) && info.IsHardwareAccelerated)
+                if (isHardware)
                     hardware |= bit;
             }
+            if (!hasAvc)
+                continue;
+            if (fallbackAvc is null)
+                fallbackAvc = info;
+            if (isHardware && selectedAvc is null)
+                selectedAvc = info;
         }
 
-        return hardware != 0 ? hardware : any;
+        var caps = hardware != 0 ? hardware : any;
+        if ((caps & h264) != 0)
+        {
+            var avc = hardware != 0 ? selectedAvc : fallbackAvc;
+            if (avc is not null && SupportsAvcHigh444(avc))
+                caps |= h264Chroma444;
+        }
+        return caps;
+    }
+
+    private static bool SupportsAvcHigh444(MediaCodecInfo info)
+    {
+        // New .NET Android bindings expose CodecProfileLevel.Profile as the
+        // MediaCodecProfileType enum (and mark the old AVCProfileHigh444 int
+        // constant obsolete). The framework's profile constant is 0x40 (64),
+        // while H.264 profile_idc 244 identifies High 4:4:4 Predictive.
+        // Compare the numeric value so both the framework constant and a raw
+        // profile_idc listing are accepted; any other profile means 4:2:0 only.
+        const int avcProfileHigh444 = 0x40;
+        const int avcProfileHigh444Idc = 244;
+        try
+        {
+            var capabilities = info.GetCapabilitiesForType("video/avc");
+            foreach (var level in capabilities?.ProfileLevels ?? [])
+            {
+                if (level is null)
+                    continue;
+                var profile = (int)level.Profile;
+                if (profile == avcProfileHigh444 || profile == avcProfileHigh444Idc)
+                    return true;
+            }
+        }
+        catch (Exception)
+        {
+            // A vendor codec can reject capability probing; treat it as no
+            // 4:4:4 support instead of failing startup.
+            return false;
+        }
+        return false;
     }
 
 #pragma warning disable CA1422 // Android 15 deprecates SetDecorFitsSystemWindows; the legacy path covers API 28-29.

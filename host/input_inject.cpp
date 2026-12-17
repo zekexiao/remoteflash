@@ -11,17 +11,6 @@
 
 using namespace remoteflash;
 
-namespace {
-
-// Tag written into dwExtraInfo of every injected input event. A client running
-// on the same desktop as the host (loopback testing) receives the host's own
-// injected clicks; without the tag the client would send them straight back and
-// the two sides would ping-pong clicks forever. Avalonia leaves the extra info
-// untouched, so the client can recognise and drop its own echo.
-constexpr ULONG_PTR kInjectedInputTag = 0x52464C4D;  // 'RFLM'
-
-}  // namespace
-
 namespace input_backend {
 
 bool available() {

@@ -82,6 +82,10 @@ enum class ReliableApp : uint8_t {
     HostStatus = 24,    // host -> activated client: read-only system metadata
     VirtualDisplayRequest = 25, // client -> host: requestId(4 LE, nonzero), action(1)
     VirtualDisplayResult = 26,  // host -> client: requestId(4 LE, nonzero), status(1), active(0/1)
+    MonitorListRequest = 27,    // client -> host: requestId(4 LE, nonzero)
+    MonitorListResult = 28,     // host -> client: requestId(4), status(1), count(1), entries
+    MonitorSwitchRequest = 29,  // client -> host: requestId(4), index(1)
+    MonitorSwitchResult = 30,   // host -> client: requestId(4), status(1)
 };
 // clang-format on
 
@@ -107,6 +111,9 @@ inline constexpr uint32_t kCapsDefined = ((1u << 10) - 1) & ~(1u << 7);
 inline constexpr uint32_t kCapClipPng = 1u << 7;
 // Host capability only. Both physical keyboard and pointer permissions are required.
 inline constexpr uint32_t kCapVirtualDisplay = 1u << 10;
+// Host capability only: the host can list and switch its existing displays.
+// Never put this bit in Allow; the host gates it on keyboard + pointer control.
+inline constexpr uint32_t kCapMonitorSwitch = 1u << 11;
 
 enum class VirtualDisplayAction : uint8_t { Add = 1, Restore = 2 };
 enum class VirtualDisplayStatus : uint8_t {
@@ -126,6 +133,51 @@ struct VirtualDisplayResultMsg {
     uint32_t requestId;
     VirtualDisplayStatus status;
     bool active;
+};
+
+// Monitor enumeration/switch (host-only capability kCapMonitorSwitch).
+// MonitorListResult payload: requestId(4) status(1) count(1) entries{...}
+//   entry: index(1) flags(1) width(2) height(2) left/top/right/bottom(4 each)
+//          nameLen(1) name(UTF-8)
+// MonitorSwitchRequest payload: requestId(4) index(1)
+// MonitorSwitchResult payload: requestId(4) status(1)
+inline constexpr uint8_t kMonitorFlagPrimary = 1u << 0;
+inline constexpr uint8_t kMonitorFlagCurrent = 1u << 1;
+inline constexpr size_t kMonitorMaxCount = 16;
+inline constexpr size_t kMonitorNameMaxBytes = 64;
+inline constexpr size_t kMonitorEntryFixedSize = 1 + 1 + 2 + 2 + 4 + 4 + 4 + 4 + 1;
+inline constexpr size_t kMonitorListResultMax =
+    1 + 4 + 1 + 1 + kMonitorMaxCount * (kMonitorEntryFixedSize + kMonitorNameMaxBytes);
+
+enum class MonitorListStatus : uint8_t { Ok = 0, Denied = 1, Busy = 2, Failed = 3 };
+enum class MonitorSwitchStatus : uint8_t { Ok = 0, Denied = 1, Busy = 2, Failed = 3, NotFound = 4, Conflict = 5 };
+
+struct MonitorListRequestMsg {
+    uint32_t requestId = 0;
+};
+struct MonitorEntry {
+    uint8_t index = 0;
+    uint8_t flags = 0;  // kMonitorFlagPrimary | kMonitorFlagCurrent
+    uint16_t width = 0;
+    uint16_t height = 0;
+    int32_t left = 0;
+    int32_t top = 0;
+    int32_t right = 0;
+    int32_t bottom = 0;
+    std::string name;  // legal UTF-8, 1..kMonitorNameMaxBytes, no NUL
+};
+struct MonitorListResultMsg {
+    uint32_t requestId = 0;
+    MonitorListStatus status = MonitorListStatus::Ok;
+    std::vector<MonitorEntry> monitors;
+};
+struct MonitorSwitchRequestMsg {
+    uint32_t requestId = 0;
+    uint8_t index = 0;
+};
+struct MonitorSwitchResultMsg {
+    uint32_t requestId = 0;
+    MonitorSwitchStatus status = MonitorSwitchStatus::Ok;
 };
 
 // The auth prefix carried by every permission-gated reliable message: the
@@ -183,8 +235,9 @@ struct SessionConfigMsg {
 };
 inline constexpr size_t kSessionConfigBodySize = 16;
 
-// Host media capabilities (MediaInfo). Codec bits reuse kCodecCap*; chroma
-// bits use their own mask because kCodecCapChroma444 is a decoder-only claim.
+// Host media capabilities (MediaInfo). Codec bits reuse kCodecCapH264/Hevc;
+// chroma bits use their own mask because the encoder cap is reported as a
+// single chroma capability rather than per-codec.
 inline constexpr uint8_t kChromaCapYuv420 = 1 << 0;
 inline constexpr uint8_t kChromaCapYuv444 = 1 << 1;
 inline constexpr uint8_t kChromaCapGray = 1 << 2;
@@ -597,10 +650,28 @@ struct Hello {
 // platform makes the distinction.
 inline constexpr uint8_t kCodecCapH264 = 1 << 0;
 inline constexpr uint8_t kCodecCapHevc = 1 << 1;
-// The client can decode 4:4:4 chroma. Desktop GPUs have no 4:4:4 hardware
-// decoder, so this bit means the client can fall back to software decoding.
-// Hosts keep 4:2:0 for clients that leave it clear.
+// Legacy 4:4:4 claim: the client can decode 4:4:4 for every codec it lists.
+// Desktop GPUs have no 4:4:4 hardware decoder, so this means the client can
+// fall back to software decoding. Kept for older clients/hosts; new peers
+// should use the per-codec bits below so a platform that can decode only one
+// codec's 4:4:4 profile is not sent the other.
 inline constexpr uint8_t kCodecCapChroma444 = 1 << 2;
+// Per-codec 4:4:4 decode claims. A selected codec supports 4:4:4 when its
+// specific bit (or the legacy bit above) is present. kCodecCapHevcChroma444
+// does not imply H.264 4:4:4 and vice versa.
+inline constexpr uint8_t kCodecCapH264Chroma444 = 1 << 3;
+inline constexpr uint8_t kCodecCapHevcChroma444 = 1 << 4;
+
+// Whether a client capability mask allows 4:4:4 for the selected codec.
+// Zero means the client did not advertise capabilities (historical behavior
+// keeps 4:4:4 available); the legacy bit covers both codecs.
+inline constexpr bool codecCapsSupport444(uint8_t caps, Codec codec) {
+    if (caps == 0)
+        return true;
+    if (caps & kCodecCapChroma444)
+        return true;
+    return (caps & (codec == Codec::Hevc ? kCodecCapHevcChroma444 : kCodecCapH264Chroma444)) != 0;
+}
 
 inline constexpr size_t kHandshakeKeySize = kKemPublicKeySize;
 inline constexpr size_t kHandshakeKeyHashSize = 32;
@@ -888,6 +959,178 @@ inline bool readVirtualDisplayResult(std::span<const uint8_t> msg, VirtualDispla
         out.status > VirtualDisplayStatus::Conflict || active > 1)
         return false;
     out.active = active != 0;
+    return true;
+}
+
+// Strict UTF-8 validation for short wire text (monitor names). Rejects NUL,
+// overlong encodings, surrogates and codepoints above U+10FFFF.
+inline bool validUtf8(std::string_view s) {
+    size_t i = 0;
+    while (i < s.size()) {
+        const auto c = static_cast<unsigned char>(s[i++]);
+        if (c == 0)
+            return false;
+        if (c < 0x80)
+            continue;
+        int extra = 0;
+        uint32_t cp = 0;
+        if ((c & 0xE0) == 0xC0) {
+            if (c < 0xC2)
+                return false;
+            extra = 1;
+            cp = c & 0x1F;
+        } else if ((c & 0xF0) == 0xE0) {
+            extra = 2;
+            cp = c & 0x0F;
+        } else if ((c & 0xF8) == 0xF0) {
+            if (c > 0xF4)
+                return false;
+            extra = 3;
+            cp = c & 0x07;
+        } else {
+            return false;
+        }
+        if (i + static_cast<size_t>(extra) > s.size())
+            return false;
+        for (int k = 0; k < extra; ++k) {
+            const auto b = static_cast<unsigned char>(s[i++]);
+            if ((b & 0xC0) != 0x80)
+                return false;
+            cp = (cp << 6) | (b & 0x3F);
+        }
+        if (extra == 2 && (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF)))
+            return false;
+        if (extra == 3 && (cp < 0x10000 || cp > 0x10FFFF))
+            return false;
+    }
+    return true;
+}
+
+// Truncates validated UTF-8 to at most maxBytes without splitting a codepoint.
+inline std::string truncateUtf8(std::string_view text, size_t maxBytes) {
+    if (text.size() <= maxBytes)
+        return std::string(text);
+    size_t n = maxBytes;
+    while (n > 0 && (static_cast<unsigned char>(text[n]) & 0xC0) == 0x80)
+        --n;
+    return std::string(text.substr(0, n));
+}
+
+inline size_t writeMonitorListRequest(std::span<uint8_t> out, const MonitorListRequestMsg& m) {
+    if (!m.requestId)
+        return 0;
+    return protocol_detail::writeFields(out, ReliableApp::MonitorListRequest, m.requestId);
+}
+
+inline bool readMonitorListRequest(std::span<const uint8_t> msg, MonitorListRequestMsg& out) {
+    return msg.size() == 1 + 4 && msg[0] == static_cast<uint8_t>(ReliableApp::MonitorListRequest) &&
+           protocol_detail::readTaggedBody<4>(msg, out.requestId) && out.requestId != 0;
+}
+
+inline size_t writeMonitorListResult(std::span<uint8_t> out, const MonitorListResultMsg& m) {
+    if (!m.requestId || m.status > MonitorListStatus::Failed || m.monitors.size() > kMonitorMaxCount)
+        return 0;
+    if (m.status != MonitorListStatus::Ok && !m.monitors.empty())
+        return 0;
+    size_t need = 1 + 4 + 1 + 1;
+    uint8_t previous = 0;
+    bool havePrevious = false;
+    for (const auto& e : m.monitors) {
+        if ((e.flags & ~(kMonitorFlagPrimary | kMonitorFlagCurrent)) != 0)
+            return 0;
+        if (e.name.empty() || e.name.size() > kMonitorNameMaxBytes || !validUtf8(e.name))
+            return 0;
+        if (e.width == 0 || e.height == 0)
+            return 0;
+        if (static_cast<int64_t>(e.right) - e.left != e.width || static_cast<int64_t>(e.bottom) - e.top != e.height)
+            return 0;
+        if (havePrevious && e.index <= previous)
+            return 0;
+        previous = e.index;
+        havePrevious = true;
+        need += kMonitorEntryFixedSize + e.name.size();
+    }
+    if (need > kMonitorListResultMax || need > out.size())
+        return 0;
+    ByteWriter w(out);
+    w.put(ReliableApp::MonitorListResult, m.requestId, static_cast<uint8_t>(m.status),
+          static_cast<uint8_t>(m.monitors.size()));
+    for (const auto& e : m.monitors) {
+        w.put(e.index, e.flags, e.width, e.height, e.left, e.top, e.right, e.bottom,
+              static_cast<uint8_t>(e.name.size()));
+        w.putBytes({reinterpret_cast<const uint8_t*>(e.name.data()), e.name.size()});
+    }
+    return w.ok() ? w.size() : 0;
+}
+
+inline bool readMonitorListResult(std::span<const uint8_t> msg, MonitorListResultMsg& out) {
+    if (msg.size() < 1 + 4 + 1 + 1 || msg.size() > kMonitorListResultMax ||
+        msg[0] != static_cast<uint8_t>(ReliableApp::MonitorListResult))
+        return false;
+    ByteReader r(msg.subspan(1));
+    uint32_t requestId = 0;
+    uint8_t status = 0, count = 0;
+    if (!r.get(requestId, status, count) || requestId == 0 ||
+        status > static_cast<uint8_t>(MonitorListStatus::Failed) || count > kMonitorMaxCount)
+        return false;
+    if (status != static_cast<uint8_t>(MonitorListStatus::Ok) && count != 0)
+        return false;
+    MonitorListResultMsg parsed;
+    parsed.requestId = requestId;
+    parsed.status = static_cast<MonitorListStatus>(status);
+    parsed.monitors.reserve(count);
+    uint8_t previous = 0;
+    for (uint8_t i = 0; i < count; ++i) {
+        MonitorEntry e;
+        uint8_t nameLen = 0;
+        if (!r.get(e.index, e.flags, e.width, e.height, e.left, e.top, e.right, e.bottom, nameLen))
+            return false;
+        if ((e.flags & ~(kMonitorFlagPrimary | kMonitorFlagCurrent)) != 0)
+            return false;
+        if (e.width == 0 || e.height == 0)
+            return false;
+        if (static_cast<int64_t>(e.right) - e.left != e.width || static_cast<int64_t>(e.bottom) - e.top != e.height)
+            return false;
+        if (i > 0 && e.index <= previous)
+            return false;
+        if (nameLen == 0 || nameLen > kMonitorNameMaxBytes || r.rest().size() < nameLen)
+            return false;
+        e.name.assign(reinterpret_cast<const char*>(r.rest().data()), nameLen);
+        if (!validUtf8(e.name) || !r.take(nameLen))
+            return false;
+        previous = e.index;
+        parsed.monitors.push_back(std::move(e));
+    }
+    if (!r.rest().empty())
+        return false;
+    out = std::move(parsed);
+    return true;
+}
+
+inline size_t writeMonitorSwitchRequest(std::span<uint8_t> out, const MonitorSwitchRequestMsg& m) {
+    if (!m.requestId)
+        return 0;
+    return protocol_detail::writeFields(out, ReliableApp::MonitorSwitchRequest, m.requestId, m.index);
+}
+
+inline bool readMonitorSwitchRequest(std::span<const uint8_t> msg, MonitorSwitchRequestMsg& out) {
+    return msg.size() == 1 + 5 && msg[0] == static_cast<uint8_t>(ReliableApp::MonitorSwitchRequest) &&
+           protocol_detail::readTaggedBody<5>(msg, out.requestId, out.index) && out.requestId != 0;
+}
+
+inline size_t writeMonitorSwitchResult(std::span<uint8_t> out, const MonitorSwitchResultMsg& m) {
+    if (!m.requestId || m.status > MonitorSwitchStatus::Conflict)
+        return 0;
+    return protocol_detail::writeFields(out, ReliableApp::MonitorSwitchResult, m.requestId, m.status);
+}
+
+inline bool readMonitorSwitchResult(std::span<const uint8_t> msg, MonitorSwitchResultMsg& out) {
+    uint8_t status = 0;
+    if (msg.size() != 1 + 5 || msg[0] != static_cast<uint8_t>(ReliableApp::MonitorSwitchResult) ||
+        !protocol_detail::readTaggedBody<5>(msg, out.requestId, status) || out.requestId == 0 ||
+        status > static_cast<uint8_t>(MonitorSwitchStatus::Conflict))
+        return false;
+    out.status = static_cast<MonitorSwitchStatus>(status);
     return true;
 }
 

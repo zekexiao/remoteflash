@@ -8,6 +8,7 @@
 
 #include "net_session.h"
 #include "remoteflash/clock.h"
+#include "remoteflash/host_status_state.h"
 #include "remoteflash/crypto.h"
 #include "remoteflash/log.h"
 #include "remoteflash/utf8_path.h"
@@ -312,6 +313,50 @@ void StreamClient::NetSession::dispatchReliable(Candidate& c, std::vector<uint8_
             client.displayResults_.pop_front();
         break;
     }
+    case ReliableApp::MonitorListResult: {
+        MonitorListResultMsg result;
+        if (!readMonitorListResult(msg, result))
+            break;
+        std::lock_guard lk(client.displayMutex_);
+        auto& ids = client.monitorListOutstanding_;
+        const auto it = std::find(ids.begin(), ids.end(), result.requestId);
+        if (it == ids.end())
+            break;
+        ids.erase(it);
+        StreamClient::MonitorListing listing;
+        listing.requestId = result.requestId;
+        listing.status = static_cast<uint8_t>(result.status);
+        for (auto& entry : result.monitors) {
+            StreamClient::RemoteMonitor monitor;
+            monitor.index = entry.index;
+            monitor.flags = entry.flags;
+            monitor.width = entry.width;
+            monitor.height = entry.height;
+            monitor.left = entry.left;
+            monitor.top = entry.top;
+            monitor.right = entry.right;
+            monitor.bottom = entry.bottom;
+            monitor.name = std::move(entry.name);
+            listing.monitors.push_back(std::move(monitor));
+        }
+        client.monitorListResult_ = std::move(listing);
+        break;
+    }
+    case ReliableApp::MonitorSwitchResult: {
+        MonitorSwitchResultMsg result;
+        if (!readMonitorSwitchResult(msg, result))
+            break;
+        std::lock_guard lk(client.displayMutex_);
+        auto& ids = client.monitorSwitchOutstanding_;
+        const auto it = std::find(ids.begin(), ids.end(), result.requestId);
+        if (it == ids.end())
+            break;
+        ids.erase(it);
+        client.monitorSwitchResults_.push_back(result);
+        if (client.monitorSwitchResults_.size() > 16)
+            client.monitorSwitchResults_.pop_front();
+        break;
+    }
     case ReliableApp::PasteResult: {
         PasteResultMsg pr;
         if (!parsePasteResult(msg, pr))
@@ -348,8 +393,7 @@ void StreamClient::NetSession::dispatchReliable(Candidate& c, std::vector<uint8_
         HostStatusMsg status;
         if (&c == active && parseHostStatus(msg, status)) {
             std::lock_guard lk(client.runtimeMutex_);
-            client.runtimeInfo_.hostStatus = status;
-            client.runtimeInfo_.hostStatusReceivedUs = nowUs();
+            storeHostStatus(client.runtimeInfo_.hostStatus, client.runtimeInfo_.hostStatusReceivedUs, status, nowUs());
         }
         break;
     }
@@ -407,7 +451,7 @@ void StreamClient::NetSession::pumpActiveSession(uint64_t now) {
         constexpr auto clipBits = kCapClipToHost | kCapClipFromHost | kCapPasteVersioned;
         nextAllow = (nextAllow & ~clipBits) | (computeAllow() & clipBits);
     }
-    const bool displayCapable = (c.host.snapshot().caps & kCapVirtualDisplay) != 0;
+    const bool displayCapable = (c.host.snapshot().caps & (kCapVirtualDisplay | kCapMonitorSwitch)) != 0;
     if (displayCapable) {
         constexpr auto control = kCapKeyPhysical | kCapPointer;
         std::erase_if(displayTx, [&](uint32_t id) { return !c.ch.rtx.pending(id); });
@@ -496,6 +540,20 @@ void StreamClient::NetSession::pumpActiveSession(uint64_t now) {
             if (const auto id = c.ch.rtx.queue({bytes, n})) {
                 displayTx.push_back(*id);
                 client.displayRequests_.pop_front();
+            }
+        }
+        if (client.monitorAllowed_ && !client.displayWatch_ && !client.displayRevoke_) {
+            if (!client.monitorListRequests_.empty()) {
+                uint8_t bytes[5];
+                const auto n = writeMonitorListRequest(bytes, client.monitorListRequests_.front());
+                if (n && c.ch.rtx.queue({bytes, n}))
+                    client.monitorListRequests_.pop_front();
+            }
+            if (!client.monitorSwitchRequests_.empty()) {
+                uint8_t bytes[6];
+                const auto n = writeMonitorSwitchRequest(bytes, client.monitorSwitchRequests_.front());
+                if (n && c.ch.rtx.queue({bytes, n}))
+                    client.monitorSwitchRequests_.pop_front();
             }
         }
     }

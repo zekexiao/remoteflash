@@ -270,7 +270,7 @@ void HostNetwork::handleEncrypted(HostPath& p, const Endpoint* from, size_t plai
     }
     case ControlType::Nack: {
         const Nack nack = readNack(r);
-        if (r.ok() && !displayPaused && p.kind == HostPath::Kind::Udp) {
+        if (r.ok() && !inputPaused() && p.kind == HostPath::Kind::Udp) {
             if (HostSession* s = sessionForPath(p)) {
                 VideoSink sink;
                 sink.udp = p.udp;

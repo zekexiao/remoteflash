@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "remoteflash/clock.h"
+#include "remoteflash/host_status_state.h"
 #include "remoteflash/log.h"
 
 namespace remoteflash {
@@ -61,6 +62,7 @@ void StreamClient::NetSession::updateEffective() {
     };
     if (!active) {
         client.setDisplayAllowed(false);
+        client.setMonitorAllowed(false);
         publish(0);
         client.clipPngSupported_.store(false);
         return;
@@ -70,6 +72,7 @@ void StreamClient::NetSession::updateEffective() {
     const auto effective = remoteflash::effectiveAllow(local, active->host.snapshot());
     constexpr auto required = kCapKeyPhysical | kCapPointer;
     client.setDisplayAllowed((active->host.snapshot().caps & kCapVirtualDisplay) && (effective & required) == required);
+    client.setMonitorAllowed((active->host.snapshot().caps & kCapMonitorSwitch) && (effective & required) == required);
     publish(effective);
 }
 
@@ -102,12 +105,12 @@ void StreamClient::NetSession::noteUnauthenticatedHandshake() {
 
 void StreamClient::NetSession::resetSessionEpoch() {
     client.setDisplayAllowed(false);
+    client.setMonitorAllowed(false);
     displayAllowTx.reset();
     displayTx.clear();
     {
         std::lock_guard lk(client.runtimeMutex_);
-        client.runtimeInfo_.hostStatus.reset();
-        client.runtimeInfo_.hostStatusReceivedUs = 0;
+        clearHostStatus(client.runtimeInfo_.hostStatus, client.runtimeInfo_.hostStatusReceivedUs);
     }
     pending = nullptr;
     switchTarget = nullptr;
@@ -166,8 +169,7 @@ void StreamClient::NetSession::deactivateSession(const char* why) {
         std::lock_guard lk(client.runtimeMutex_);
         client.runtimeInfo_.localIp.clear();
         client.runtimeInfo_.remoteIp.clear();
-        client.runtimeInfo_.hostStatus.reset();
-        client.runtimeInfo_.hostStatusReceivedUs = 0;
+        clearHostStatus(client.runtimeInfo_.hostStatus, client.runtimeInfo_.hostStatusReceivedUs);
         client.lastPublishedPathId_ = 0;
         client.lastPublishedPeer_ = {};
     }
@@ -278,7 +280,7 @@ void StreamClient::NetSession::activateSession(Candidate& c) {
     // understands them. The revision grows with them, which is why every
     // session epoch repeats this step.
     const auto initialAllow = localAllow;
-    if (c.host.snapshot().caps & kCapVirtualDisplay) {
+    if (c.host.snapshot().caps & (kCapVirtualDisplay | kCapMonitorSwitch)) {
         std::lock_guard lk(client.displayMutex_);
         if (client.displayWatch_)
             localAllow &= ~(kCapKeyPhysical | kCapPointer);
@@ -551,8 +553,7 @@ void StreamClient::NetSession::publishPathStats() {
         client.lastPublishedPathId_ = active->id;
         client.lastPublishedPeer_ = peer;
         client.runtimeInfo_.remoteIp = std::move(remoteIp);
-        client.runtimeInfo_.hostStatus.reset();
-        client.runtimeInfo_.hostStatusReceivedUs = 0;
+        clearHostStatus(client.runtimeInfo_.hostStatus, client.runtimeInfo_.hostStatusReceivedUs);
         client.runtimeInfo_.localIp = std::move(localIp);
     }
 }
@@ -907,6 +908,7 @@ void StreamClient::netLoop() {
     stats.connectStage = idMode_ && relayEnabled_ ? kConnectRendezvous : kConnectProbing;
     session.run();
     setDisplayAllowed(false);
+    setMonitorAllowed(false);
 }
 
 }  // namespace remoteflash

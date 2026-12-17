@@ -43,6 +43,7 @@ public partial class SessionView : UserControl
     private string _typedSoFar = "";
     private string _pendingImeText = "";
     private bool _suppressIme;
+    private readonly ImeInputSession _imeInput = new();
     private Func<SessionController, Control>? _pendingVideo;
     private ICursorOverlay? _cursorOverlay;
     private ISessionHudOverlay? _hudOverlay;
@@ -279,6 +280,7 @@ public partial class SessionView : UserControl
         {
             CloseMenus();
             UpdateKeyboardCapture();
+            if (Vm is { CanUseIme: false } && _imeOn) CloseIme();
             if (Vm is { CanUseKeyboard: false }) HideKeyboardPanel();
             if (Vm is { CanUsePointer: false }) SetVirtualMouse(false);
         }
@@ -331,6 +333,8 @@ public partial class SessionView : UserControl
             UpdateKeyboardCapture();
             if (Vm is { InSession: false })
             {
+                if (_imeOn)
+                    CloseIme();
                 CloseMenus();
                 SetVirtualMouse(false);
                 KeyboardPanel.CancelCombo();
@@ -829,7 +833,7 @@ public partial class SessionView : UserControl
 
     private void VideoArea_PointerPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (Vm is not { } vm || vm.WatchMode || InjectedInput.IsEcho())
+        if (Vm is not { } vm || InjectedInput.ShouldIgnorePointerInput(vm.WatchMode))
             return;
         VideoArea.Focus();
         e.Pointer.Capture(VideoArea);
@@ -851,7 +855,7 @@ public partial class SessionView : UserControl
 
     private void VideoArea_PointerMoved(object? sender, PointerEventArgs e)
     {
-        if (Vm is not { } vm || vm.WatchMode || InjectedInput.IsEcho())
+        if (Vm is not { } vm || InjectedInput.ShouldIgnorePointerInput(vm.WatchMode))
             return;
         if (UsesVirtualMouse(e))
         {
@@ -864,7 +868,7 @@ public partial class SessionView : UserControl
 
     private void VideoArea_PointerReleased(object? sender, PointerReleasedEventArgs e)
     {
-        if (Vm is not { } vm || vm.WatchMode || InjectedInput.IsEcho())
+        if (Vm is not { } vm || InjectedInput.ShouldIgnorePointerInput(vm.WatchMode))
             return;
         var point = e.GetCurrentPoint(VideoArea);
         if (UsesVirtualMouse(e))
@@ -881,7 +885,7 @@ public partial class SessionView : UserControl
 
     private void VideoArea_PointerWheelChanged(object? sender, PointerWheelEventArgs e)
     {
-        if (Vm is not { } vm || vm.WatchMode || InjectedInput.IsEcho())
+        if (Vm is not { } vm || InjectedInput.ShouldIgnorePointerInput(vm.WatchMode))
             return;
         var point = e.GetCurrentPoint(VideoArea);
         if (MapPoint(point.Position) is not { } p)
@@ -897,7 +901,7 @@ public partial class SessionView : UserControl
     private void VideoArea_KeyDown(object? sender, KeyEventArgs e)
     {
         if (Vm is not { } vm || vm.WatchMode || MainExitConfirmationCoversInput ||
-            _keyInputFilter.ShouldIgnoreVideoKey(_imeOn && ImeBox.IsFocused, ReferenceEquals(e.Source, ImeBox), e.PhysicalKey, e.KeyModifiers))
+            _keyInputFilter.ShouldIgnoreVideoKey(ImeHasInputFocus, ReferenceEquals(e.Source, ImeBox), e.PhysicalKey, e.KeyModifiers))
             return;
         var usage = PhysicalKeyMap.ToHidUsage(e.PhysicalKey);
         if (usage == 0)
@@ -921,7 +925,7 @@ public partial class SessionView : UserControl
         if (usage == 0)
             return;
         if (!_heldUsages.Contains(usage) &&
-            _keyInputFilter.ShouldIgnoreVideoKey(_imeOn && ImeBox.IsFocused, ReferenceEquals(e.Source, ImeBox), e.PhysicalKey, e.KeyModifiers))
+            _keyInputFilter.ShouldIgnoreVideoKey(ImeHasInputFocus, ReferenceEquals(e.Source, ImeBox), e.PhysicalKey, e.KeyModifiers))
             return;
         _keyInputFilter.Reset();
         if (_heldUsages.Remove(usage))
@@ -1247,6 +1251,12 @@ public partial class SessionView : UserControl
             display.Click += (_, _) => vm.VirtualDisplayVisible = vm.CanManageVirtualDisplay;
             items.Add(display);
         }
+        if (vm.CanManageMonitors)
+        {
+            var monitors = new MenuItem { Header = Strings.Monitors };
+            monitors.Click += (_, _) => vm.OpenMonitors();
+            items.Add(monitors);
+        }
 
         if (vm.Main.IsAndroid)
         {
@@ -1352,6 +1362,20 @@ public partial class SessionView : UserControl
         return item;
     }
 
+    private void MonitorRefresh_Click(object? sender, RoutedEventArgs e) => Vm?.RefreshMonitors();
+
+    private void MonitorHide_Click(object? sender, RoutedEventArgs e)
+    {
+        Vm?.HideMonitors();
+        VideoArea.Focus();
+    }
+
+    private void MonitorSelect_Click(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Control { DataContext: MonitorOption option })
+            Vm?.SelectMonitor(option);
+    }
+
     private void CloseMenus()
     {
         _qualityMenu?.Hide();
@@ -1444,11 +1468,21 @@ public partial class SessionView : UserControl
         _imeOn = true;
         _typedSoFar = "";
         _pendingImeText = "";
+        HideKeyboardPanel();
+        SetKeyboardCapture(false);
+        if (PlatformFeatures.ImeInput is { } ime)
+        {
+            _imeTimer.Stop();
+            _suppressIme = true;
+            ImeBox.Text = "";
+            _suppressIme = false;
+            _imeInput.Start(ime, SendImeInput, OnNativeImeDismissed);
+            vm.ReportStatus(Strings.OnScreenKeyboardOpened);
+            return;
+        }
         _suppressIme = true;
         ImeBox.Text = "";
         _suppressIme = false;
-        HideKeyboardPanel();
-        SetKeyboardCapture(false);
         // Requesting focus from the UI thread after the click is what actually
         // raises the Android IME.
         Dispatcher.UIThread.Post(() =>
@@ -1462,6 +1496,20 @@ public partial class SessionView : UserControl
 
     private void CloseIme()
     {
+        if (_imeInput.UsesNativeBridge)
+        {
+            _imeTimer.Stop();
+            _imeOn = false;
+            _typedSoFar = "";
+            _pendingImeText = "";
+            _suppressIme = true;
+            ImeBox.Text = "";
+            _suppressIme = false;
+            _imeInput.Stop();
+            VideoArea.Focus();
+            UpdateKeyboardCapture();
+            return;
+        }
         // Send whatever the IME has committed so far, then reset the mirror.
         FlushIme();
         _imeOn = false;
@@ -1474,6 +1522,35 @@ public partial class SessionView : UserControl
         PlatformFeatures.HideSoftKeyboard?.Invoke();
         VideoArea.Focus();
         UpdateKeyboardCapture();
+    }
+
+    private void OnNativeImeDismissed()
+    {
+        if (!_imeOn)
+            return;
+        _imeTimer.Stop();
+        _imeOn = false;
+        _typedSoFar = "";
+        _pendingImeText = "";
+        _suppressIme = true;
+        ImeBox.Text = "";
+        _suppressIme = false;
+        VideoArea.Focus();
+        UpdateKeyboardCapture();
+    }
+
+    private bool ImeHasInputFocus => _imeOn && (ImeBox.IsFocused || _imeInput.UsesNativeBridge);
+
+    private void SendImeInput(string input)
+    {
+        if (string.IsNullOrEmpty(input) || Vm is not { } vm ||
+            !ImeInputSession.CanSend(_imeOn, vm.WatchMode, vm.CanUseIme))
+            return;
+        // Final commits and structural edits from the native Android IME are
+        // already ordered; control characters map to Backspace/Enter/Tab in
+        // rf_post_text.
+        foreach (var chunk in TextSync.Chunk(input))
+            vm.Session.PostText(chunk);
     }
 
     internal bool VirtualMouseOn => _virtualMouseOn;
@@ -1606,7 +1683,7 @@ public partial class SessionView : UserControl
     private void FlushIme()
     {
         _imeTimer.Stop();
-        if (!_imeOn || Vm is not { WatchMode: false } vm)
+        if (Vm is not { } vm || !ImeInputSession.CanSend(_imeOn, vm.WatchMode, vm.CanUseIme))
             return;
         var edit = TextSync.BuildEdit(_typedSoFar, _pendingImeText);
         foreach (var chunk in TextSync.Chunk(edit))

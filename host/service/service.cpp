@@ -1180,19 +1180,25 @@ void ServiceRuntime::reconcile() {
         // move while that join runs. Re-read it here: the promise is only valid
         // for the session that is still at the keyboard, and a client from the
         // session the console moved to must not treat it as its own restart.
-        // hasClientInSession also rules out "no control center left" and "no
-        // active console session" (0xFFFFFFFF matches no client).
         const DWORD currentConsole = WTSGetActiveConsoleSessionId();
-        const bool retrying = retryScheduled && cfg_.wanted && currentConsole == consoleSession &&
-                              hasClientInSession(consoleSession);
+        const bool validConsole = consoleSessionValid(consoleSession);
+        const HostExitDecision decision{
+            .retryScheduled = retryScheduled,
+            .wanted = cfg_.wanted,
+            .consoleSessionValid = validConsole,
+            .consoleUnchanged = currentConsole == consoleSession,
+            .hasClientInSession = validConsole && hasClientInSession(consoleSession),
+        };
+        const bool retrying = hostExitPromisesRestart(decision);
         if (retrying) {
-            broadcastToSession(consoleSession, "@event service exited " + std::to_string(exitCode) + " retrying");
+            broadcastToSession(consoleSession, "@event service " +
+                                                       hostExitEvent(true, static_cast<std::uint32_t>(exitCode)));
         } else {
             // Do not leave the previous state on screen: the host is not
             // running. When sharing is still wanted the tail below re-announces
             // "waiting-session", so re-send that one too.
             waitingSessionReported_ = false;
-            broadcast("@event service stopped");
+            broadcast("@event service " + hostExitEvent(false, static_cast<std::uint32_t>(exitCode)));
         }
     }
 

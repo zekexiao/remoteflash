@@ -8,6 +8,11 @@
 #include "clipboard_sync.h"
 #include "file_receiver.h"
 #include "host_network_impl.h"
+#include "media/media_backend.h"
+#include "monitor_list.h"
+#ifdef _WIN32
+#include "utf8_conv.h"
+#endif
 #include "remoteflash/log.h"
 #include "remoteflash/relay_auth.h"
 #include "remoteflash/session_state.h"
@@ -449,11 +454,15 @@ void HostNetwork::commitFileAdmission(const FileAdmission& admission) {
     }
 }
 
-#ifdef _WIN32
-bool HostNetwork::canSwitchDisplay(const HostSession& s) const {
+bool HostNetwork::canManageMonitors(const HostSession& s) const {
     constexpr auto required = kCapKeyPhysical | kCapPointer;
     return s.activePath && s.activePath->isActive() && !s.activePath->drop && s.activePath->ch.encrypted &&
            (!managed || (s.grant && (s.grant->permissions & kGrantView))) && (effective(s) & required) == required;
+}
+
+#ifdef _WIN32
+bool HostNetwork::canSwitchDisplay(const HostSession& s) const {
+    return canManageMonitors(s);
 }
 
 void HostNetwork::requestDisplay(HostSession& s, VirtualDisplayRequestMsg request) {
@@ -469,7 +478,8 @@ void HostNetwork::requestDisplay(HostSession& s, VirtualDisplayRequestMsg reques
         };
         if (!canSwitchDisplay(s))
             return reply(VirtualDisplayStatus::Denied);
-        if (sessions.size() != 1 || d.revoked || d.request || d.recovering || (d.owner && d.owner != s.id))
+        if (sessions.size() != 1 || d.revoked || d.request || d.recovering || state.monitor.owner ||
+            (d.owner && d.owner != s.id))
             return reply(VirtualDisplayStatus::Busy);
         if ((!d.active && request.action == VirtualDisplayAction::Restore) ||
             (d.switched && request.action == VirtualDisplayAction::Add))
@@ -546,6 +556,195 @@ void HostNetwork::pumpDisplay() {
     }
 }
 #endif
+
+namespace {
+bool monitorIsCurrent(const media::MonitorInfo& info, const ClientState::CurrentMonitor& current) {
+    if (!current.known)
+        return false;
+#ifdef _WIN32
+    if (!current.monitorId.empty() && !info.monitorId.empty())
+        return _wcsicmp(info.monitorId.c_str(), current.monitorId.c_str()) == 0;
+#else
+    if (!current.name.empty() && !info.name.empty())
+        return info.name == current.name;
+#endif
+    return info.index == current.index;
+}
+}  // namespace
+
+void HostNetwork::handleMonitorList(HostSession& s, MonitorListRequestMsg request) {
+    if (!s.activePath)
+        return;
+    if (s.monitorListReplies.size() >= 16) {
+        terminatePath(*s.activePath, "monitor list reply overflow");
+        return;
+    }
+    if (!canManageMonitors(s)) {
+        s.monitorListReplies.push_back({request.requestId, MonitorListStatus::Denied, {}});
+        return;
+    }
+    const auto monitors = media::enumerateMonitors();
+    ClientState::CurrentMonitor current;
+    {
+        std::lock_guard lk(state.m);
+        current = state.currentMonitor;
+    }
+    const auto result = host::buildMonitorListResult(
+        request.requestId, monitors, [&](const media::MonitorInfo& info) { return monitorIsCurrent(info, current); });
+    s.monitorListReplies.push_back(result);
+}
+
+void HostNetwork::handleMonitorSwitch(HostSession& s, MonitorSwitchRequestMsg request) {
+    if (!s.activePath)
+        return;
+    if (s.monitorSwitchReplies.size() >= 16) {
+        terminatePath(*s.activePath, "monitor switch reply overflow");
+        return;
+    }
+    const auto finish = [&s, &request](MonitorSwitchStatus status) {
+        s.monitorSwitchReplies.push_back({request.requestId, status});
+    };
+    if (!canManageMonitors(s)) {
+        finish(MonitorSwitchStatus::Denied);
+        return;
+    }
+    const auto monitors = media::enumerateMonitors();
+    media::MonitorInfo target;
+    bool found = false;
+    for (const auto& info : monitors) {
+        if (info.index == request.index) {
+            target = info;
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        finish(MonitorSwitchStatus::NotFound);
+        return;
+    }
+    MonitorSwitchStatus status = MonitorSwitchStatus::Ok;
+    bool reserved = false;
+    {
+        std::lock_guard lk(state.m);
+        if (sessions.size() != 1 || state.monitor.owner) {
+            status = MonitorSwitchStatus::Busy;
+        }
+#ifdef _WIN32
+        else if (state.display.request || state.display.owner) {
+            status = MonitorSwitchStatus::Busy;
+        } else if (state.display.active || state.display.switched || state.display.recovering ||
+                   state.display.revoked) {
+            status = MonitorSwitchStatus::Conflict;
+        }
+#endif
+        else if (monitorIsCurrent(target, state.currentMonitor)) {
+            status = MonitorSwitchStatus::Ok;
+        } else {
+            auto& m = state.monitor;
+            m.owner = s.id;
+            m.revoked = false;
+            m.targetIndex = request.index;
+#ifdef _WIN32
+            m.targetName.clear();
+            m.targetId = wideToUtf8(target.monitorId);
+#else
+            m.targetName = target.name;
+            m.targetId.clear();
+#endif
+            m.request = request;
+            m.result.reset();
+            m.bounds = {};
+            ++state.displayGeneration;
+            reserved = true;
+        }
+    }
+    if (!reserved) {
+        finish(status);
+        return;
+    }
+    monitorPaused = true;
+    onInputAuthorizationChanged(s);
+}
+
+void HostNetwork::revokeMonitor(uint64_t sid) {
+    std::lock_guard lk(state.m);
+    auto& m = state.monitor;
+    if (m.owner == sid && !m.revoked) {
+        m.revoked = true;
+        monitorPaused = true;
+        ++state.displayGeneration;
+    }
+}
+
+void HostNetwork::pumpMonitor() {
+    uint64_t overflowOwner = 0;
+    {
+        std::lock_guard lk(state.m);
+        auto& m = state.monitor;
+        if (m.owner) {
+            const uint64_t ownerId = m.owner;
+            auto* s = sessionById(ownerId);
+            if (!m.revoked && (!s || !canManageMonitors(*s))) {
+                m.revoked = true;
+                if (!m.result) {
+                    monitorPaused = true;
+                    ++state.displayGeneration;
+                }
+            }
+            if (m.result) {
+                MonitorSwitchResultMsg result = *m.result;
+                const bool switched = result.status == MonitorSwitchStatus::Ok;
+                if (s && result.requestId) {
+                    if (s->monitorSwitchReplies.size() >= 16)
+                        overflowOwner = ownerId;
+                    else
+                        s->monitorSwitchReplies.push_back(result);
+                }
+                m.result.reset();
+                m.request.reset();
+                m.owner = 0;
+                m.revoked = false;
+                monitorPaused = false;
+                if (switched) {
+                    monRect = m.bounds;
+                    if (s)
+                        s->cursorSent = false;
+                }
+            }
+        }
+    }
+    if (overflowOwner) {
+        if (auto* overflow = sessionById(overflowOwner); overflow && overflow->activePath)
+            terminatePath(*overflow->activePath, "monitor switch reply overflow");
+    }
+    for (auto& s : sessions) {
+        auto* p = s->activePath;
+        if (!p || p->drop)
+            continue;
+        while (!s->monitorListReplies.empty()) {
+            uint8_t bytes[kMonitorListResultMax];
+            const size_t n = writeMonitorListResult(bytes, s->monitorListReplies.front());
+            if (!n) {
+                s->monitorListReplies.pop_front();
+                continue;
+            }
+            if (!p->ch.rtx.queue({bytes, n}))
+                break;
+            s->monitorListReplies.pop_front();
+        }
+        while (!s->monitorSwitchReplies.empty()) {
+            uint8_t bytes[8];
+            const size_t n = writeMonitorSwitchResult(bytes, s->monitorSwitchReplies.front());
+            if (!n) {
+                s->monitorSwitchReplies.pop_front();
+                continue;
+            }
+            if (!p->ch.rtx.queue({bytes, n}))
+                break;
+            s->monitorSwitchReplies.pop_front();
+        }
+    }
+}
 
 void HostNetwork::handleSessionOpen(HostPath& p, std::vector<uint8_t>& msg) {
     SessionOpenMsg request;
@@ -772,6 +971,8 @@ void HostNetwork::handleAllowUpdate(HostPath& p, std::vector<uint8_t>& msg) {
         if (!canSwitchDisplay(*s))
             revokeDisplay(s->id);
 #endif
+        if (!canManageMonitors(*s))
+            revokeMonitor(s->id);
         onInputAuthorizationChanged(*s);
         s->clipPngRx.reset();
         s->clipPngTx.reset();
@@ -818,6 +1019,18 @@ void HostNetwork::dispatchApp(HostPath& p, std::vector<uint8_t>& msg) {
         return;
     }
 #endif
+    case ReliableApp::MonitorListRequest: {
+        MonitorListRequestMsg request;
+        if (readMonitorListRequest(msg, request) && s->activePath == &p)
+            handleMonitorList(*s, request);
+        return;
+    }
+    case ReliableApp::MonitorSwitchRequest: {
+        MonitorSwitchRequestMsg request;
+        if (readMonitorSwitchRequest(msg, request) && s->activePath == &p)
+            handleMonitorSwitch(*s, request);
+        return;
+    }
     case ReliableApp::SessionConfig: {
         SessionConfigMsg cfg;
         if (!parseSessionConfig(msg, cfg))

@@ -13,6 +13,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -29,7 +30,12 @@
 #include "passwords.h"
 #include "media/media.h"
 #include "media/media_backend.h"
+#include "media_negotiation.h"
+#include "monitor_list.h"
 #include "platform.h"
+#ifdef _WIN32
+#include "utf8_conv.h"
+#endif
 #include "remoteflash/known_hosts.h"
 #include "state_dir.h"
 
@@ -147,44 +153,6 @@ bool parseArgs(int argc, char** argv, Options& o) {
 // without limit.
 constexpr uint64_t kAutoBitrateCeiling = 100'000'000;
 
-// Resolves the client's codec/chroma requirement against the encoder probe and
-// the codec capability bits the client advertised in Hello (0 = unknown).
-Codec resolveCodec(const Options& opt, const EncoderCaps& caps, uint8_t clientCaps, uint8_t pref) {
-    const auto hostOk = [&](Codec c) {
-        return (caps.codecs & (c == Codec::Hevc ? kCodecCapHevc : kCodecCapH264)) != 0;
-    };
-    const auto clientOk = [&](Codec c) {
-        return clientCaps == 0 || (clientCaps & (c == Codec::Hevc ? kCodecCapHevc : kCodecCapH264)) != 0;
-    };
-    if (opt.codec != "auto" && clientOk(opt.selectedCodec))
-        return opt.selectedCodec;
-    if (pref != kMediaCodecAuto) {
-        const Codec want = static_cast<Codec>(pref);
-        if (hostOk(want) && clientOk(want))
-            return want;
-    }
-    if (hostOk(Codec::Hevc) && clientOk(Codec::Hevc))
-        return Codec::Hevc;
-    if (hostOk(Codec::H264) && clientOk(Codec::H264))
-        return Codec::H264;
-    return opt.selectedCodec;  // probe failed; encoder init has the final word
-}
-
-ChromaMode resolveChroma(const Options& opt, const EncoderCaps& caps, uint8_t clientCaps, uint8_t pref, bool allow444) {
-    if (opt.chroma != "auto")
-        return opt.selectedChroma == ChromaMode::Yuv444 && !allow444 ? ChromaMode::Yuv420 : opt.selectedChroma;
-    switch (pref) {
-    case kMediaChromaGray: return ChromaMode::Gray;
-    case kMediaChromaYuv444:
-        // 4:4:4 costs the client a software decode; only send it to clients
-        // that say they can handle it and to encoders that can produce it.
-        return allow444 && caps.chroma444 && (clientCaps == 0 || (clientCaps & kCodecCapChroma444))
-                   ? ChromaMode::Yuv444
-                   : ChromaMode::Yuv420;
-    default: return ChromaMode::Yuv420;
-    }
-}
-
 // Waits until `deadlineUs` without a spin loop. Waits under a millisecond are
 // not worth sleeping for: the send pacer keeps a deadline accumulator, so
 // skipping one still preserves the average rate and at most releases a
@@ -255,11 +223,12 @@ struct HostPipeline {
 #ifdef _WIN32
     HostVirtualDisplay virtualDisplay;
     int originalIndex = opt.monitor;
-    const std::wstring originalMonitor = capture->format().monitorId;
+    std::wstring originalMonitor = capture->format().monitorId;
     unsigned automaticRestores = 0;
     bool relinquishSettings = false;
-    uint64_t captureGeneration = 0;
 #endif
+    int currentMonitorIndex = opt.monitor;
+    uint64_t captureGeneration = 0;
     uint64_t policyGeneration = 0;
     ResourcePolicy restrictions;
     ResourcePolicy::Path ceiling;
@@ -296,9 +265,7 @@ struct HostPipeline {
     // the encoder and the link can do.
     struct PendingFrame {
         uint64_t policyGeneration = 0;
-#ifdef _WIN32
         uint64_t generation = 0;
-#endif
         FrameInfo info;
         SharedEncodedFrame data;
         std::vector<VideoTarget> targets;
@@ -341,7 +308,6 @@ struct HostPipeline {
           targetFps(hostMaxFps),
           frameIntervalUs(1'000'000 / static_cast<uint64_t>(targetFps)) {}
 
-#ifdef _WIN32
     void discardDisplayFrames() {
         nextCaptureUs = 0;
         lastSentFrame.store(0);
@@ -356,6 +322,141 @@ struct HostPipeline {
         store.next = 0;
     }
 
+    void publishCurrentMonitor() {
+        if (!capture)
+            return;
+        const auto format = capture->format();
+        std::lock_guard lk(state.m);
+        auto& current = state.currentMonitor;
+        current.known = true;
+        current.index = currentMonitorIndex;
+        current.name = format.monitorName.empty() ? format.description : format.monitorName;
+#ifdef _WIN32
+        current.monitorId = format.monitorId;
+#endif
+    }
+
+    // Switches capture to another enumerated display. On failure the previous
+    // capture is kept (the pipeline rebuilds it next iteration) and no monitor
+    // baseline is changed.
+    bool selectMonitor(int index, std::string_view expectedName = {}, std::string_view expectedId = {}) {
+        if (index < 0)
+            return false;
+        followInputDesktopNow();
+        auto source = createMediaBackend().capture;
+        if (!source->initialize({index}))
+            return false;
+        const auto& targetFormat = source->format();
+        if (targetFormat.width <= 0 || targetFormat.height <= 0)
+            return false;
+        std::string actualId;
+#ifdef _WIN32
+        actualId = wideToUtf8(targetFormat.monitorId);
+#endif
+        if (!host::monitorSelectionMatches(index, targetFormat.monitorIndex, expectedName, targetFormat.monitorName,
+                                           expectedId, actualId)) {
+            remoteflash::log::warn("capture: monitor %d identity mismatch (expected index/name/id)\n", index);
+            return false;
+        }
+        pipelineReady = false;
+        resetEncoder();
+        auto previous = std::move(capture);
+        const auto previousCaps = encoderCaps;
+        capture = std::move(source);
+        encoderCaps = probeEncoderCaps(capture->format().vendorId);
+        chroma444Unavailable = false;
+        if (ensurePipeline()) {
+            currentMonitorIndex = index;
+            publishCurrentMonitor();
+            return true;
+        }
+        resetEncoder();
+        capture = std::move(previous);
+        encoderCaps = previousCaps;
+        return false;
+    }
+
+    bool processMonitorSwitch() {
+        MonitorSwitchRequestMsg request;
+        bool revoked = false;
+        int previousIndex = 0;
+        std::string expectedName, expectedId;
+        {
+            std::lock_guard lk(state.m);
+            auto& m = state.monitor;
+            if (!m.request || m.result)
+                return false;
+            request = *m.request;
+            revoked = m.revoked;
+            previousIndex = currentMonitorIndex;
+            expectedName = m.targetName;
+            expectedId = m.targetId;
+        }
+        if (revoked) {
+            std::lock_guard lk(state.m);
+            auto& m = state.monitor;
+            if (m.request && !m.result)
+                m.result = MonitorSwitchResultMsg{request.requestId, MonitorSwitchStatus::Denied};
+            return true;
+        }
+        std::string previousName, previousId;
+        if (capture) {
+#ifdef _WIN32
+            previousId = wideToUtf8(capture->format().monitorId);
+#else
+            previousName = capture->format().monitorName;
+#endif
+        }
+        discardDisplayFrames();
+        followInputDesktopNow();
+        const bool switched = selectMonitor(request.index, expectedName, expectedId);
+        if (switched) {
+            bool revokedNow = false;
+            {
+                std::lock_guard lk(state.m);
+                auto& m = state.monitor;
+                revokedNow = m.revoked || !m.request || m.request->requestId != request.requestId;
+                if (!revokedNow) {
+#ifdef _WIN32
+                    originalIndex = request.index;
+                    if (capture)
+                        originalMonitor = capture->format().monitorId;
+#endif
+                    m.bounds = capture ? capture->format().bounds : remoteflash::media::DisplayBounds{};
+                    if (!m.result)
+                        m.result = MonitorSwitchResultMsg{request.requestId, MonitorSwitchStatus::Ok};
+                }
+            }
+            if (revokedNow) {
+                // Permission was revoked or the owner vanished while the OS
+                // rebuild was running: restore the previous display when known.
+                bool restored = true;
+                if (previousIndex >= 0 && previousIndex != request.index) {
+                    restored = selectMonitor(previousIndex, previousName, previousId);
+                    if (!restored)
+                        remoteflash::log::warn("monitor switch revoked; could not restore previous display\n");
+                }
+                std::lock_guard lk(state.m);
+                auto& m = state.monitor;
+                if (!restored && capture) {
+#ifdef _WIN32
+                    originalIndex = request.index;
+                    originalMonitor = capture->format().monitorId;
+#endif
+                }
+                if (!m.result)
+                    m.result = MonitorSwitchResultMsg{request.requestId, MonitorSwitchStatus::Denied};
+            }
+            return true;
+        }
+        std::lock_guard lk(state.m);
+        auto& m = state.monitor;
+        if (!m.result)
+            m.result = MonitorSwitchResultMsg{request.requestId, MonitorSwitchStatus::Failed};
+        return true;
+    }
+
+#ifdef _WIN32
     bool selectDisplay(int index, bool added) {
         if (index < 0)
             return false;
@@ -383,8 +484,11 @@ struct HostPipeline {
         capture = std::move(source);
         encoderCaps = probeEncoderCaps(capture->format().vendorId);
         chroma444Unavailable = false;
-        if (ensurePipeline())
+        if (ensurePipeline()) {
+            currentMonitorIndex = index;
+            publishCurrentMonitor();
             return true;
+        }
         resetEncoder();
         capture = std::move(previous);
         encoderCaps = previousCaps;
@@ -416,6 +520,8 @@ struct HostPipeline {
         }
         if (!recovering) {
             originalIndex = index;
+            currentMonitorIndex = index;
+            publishCurrentMonitor();
             if (relinquishSettings) {
                 remoteflash::log::warn("original display recovered, leaving driver settings unchanged\n");
                 virtualDisplay.abandon();
@@ -502,6 +608,8 @@ struct HostPipeline {
             if (processDisplay())
                 continue;
 #endif
+            if (processMonitorSwitch())
+                continue;
             if (!snapshotSessions(targets))
                 continue;
             updateTargets(targets);
@@ -530,9 +638,7 @@ struct HostPipeline {
 
     void senderRun() {
         uint64_t nextSendUs = 0, generation = 0;
-#ifdef _WIN32
         uint64_t displayGeneration = 0;
-#endif
         for (;;) {
             PendingFrame pf;
             bool haveFrame = false, requestKey = false;
@@ -571,13 +677,11 @@ struct HostPipeline {
                 generation = pf.policyGeneration;
                 nextSendUs = 0;
             }
-#ifdef _WIN32
             const uint64_t currentDisplayGeneration = state.displayGeneration.load();
             if (displayGeneration != currentDisplayGeneration) {
                 displayGeneration = currentDisplayGeneration;
                 nextSendUs = 0;
             }
-#endif
             const TransmitResult result = transmitFrame(pf, nextSendUs);
             const bool completed = result == TransmitResult::Completed;
             if (result == TransmitResult::Failed) {
@@ -637,8 +741,13 @@ struct HostPipeline {
                 sleepMs(5);
                 return false;
             }
-            captureGeneration = state.displayGeneration.load();
 #endif
+            if (state.monitor.request || state.monitor.result) {
+                lk.unlock();
+                sleepMs(5);
+                return false;
+            }
+            captureGeneration = state.displayGeneration.load();
             const uint64_t now = nowUs();
             const auto generation = state.policyGeneration.load();
             if (generation != policyGeneration) {
@@ -857,7 +966,8 @@ struct HostPipeline {
             return false;
         cfg.bitrate = static_cast<int64_t>(targetBitrate);
         cfg.fps = targetFps;
-        mediaRequirement(cfg.codec, cfg.chroma);
+        if (!mediaRequirement(cfg.codec, cfg.chroma))
+            return false;
         const auto initialize = [&] {
             return converter->initialize(*capture, cfg.width, cfg.height, cfg.fps, cfg.chroma) &&
                    encoder->initialize(*capture, cfg);
@@ -903,23 +1013,32 @@ struct HostPipeline {
         return true;
     }
 
-    void mediaRequirement(Codec& codec, ChromaMode& chroma) {
-        codec = resolveCodec(opt, encoderCaps, aggregatedMedia.codecCaps, aggregatedMedia.codecPref);
-        chroma = resolveChroma(opt, encoderCaps, aggregatedMedia.codecCaps, aggregatedMedia.chromaPref,
-                               !chroma444Unavailable && restrictions.has(ResourcePolicy::Chroma444));
-        if (!restrictions.has(ResourcePolicy::Hevc))
-            codec = Codec::H264;
-        if (!restrictions.has(ResourcePolicy::H264))
-            codec = Codec::Hevc;
-        if (!restrictions.has(ResourcePolicy::Chroma420))
-            chroma = ChromaMode::Yuv444;
+    bool mediaRequirement(Codec& codec, ChromaMode& chroma) {
+        remoteflash::host::MediaNegotiationPolicy policy;
+        policy.allowH264 = restrictions.has(ResourcePolicy::H264);
+        policy.allowHevc = restrictions.has(ResourcePolicy::Hevc);
+        policy.allowChroma420 = restrictions.has(ResourcePolicy::Chroma420);
+        policy.allowChroma444 = !chroma444Unavailable && restrictions.has(ResourcePolicy::Chroma444);
+        const auto requirement = remoteflash::host::resolveMediaRequirement(
+            opt.codec != "auto", opt.selectedCodec, opt.chroma != "auto", opt.selectedChroma, encoderCaps,
+            aggregatedMedia.codecCaps, aggregatedMedia.codecPref, aggregatedMedia.chromaPref, policy);
+        if (!requirement)
+            return false;
+        codec = requirement->codec;
+        chroma = requirement->chroma;
+        return true;
     }
 
     bool adaptEncoder() {
         if (pipelineReady) {
             Codec wantCodec;
             ChromaMode wantChroma;
-            mediaRequirement(wantCodec, wantChroma);
+            if (!mediaRequirement(wantCodec, wantChroma)) {
+                remoteflash::log::error("no compatible media requirement for the active clients/policy\n");
+                resetEncoder();
+                pipelineReady = false;
+                return false;
+            }
             if (wantCodec != encoderCfg.codec || wantChroma != encoderCfg.chroma) {
                 remoteflash::log::info("client media requirement changed, reopening the encoder\n");
                 if (!reinitEncoder()) {
@@ -1043,9 +1162,7 @@ struct HostPipeline {
             store.pushOwned(info, owned);
         }
         PendingFrame pf;
-#ifdef _WIN32
         pf.generation = captureGeneration;
-#endif
         pf.policyGeneration = policyGeneration;
         pf.info = info;
         pf.data = owned;
@@ -1108,10 +1225,8 @@ struct HostPipeline {
         const auto abortedByGeneration = [&] {
             if (pf.policyGeneration != state.policyGeneration.load())
                 return true;
-#ifdef _WIN32
             if (pf.generation != state.displayGeneration.load())
                 return true;
-#endif
             return false;
         };
         const bool packetized = packetizeFrame(
@@ -1573,6 +1688,12 @@ int main(int argc, char** argv) {
         state.hostInfo.capture = media.capture->captureMethod();
         state.hostInfo.hostIp = Endpoint::localIpFor(relayEp.value_or(Endpoint{}));
         state.hostInfoRev = 1;
+        state.currentMonitor.known = true;
+        state.currentMonitor.index = opt.monitor;
+        state.currentMonitor.name = format.monitorName.empty() ? format.description : format.monitorName;
+#ifdef _WIN32
+        state.currentMonitor.monitorId = format.monitorId;
+#endif
     }
     SendStore store;
     ClipboardState clipState;

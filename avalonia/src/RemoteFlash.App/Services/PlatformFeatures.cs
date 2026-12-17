@@ -12,6 +12,11 @@ public static class PlatformFeatures
     public static Action<bool>? Fullscreen { get; set; }
     public static Action? ShowSoftKeyboard { get; set; }
     public static Action? HideSoftKeyboard { get; set; }
+    // Android installs this bridge to capture final IME commits directly from
+    // a native InputConnection; heads that leave it null keep the Avalonia
+    // TextBox IME path. The callback receives ordered host input tokens: final
+    // text plus '\b', '\n' and '\t'.
+    public static ImeInputBridge? ImeInput { get; set; }
     // Android opens its document picker for a QR image; desktop falls back to
     // Avalonia's StorageProvider when this hook is null.
     public static Func<Task<byte[]?>>? PickQrImage { get; set; }
@@ -35,6 +40,15 @@ public static class PlatformFeatures
     public static Func<Task<ServiceDiagnosticLogOpenResult>>? OpenServiceDiagnosticLog { get; set; }
 
     public static void SetFullscreen(bool enabled) => Fullscreen?.Invoke(enabled);
+}
+
+public interface ImeInputBridge
+{
+    // dismissed is invoked when the native IME loses its hidden view or the
+    // system hides the keyboard (for example Back); the owner must then clear
+    // its IME state and restore video focus.
+    void Start(Action<string> send, Action dismissed);
+    void Stop();
 }
 
 public enum ServiceDiagnosticLogOpenResult

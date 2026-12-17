@@ -19,6 +19,8 @@
 #include "host_network.h"
 #include "session_iteration.h"
 #include "input_backend.h"
+#include "media_negotiation.h"
+#include "monitor_list.h"
 #include "video_send_queue.h"
 
 using namespace remoteflash;
@@ -80,6 +82,9 @@ void expectEvents(std::initializer_list<Event> expected) {
 }
 
 void testInputSessions() {
+    // The tag is shared with the Windows client (InjectedInput.IsEcho) so both
+    // sides agree on which injected events are loopback echoes.
+    CHECK(kInjectedInputTag == 0x52464C4D);
     InputOpMsg op;
     op.page = kHidPageKeyboard;
     op.usage = 0xE0;  // left Ctrl
@@ -1479,8 +1484,185 @@ static void testResourceLimits() {
     CHECK(b.permits(p, 0, 4000));
 }
 
+static void testMediaNegotiation() {
+    using host::MediaNegotiationPolicy;
+    using media::ChromaMode;
+    const media::EncoderCaps full{kCodecCapH264 | kCodecCapHevc, true, true};
+    const media::EncoderCaps no444{kCodecCapH264 | kCodecCapHevc, false, true};
+    const uint8_t android = kCodecCapH264 | kCodecCapHevc | kCodecCapH264Chroma444;
+    const uint8_t legacy = kCodecCapH264 | kCodecCapHevc | kCodecCapChroma444;
+    const uint8_t desktop = kCodecCapH264 | kCodecCapHevc | kCodecCapH264Chroma444 | kCodecCapHevcChroma444;
+    const uint8_t no444Caps = kCodecCapH264 | kCodecCapHevc;
+    MediaNegotiationPolicy all;
+    MediaNegotiationPolicy no420;
+    no420.allowChroma420 = false;
+
+    const auto resolve = [&](uint8_t clientCaps, uint8_t codecPref, uint8_t chromaPref, const media::EncoderCaps& caps,
+                             const MediaNegotiationPolicy& policy) {
+        return host::resolveMediaRequirement(false, Codec::Hevc, false, ChromaMode::Yuv420, caps, clientCaps, codecPref,
+                                             chromaPref, policy);
+    };
+
+    // Automatic codec selection prefers HEVC; an Android client advertising
+    // H.264 4:4:4 only falls back to 4:2:0 on HEVC when 4:2:0 is permitted.
+    auto req = resolve(android, kMediaCodecAuto, kMediaChromaYuv444, full, all);
+    CHECK(req && req->codec == Codec::Hevc && req->chroma == ChromaMode::Yuv420);
+    req = resolve(android, kMediaCodecAuto, kMediaChromaAuto, full, all);
+    CHECK(req && req->codec == Codec::Hevc && req->chroma == ChromaMode::Yuv420);
+    req = resolve(android, static_cast<uint8_t>(Codec::H264), kMediaChromaYuv444, full, all);
+    CHECK(req && req->codec == Codec::H264 && req->chroma == ChromaMode::Yuv444);
+
+    // Removing 4:2:0 requires choosing a codec this client can decode in 4:4:4
+    // even though its preference/default would otherwise pick HEVC.
+    req = resolve(android, kMediaCodecAuto, kMediaChromaAuto, full, no420);
+    CHECK(req && req->codec == Codec::H264 && req->chroma == ChromaMode::Yuv444);
+    req = resolve(android, static_cast<uint8_t>(Codec::Hevc), kMediaChromaYuv444, full, no420);
+    CHECK(req && req->codec == Codec::H264 && req->chroma == ChromaMode::Yuv444);
+    req = host::resolveMediaRequirement(true, Codec::Hevc, false, ChromaMode::Yuv420, full, android, kMediaCodecAuto,
+                                        kMediaChromaAuto, no420);
+    CHECK(req && req->codec == Codec::H264 && req->chroma == ChromaMode::Yuv444);
+
+    // Gray stays Gray when 4:2:0 is removed; it is not promoted to 4:4:4 and
+    // does not require a client 4:4:4 decoder.
+    req = resolve(no444Caps, kMediaCodecAuto, kMediaChromaGray, full, no420);
+    CHECK(req && req->codec == Codec::Hevc && req->chroma == ChromaMode::Gray);
+    req = host::resolveMediaRequirement(false, Codec::Hevc, true, ChromaMode::Gray, full, no444Caps, kMediaCodecAuto,
+                                        kMediaChromaAuto, no420);
+    CHECK(req && req->codec == Codec::Hevc && req->chroma == ChromaMode::Gray);
+
+    // No legal 4:4:4 path yields no requirement rather than prohibited 4:2:0.
+    CHECK(!resolve(no444Caps, kMediaCodecAuto, kMediaChromaAuto, full, no420).has_value());
+    CHECK(!resolve(android, kMediaCodecAuto, kMediaChromaAuto, no444, no420).has_value());
+    MediaNegotiationPolicy no444Policy = no420;
+    no444Policy.allowChroma444 = false;
+    CHECK(!resolve(desktop, kMediaCodecAuto, kMediaChromaAuto, full, no444Policy).has_value());
+
+    // Legacy clients cover both codecs; desktop per-codec bits cover both.
+    req = resolve(legacy, kMediaCodecAuto, kMediaChromaAuto, full, no420);
+    CHECK(req && req->codec == Codec::Hevc && req->chroma == ChromaMode::Yuv444);
+    req = resolve(desktop, kMediaCodecAuto, kMediaChromaAuto, full, no420);
+    CHECK(req && req->codec == Codec::Hevc && req->chroma == ChromaMode::Yuv444);
+    req = resolve(desktop, kMediaCodecAuto, kMediaChromaYuv444, full, all);
+    CHECK(req && req->codec == Codec::Hevc && req->chroma == ChromaMode::Yuv444);
+
+    // Policy codec restrictions are part of selection, not an after-the-fact
+    // override, so an unavailable codec is never selected.
+    MediaNegotiationPolicy noH264 = no420;
+    noH264.allowH264 = false;
+    CHECK(!resolve(android, kMediaCodecAuto, kMediaChromaAuto, full, noH264).has_value());
+    const uint8_t hevc444Caps = kCodecCapH264 | kCodecCapHevc | kCodecCapHevcChroma444;
+    req = resolve(hevc444Caps, kMediaCodecAuto, kMediaChromaAuto, full, noH264);
+    CHECK(req && req->codec == Codec::Hevc && req->chroma == ChromaMode::Yuv444);
+    MediaNegotiationPolicy noHevc;
+    noHevc.allowHevc = false;
+    req = resolve(desktop, kMediaCodecAuto, kMediaChromaAuto, full, noHevc);
+    CHECK(req && req->codec == Codec::H264 && req->chroma == ChromaMode::Yuv420);
+    MediaNegotiationPolicy noHevcOnly444 = noHevc;
+    noHevcOnly444.allowChroma420 = false;
+    req = resolve(android, kMediaCodecAuto, kMediaChromaAuto, full, noHevcOnly444);
+    CHECK(req && req->codec == Codec::H264 && req->chroma == ChromaMode::Yuv444);
+
+    // Explicit host chroma clamps to 4:2:0 when 4:4:4 is unusable and 4:2:0
+    // is allowed; without a legal codec it yields no requirement.
+    req = host::resolveMediaRequirement(false, Codec::Hevc, true, ChromaMode::Yuv444, full, no444Caps, kMediaCodecAuto,
+                                        kMediaChromaAuto, all);
+    CHECK(req && req->codec == Codec::Hevc && req->chroma == ChromaMode::Yuv420);
+
+    // Unknown client caps keep the historical permissive 4:4:4 behavior.
+    req = resolve(0, kMediaCodecAuto, kMediaChromaYuv444, full, all);
+    CHECK(req && req->codec == Codec::Hevc && req->chroma == ChromaMode::Yuv444);
+
+    // An empty encoder probe still tries a codec when 4:2:0 is allowed, but
+    // cannot satisfy a 4:4:4-only policy.
+    const media::EncoderCaps emptyProbe{0, false, true};
+    req = resolve(android, kMediaCodecAuto, kMediaChromaAuto, emptyProbe, all);
+    CHECK(req && req->codec == Codec::Hevc && req->chroma == ChromaMode::Yuv420);
+    CHECK(!resolve(android, kMediaCodecAuto, kMediaChromaAuto, emptyProbe, no420).has_value());
+}
+
+void testMonitorList() {
+    using namespace remoteflash;
+    using namespace remoteflash::media;
+    CHECK(host::sanitizeMonitorName("", 3) == "Display 4");
+    CHECK(host::sanitizeMonitorName("A\xFF\x01"
+                                    "B",
+                                    0) == "AB");
+    CHECK(host::sanitizeMonitorName(std::string(80, 'x'), 0).size() == kMonitorNameMaxBytes);
+    CHECK(host::monitorSelectionMatches(2, 2, "DP-1", "DP-1", "", ""));
+    CHECK(host::monitorSelectionMatches(2, 2, "", "anything", "DISPLAY#A", "DISPLAY#A"));
+    CHECK(host::monitorSelectionMatches(2, 2, "", "", "", ""));
+    CHECK(!host::monitorSelectionMatches(2, 1, "DP-1", "DP-1", "", ""));
+    CHECK(!host::monitorSelectionMatches(-1, -1, "", "", "", ""));
+    CHECK(!host::monitorSelectionMatches(2, 2, "DP-1", "DP-2", "", ""));
+    CHECK(!host::monitorSelectionMatches(2, 2, "", "DP-1", "DISPLAY#A", "DISPLAY#B"));
+    std::string wideChars;
+    for (int i = 0; i < 22; ++i)
+        wideChars += "\xE6\x98\xBE";  // 3-byte codepoint, 66 bytes total
+    CHECK(host::sanitizeMonitorName(wideChars, 0).size() == 63);
+
+    MonitorInfo primary;
+    primary.index = 0;
+    primary.bounds = {0, 0, 1920, 1080};
+    primary.width = 1920;
+    primary.height = 1080;
+    primary.primary = true;
+    MonitorInfo right;
+    right.index = 1;
+    right.name = "Right";
+    right.bounds = {1920, -100, 4480, 1340};
+    right.width = 2560;
+    right.height = 1440;
+    MonitorInfo invalid;
+    invalid.index = 2;
+    invalid.name = "Zero";
+    invalid.bounds = {10, 10, 10, 20};
+    invalid.width = 0;
+    invalid.height = 10;
+    const std::vector<MonitorInfo> monitors{primary, right, invalid};
+    MonitorListResultMsg result =
+        host::buildMonitorListResult(7, monitors, [](const MonitorInfo& m) { return m.index == 1; });
+    CHECK(result.requestId == 7 && result.status == MonitorListStatus::Ok && result.monitors.size() == 2);
+    CHECK(result.monitors[0].index == 0 && result.monitors[0].flags == kMonitorFlagPrimary &&
+          result.monitors[0].name == "Display 1" && result.monitors[0].width == 1920 &&
+          result.monitors[0].height == 1080);
+    CHECK(result.monitors[1].index == 1 && result.monitors[1].flags == kMonitorFlagCurrent &&
+          result.monitors[1].name == "Right" && result.monitors[1].top == -100 && result.monitors[1].bottom == 1340 &&
+          result.monitors[1].width == 2560 && result.monitors[1].height == 1440);
+    std::vector<uint8_t> wire(kMonitorListResultMax);
+    const size_t written = writeMonitorListResult(wire, result);
+    CHECK(written > 0);
+    MonitorListResultMsg parsed;
+    CHECK(readMonitorListResult({wire.data(), written}, parsed) && parsed.monitors.size() == 2 &&
+          parsed.monitors[1].name == "Right" && parsed.monitors[1].flags == kMonitorFlagCurrent);
+
+    // Non-increasing capture indices cannot be represented on the wire; the
+    // builder skips them while keeping the earlier entry.
+    const std::vector<MonitorInfo> unordered{right, primary};
+    const auto filtered = host::buildMonitorListResult(9, unordered, {});
+    CHECK(filtered.monitors.size() == 1 && filtered.monitors[0].index == 1);
+    CHECK(filtered.status == MonitorListStatus::Ok && filtered.monitors[0].flags == 0);
+
+    const auto empty = host::buildMonitorListResult(10, {}, {});
+    CHECK(empty.status == MonitorListStatus::Failed && empty.monitors.empty());
+    CHECK(writeMonitorListResult(wire, empty) > 0);
+
+    std::vector<MonitorInfo> many;
+    for (int i = 0; i < 20; ++i) {
+        MonitorInfo m;
+        m.index = i;
+        m.name = "M" + std::to_string(i);
+        m.bounds = {i * 100, 0, i * 100 + 100, 100};
+        m.width = 100;
+        m.height = 100;
+        many.push_back(m);
+    }
+    const auto capped = host::buildMonitorListResult(11, many, {});
+    CHECK(capped.monitors.size() == kMonitorMaxCount && capped.monitors.back().index == kMonitorMaxCount - 1);
+}
+
 int main() {
     testResourceLimits();
+    testMediaNegotiation();
     uint64_t touched = 1;
     CHECK(!transferExpired(false, touched, 459'000'000, true));
     CHECK(touched == 459'000'000);
@@ -1509,6 +1691,60 @@ int main() {
     MediaInfoMsg hostInfo{kCodecCapH264 | kCodecCapHevc, kChromaCapYuv420, 60, 0};
     CHECK(!isolated.clientCompatible(hostInfo, 0, kCodecCapH264));
     CHECK(isolated.clientCompatible(hostInfo, 0, kCodecCapHevc));
+    // A policy that forbids 4:2:0 can only deliver 4:4:4, so the client must
+    // decode 4:4:4 for a codec the host can still send.
+    ResourcePolicy only444;
+    only444.flags &= ~(1u << ResourcePolicy::Chroma420);
+    const MediaInfoMsg colorful{kCodecCapH264 | kCodecCapHevc, kChromaCapYuv420 | kChromaCapYuv444, 60, 0};
+    CHECK(only444.clientCompatible(colorful, 0, kCodecCapH264 | kCodecCapHevc | kCodecCapChroma444));
+    CHECK(only444.clientCompatible(colorful, 0, kCodecCapH264 | kCodecCapHevc | kCodecCapH264Chroma444));
+    CHECK(only444.clientCompatible(colorful, 0, kCodecCapH264 | kCodecCapHevc | kCodecCapHevcChroma444));
+    CHECK(!only444.clientCompatible(colorful, 0, kCodecCapH264 | kCodecCapHevc));
+    // H.264 4:4:4 does not help if policy removed H.264 from the host; only
+    // the remaining HEVC stream can be delivered and the client lacks HEVC 4:4:4.
+    ResourcePolicy only444Hevc = only444;
+    only444Hevc.flags &= ~(1u << ResourcePolicy::H264);
+    CHECK(!only444Hevc.clientCompatible(colorful, 0, kCodecCapH264 | kCodecCapHevc | kCodecCapH264Chroma444));
+    CHECK(only444Hevc.clientCompatible(colorful, 0, kCodecCapH264 | kCodecCapHevc | kCodecCapHevcChroma444));
+    // Allowing 4:2:0 lets the host fall back for a client with no 4:4:4 claim.
+    ResourcePolicy bothChroma;
+    CHECK(bothChroma.clientCompatible(colorful, 0, kCodecCapH264 | kCodecCapHevc));
+    // Unknown client caps keep the historical permissive behavior.
+    CHECK(only444.clientCompatible(colorful, 0, 0));
+    // Disjoint codecs are still rejected.
+    CHECK(!only444.clientCompatible(colorful, 0, kCodecCapH264Chroma444));
+    // The host pipeline's codec/chroma choice and policy session admission
+    // agree on whether a client can be served under 4:4:4-only policy.
+    const auto policyFor = [](const ResourcePolicy& flags) {
+        host::MediaNegotiationPolicy result;
+        result.allowH264 = flags.has(ResourcePolicy::H264);
+        result.allowHevc = flags.has(ResourcePolicy::Hevc);
+        result.allowChroma420 = flags.has(ResourcePolicy::Chroma420);
+        result.allowChroma444 = flags.has(ResourcePolicy::Chroma444);
+        return result;
+    };
+    const media::EncoderCaps negotiatedCaps{kCodecCapH264 | kCodecCapHevc, true, true};
+    const auto resolveFor = [&](const ResourcePolicy& flags, uint8_t caps) {
+        return host::resolveMediaRequirement(false, Codec::Hevc, false, media::ChromaMode::Yuv420, negotiatedCaps, caps,
+                                             kMediaCodecAuto, kMediaChromaAuto, policyFor(flags));
+    };
+    const uint8_t androidCaps = kCodecCapH264 | kCodecCapHevc | kCodecCapH264Chroma444;
+    CHECK(only444.clientCompatible(colorful, 0, androidCaps));
+    const auto android444 = resolveFor(only444, androidCaps);
+    CHECK(android444 && android444->codec == Codec::H264 && android444->chroma == media::ChromaMode::Yuv444);
+    const uint8_t plainCodecCaps = kCodecCapH264 | kCodecCapHevc;
+    CHECK(!only444.clientCompatible(colorful, 0, plainCodecCaps));
+    CHECK(!resolveFor(only444, plainCodecCaps).has_value());
+    CHECK(!only444Hevc.clientCompatible(colorful, 0, androidCaps));
+    CHECK(!resolveFor(only444Hevc, androidCaps).has_value());
+    const uint8_t hevc444Caps = kCodecCapH264 | kCodecCapHevc | kCodecCapHevcChroma444;
+    CHECK(only444Hevc.clientCompatible(colorful, 0, hevc444Caps));
+    const auto hevc444 = resolveFor(only444Hevc, hevc444Caps);
+    CHECK(hevc444 && hevc444->codec == Codec::Hevc && hevc444->chroma == media::ChromaMode::Yuv444);
+    CHECK(bothChroma.clientCompatible(colorful, 0, plainCodecCaps));
+    CHECK(resolveFor(bothChroma, plainCodecCaps).has_value());
+    CHECK(only444.clientCompatible(colorful, 0, 0));
+    CHECK(resolveFor(only444, 0).has_value());
     ClientState recovery;
     recovery.policyGeneration = 4;
     recovery.mediaFailedGeneration = 4;
@@ -1565,5 +1801,6 @@ int main() {
     testFileAdmissionPreflight();
     testFileUploadContractStrict();
     testFileBrowserInspect();
+    testMonitorList();
     return failures ? 1 : 0;
 }

@@ -15,6 +15,7 @@ public sealed partial class SessionViewModel : ObservableObject
     internal SessionViewModel(MainViewModel main)
     {
         Main = main;
+        _monitorState = new(id => { _session?.CancelMonitorRequest(id); });
         _stateTimer = PollTimer(200, PollState);
         _statsTimer = PollTimer(1000, PollStats);
         _cursorTimer = PollTimer(50, PollCursor);
@@ -134,6 +135,7 @@ public sealed partial class SessionViewModel : ObservableObject
     internal void StopPolling()
     {
         ResetVirtualDisplay();
+        ResetMonitors();
         _stateTimer.Stop();
         _statsTimer.Stop();
         _cursorTimer.Stop();
@@ -381,9 +383,11 @@ public sealed partial class SessionViewModel : ObservableObject
     // Test-only: accept the first-contact fingerprint without a human.
     public bool AutoAcceptFingerprint { get; internal set; }
 
-    // Desktop decoders handle H.264, HEVC and 4:4:4. Android overrides this with
-    // the MediaCodec capability mask before connecting.
-    public int CodecCaps { get; set; } = 7;
+    // Desktop decoders handle H.264, HEVC and 4:4:4 for both codecs. Android
+    // overrides this with the MediaCodec capability mask before connecting.
+    // Bits: kCodecCapH264/Hevc, legacy kCodecCapChroma444 (older hosts), plus
+    // the per-codec H.264/HEVC 4:4:4 bits (kCodecCapH264Chroma444/Hevc).
+    public int CodecCaps { get; set; } = 0x1F;
 
     [ObservableProperty] private string _host = "127.0.0.1";
     [ObservableProperty] private string _portText = "47800";
@@ -516,6 +520,7 @@ public sealed partial class SessionViewModel : ObservableObject
         if (!value)
             return;
         ResetVirtualDisplay();
+        ResetMonitors();
         Session.ReleaseAll();
         Session.SetKeyboardCapture(false);
     }
@@ -979,6 +984,7 @@ public sealed partial class SessionViewModel : ObservableObject
         if (prompt is not null)
         {
             VirtualDisplayVisible = false;
+            ResetMonitors();
             _initialProbe.NoteHostAnswer();
             if (AutoAcceptFingerprint && _activeProfile?.ServerMode != ServerMode.Forward)
             {
@@ -1047,6 +1053,7 @@ public sealed partial class SessionViewModel : ObservableObject
             EffectivePermissions = Session.EffectiveAllow;
             RefreshMediaLimits();
             PollVirtualDisplay();
+            PollMonitors();
             return;
         }
 
@@ -1056,6 +1063,7 @@ public sealed partial class SessionViewModel : ObservableObject
         if (_connected)
         {
             VirtualDisplayVisible = false;
+            ResetMonitors();
             _connected = false;
             SessionConnected = false;
             RemotePointer = null;
@@ -1171,6 +1179,7 @@ public sealed partial class SessionViewModel : ObservableObject
                 return;
             _reconnectAttempts++;
             ResetVirtualDisplay();
+            ResetMonitors();
             var started = await Session.StartAsync(profile);
             if (started && !_closing && InSession)
                 Session.SetVirtualDisplayWatchMode(WatchMode);

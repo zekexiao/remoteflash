@@ -211,54 +211,16 @@ jobs:
           ANDROID_CERT_SHA256: ${{ secrets.ANDROID_CERT_SHA256 }}
         run: |
           set -euo pipefail
-          apksigner=$(find "$ANDROID_HOME/build-tools" -maxdepth 2 -name 'apksigner' -type f | sort -V | tail -n 1)
-          if [ -z "$apksigner" ]; then
-            echo "apksigner not found in the Android SDK" >&2
-            exit 1
-          fi
-          # publish can leave the unsigned intermediate next to the signed APK,
-          # so prefer the -Signed file and only accept one apksigner can read.
-          candidates=()
-          while IFS= read -r f; do candidates+=("$f"); done < <(find build/android-apk -name '*-Signed.apk' -type f)
-          while IFS= read -r f; do candidates+=("$f"); done < <(find build/android-apk -name '*.apk' -type f)
-          apk=""
-          for candidate in "${candidates[@]}"; do
-            if "$apksigner" verify "$candidate" >/dev/null 2>&1; then
-              apk="$candidate"
-              break
-            fi
-          done
-          if [ -z "$apk" ]; then
-            echo "no signed APK was produced" >&2
-            find build/android-apk -maxdepth 2 -type f >&2 || true
-            exit 1
-          fi
-          echo "APK_PATH=$apk" >> "$GITHUB_ENV"
-          # apksigner prefixes the digest line with the scheme ("V3.0 Signer:
-          # certificate SHA-256 digest:") in newer build-tools and with
-          # "Signer #1 certificate SHA-256 digest:" in older ones, so match any
-          # prefix rather than pinning the format.
-          certs=$("$apksigner" verify --print-certs "$apk")
-          printf '%s\n' "$certs"
-          digest=$(printf '%s\n' "$certs" | sed -n 's/.*certificate SHA-256 digest: *//p' | head -n 1 | tr -d '[:space:]:' | tr 'A-F' 'a-f')
-          pin=$(printf '%s' "${ANDROID_CERT_SHA256:-}" | tr -d '[:space:]:' | tr 'A-F' 'a-f')
+          args=(
+            --apk-dir build/android-apk
+            --cert-sha256 "${ANDROID_CERT_SHA256:-}"
+            --github-env "$GITHUB_ENV"
+            --summary "$GITHUB_STEP_SUMMARY"
+          )
           if [ -n "${ANDROID_KEYSTORE_FILE:-}" ]; then
-            if [ -z "$digest" ]; then
-              echo "could not read the certificate SHA-256 digest from apksigner" >&2
-              exit 1
-            fi
-            if printf '%s\n' "$certs" | grep -q 'CN=Android Debug'; then
-              echo "release build was signed with the debug key" >&2
-              exit 1
-            fi
-            if [ -n "$pin" ] && [ "$digest" != "$pin" ]; then
-              echo "APK certificate $digest does not match ANDROID_CERT_SHA256 ($pin)" >&2
-              exit 1
-            fi
-            echo "Signed with the release key (SHA-256: $digest)" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "Debug-signed APK: release keystore secrets are not configured" >> "$GITHUB_STEP_SUMMARY"
+            args+=(--require-release)
           fi
+          python3 tools/android_verify_apk.py "${args[@]}"
 
       - name: Package APK
         shell: bash

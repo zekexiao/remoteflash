@@ -74,9 +74,10 @@ constexpr uint64_t kPrincipalSwapIntervalUs = 10'000'000;
 // client's local switch still has to be on for its own bits.
 constexpr uint32_t kHostAllow = remoteflash::kCapsDefined;
 #ifdef _WIN32
-constexpr uint32_t kHostCaps = kHostAllow | remoteflash::kCapClipPng | remoteflash::kCapVirtualDisplay;
+constexpr uint32_t kHostCaps =
+    kHostAllow | remoteflash::kCapClipPng | remoteflash::kCapVirtualDisplay | remoteflash::kCapMonitorSwitch;
 #else
-constexpr uint32_t kHostCaps = kHostAllow | remoteflash::kCapClipPng;
+constexpr uint32_t kHostCaps = kHostAllow | remoteflash::kCapClipPng | remoteflash::kCapMonitorSwitch;
 #endif
 
 // Per-client session state. Multiple clients may be active concurrently; each
@@ -109,6 +110,8 @@ struct HostSession {
 #ifdef _WIN32
     std::deque<VirtualDisplayResultMsg> displayReplies;
 #endif
+    std::deque<MonitorListResultMsg> monitorListReplies;
+    std::deque<MonitorSwitchResultMsg> monitorSwitchReplies;
     ClientMediaNeed media;
 
     // Ordered input execution and the pointer move waiting behind it.
@@ -237,12 +240,18 @@ private:
 
     // --- Reliable application messages (host_app.cpp) ----------------------
     void handleSessionOpen(HostPath& p, std::vector<uint8_t>& msg);
+    bool canManageMonitors(const HostSession& s) const;
 #ifdef _WIN32
     bool canSwitchDisplay(const HostSession& s) const;
     void requestDisplay(HostSession& s, VirtualDisplayRequestMsg request);
     void revokeDisplay(uint64_t sid);
     void pumpDisplay();
 #endif
+    void handleMonitorList(HostSession& s, MonitorListRequestMsg request);
+    void handleMonitorSwitch(HostSession& s, MonitorSwitchRequestMsg request);
+    void revokeMonitor(uint64_t sid);
+    void pumpMonitor();
+    bool inputPaused() const { return displayPaused || monitorPaused; }
     void queueHostInfo(HostSession& s, HostPath& p);
     void handleAllowUpdate(HostPath& p, std::vector<uint8_t>& msg);
     void dispatchApp(HostPath& p, std::vector<uint8_t>& msg);
@@ -344,6 +353,7 @@ private:
     const uint16_t session;
     remoteflash::media::DisplayBounds monRect;
     bool displayPaused = false;
+    bool monitorPaused = false;
     Passwords& passwords;
     ClipboardState& clip;
     const HostIdentity& identity;
@@ -379,9 +389,7 @@ private:
     // Cursor shape/position mirror, throttled by housekeeping.
     uint64_t lastCursorPollUs = 0, lastCursorSendUs = 0;
     SystemStatusSampler systemStatus;
-    uint64_t lastStatusPollUs = 0;
-    uint64_t statusRevision = 0;
-    remoteflash::HostStatusMsg statusSample;
+    remoteflash::HostStatusPoller statusPoller;
     uint16_t lastCursorX = 0, lastCursorY = 0;
     uint8_t lastCursorVisible = 0xff, lastCursorShape = 0xff;
 

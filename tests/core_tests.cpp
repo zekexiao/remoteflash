@@ -36,6 +36,7 @@
 #include "remoteflash/session_state.h"
 #include "remoteflash/system_cpu_counter.h"
 #include "remoteflash/host_status_delivery.h"
+#include "remoteflash/host_status_state.h"
 #include "remoteflash/udp_socket.h"
 #include "remoteflash/utf8_path.h"
 #include "remoteflash/uv_socket.h"
@@ -1191,6 +1192,23 @@ static void testHelloRoundTrip() {
     const auto keyedParsed = parseHelloBody(keyedBody);
     CHECK(keyedParsed && keyedParsed->version == kProtocolVersion && keyedParsed->publicKey == keyed.publicKey);
 
+    // Per-codec 4:4:4 flags reuse the same single codecCaps byte: the wire
+    // size does not grow and legacy/new masks both round-trip.
+    Hello modern = in;
+    modern.codecCaps = kCodecCapH264 | kCodecCapHevc | kCodecCapH264Chroma444;
+    std::array<uint8_t, kHelloFullSize> modernBody{};
+    CHECK(writeHelloBody(modernBody.data(), modern) == kHelloFullSize);
+    CHECK(modernBody[1221] == modern.codecCaps);
+    const auto modernParsed = parseHelloBody(modernBody);
+    CHECK(modernParsed && modernParsed->codecCaps == modern.codecCaps && modernParsed->publicKey == modern.publicKey);
+    Hello legacy = in;
+    legacy.codecCaps = kCodecCapH264 | kCodecCapHevc | kCodecCapChroma444;
+    std::array<uint8_t, kHelloFullSize> legacyBody{};
+    CHECK(writeHelloBody(legacyBody.data(), legacy) == kHelloFullSize);
+    CHECK(legacyBody[1221] == legacy.codecCaps);
+    const auto legacyParsed = parseHelloBody(legacyBody);
+    CHECK(legacyParsed && legacyParsed->codecCaps == legacy.codecCaps);
+
     // The size decides whether a key is present; a disagreeing flag is
     // malformed, never a silently truncated key.
     CHECK(!parseHelloBody({body.data(), kHelloMetaSize}).has_value());
@@ -1684,6 +1702,184 @@ static void testV3AppMessages() {
         CHECK(!readVirtualDisplayRequest({wire, 6}, req));
         wire[0] = 26;
         CHECK(!readVirtualDisplayResult({wire, 7}, res));
+    }
+
+    // Monitor listing/switching: host-only capability, fixed wire bytes and
+    // strict malformed-packet rejection.
+    {
+        CHECK(kCapMonitorSwitch == 0x800 && (kCapsDefined & kCapMonitorSwitch) == 0);
+        CHECK(allowWithinCaps(kCapsDefined | kCapMonitorSwitch, kCapsDefined));
+        CHECK(!allowWithinCaps(kCapsDefined | kCapMonitorSwitch, kCapMonitorSwitch));
+
+        const uint8_t listRequest[] = {27, 4, 3, 2, 1};
+        uint8_t bytes[8]{};
+        MonitorListRequestMsg listReq{0x01020304};
+        CHECK(writeMonitorListRequest(bytes, listReq) == sizeof(listRequest));
+        CHECK(std::memcmp(bytes, listRequest, sizeof(listRequest)) == 0);
+        MonitorListRequestMsg parsedListReq;
+        CHECK(readMonitorListRequest(listRequest, parsedListReq) && parsedListReq.requestId == 0x01020304);
+        CHECK(!readMonitorListRequest({listRequest, 4}, parsedListReq));
+        CHECK(!readMonitorListRequest({listRequest, 6}, parsedListReq));
+        const uint8_t zeroListRequest[] = {27, 0, 0, 0, 0};
+        CHECK(!readMonitorListRequest(zeroListRequest, parsedListReq));
+        CHECK(writeMonitorListRequest(bytes, {0}) == 0);
+
+        const uint8_t listWire[] = {28,   4,    3,    2,    1,    0,    2,    0,    3,    0x80, 0x07, 0x38, 0x04,
+                                    0,    0,    0,    0,    0,    0,    0,    0,    0x80, 0x07, 0,    0,    0x38,
+                                    0x04, 0,    0,    9,    'D',  'i',  's',  'p',  'l',  'a',  'y',  ' ',  '1',
+                                    1,    0,    0x00, 0x0A, 0xA0, 0x05, 0x80, 0x07, 0,    0,    0x9C, 0xFF, 0xFF,
+                                    0xFF, 0x80, 0x11, 0,    0,    0x3C, 0x05, 0,    0,    3,    'A',  0xC3, 0xA9};
+        MonitorListResultMsg listResult;
+        listResult.requestId = 0x01020304;
+        listResult.status = MonitorListStatus::Ok;
+        MonitorEntry e0;
+        e0.index = 0;
+        e0.flags = kMonitorFlagPrimary | kMonitorFlagCurrent;
+        e0.width = 1920;
+        e0.height = 1080;
+        e0.left = 0;
+        e0.top = 0;
+        e0.right = 1920;
+        e0.bottom = 1080;
+        e0.name = "Display 1";
+        MonitorEntry e1;
+        e1.index = 1;
+        e1.flags = 0;
+        e1.width = 2560;
+        e1.height = 1440;
+        e1.left = 1920;
+        e1.top = -100;
+        e1.right = 4480;
+        e1.bottom = 1340;
+        e1.name = "A\xC3\xA9";
+        listResult.monitors = {e0, e1};
+        uint8_t listBuf[kMonitorListResultMax]{};
+        CHECK(writeMonitorListResult(listBuf, listResult) == sizeof(listWire));
+        CHECK(std::memcmp(listBuf, listWire, sizeof(listWire)) == 0);
+        MonitorListResultMsg parsedList;
+        CHECK(readMonitorListResult(listWire, parsedList) && parsedList.requestId == 0x01020304 &&
+              parsedList.status == MonitorListStatus::Ok && parsedList.monitors.size() == 2);
+        CHECK(parsedList.monitors[0].index == 0 && parsedList.monitors[0].flags == 3 &&
+              parsedList.monitors[0].width == 1920 && parsedList.monitors[0].height == 1080 &&
+              parsedList.monitors[0].right == 1920 && parsedList.monitors[0].name == "Display 1");
+        CHECK(parsedList.monitors[1].index == 1 && parsedList.monitors[1].top == -100 &&
+              parsedList.monitors[1].bottom == 1340 && parsedList.monitors[1].name == "A\xC3\xA9");
+        CHECK(!readMonitorListResult({listWire, sizeof(listWire) - 1}, parsedList));
+        std::vector<uint8_t> extra(std::begin(listWire), std::end(listWire));
+        extra.push_back(0);
+        CHECK(!readMonitorListResult(extra, parsedList));
+
+        auto mutated = [&](auto apply) {
+            std::vector<uint8_t> copy(std::begin(listWire), std::end(listWire));
+            apply(copy);
+            MonitorListResultMsg out;
+            return readMonitorListResult(copy, out);
+        };
+        CHECK(!mutated([](std::vector<uint8_t>& v) { v[5] = 4; }));             // unknown status
+        CHECK(!mutated([](std::vector<uint8_t>& v) { v[5] = 1; }));             // Denied with entries
+        CHECK(!mutated([](std::vector<uint8_t>& v) {
+            v[1] = 0;
+            v[2] = 0;
+            v[3] = 0;
+            v[4] = 0;
+        }));  // zero id
+        CHECK(!mutated([](std::vector<uint8_t>& v) { v[8] = 0x04; }));          // unknown flag
+        CHECK(!mutated([](std::vector<uint8_t>& v) {
+            v[9] = 0;
+            v[10] = 0;
+        }));  // zero width
+        CHECK(!mutated([](std::vector<uint8_t>& v) { v[21] = 0x81; }));        // bounds mismatch
+        CHECK(!mutated([](std::vector<uint8_t>& v) { v[29] = 0; }));            // empty name
+        CHECK(!mutated([](std::vector<uint8_t>& v) { v[29] = 65; }));           // name too long
+        CHECK(!mutated([](std::vector<uint8_t>& v) { v[39] = 0; }));            // non-increasing index
+        CHECK(!mutated([](std::vector<uint8_t>& v) { v[63] = 0xFF; }));         // invalid UTF-8
+        CHECK(!mutated([](std::vector<uint8_t>& v) {
+            v[62] = 0xED;  // UTF-8 surrogate
+            v[63] = 0xA0;
+            v[64] = 0x80;
+        }));
+        CHECK(!mutated([](std::vector<uint8_t>& v) { v[0] = 27; }));            // wrong tag
+        CHECK(!mutated([](std::vector<uint8_t>& v) { v[6] = 17; }));            // count over cap
+
+        MonitorListResultMsg statusOnly;
+        statusOnly.requestId = 0x01020304;
+        statusOnly.status = MonitorListStatus::Denied;
+        CHECK(writeMonitorListResult(listBuf, statusOnly) == 7);
+        CHECK(readMonitorListResult({listBuf, 7}, parsedList) && parsedList.status == MonitorListStatus::Denied &&
+              parsedList.monitors.empty());
+        statusOnly.monitors.push_back(e0);
+        CHECK(writeMonitorListResult(listBuf, statusOnly) == 0);  // error status must carry no entries
+
+        auto copyResult = listResult;
+        copyResult.requestId = 0;
+        CHECK(writeMonitorListResult(listBuf, copyResult) == 0);
+        copyResult = listResult;
+        copyResult.status = static_cast<MonitorListStatus>(4);
+        CHECK(writeMonitorListResult(listBuf, copyResult) == 0);
+        copyResult = listResult;
+        copyResult.monitors[0].name.clear();
+        CHECK(writeMonitorListResult(listBuf, copyResult) == 0);
+        copyResult = listResult;
+        copyResult.monitors[0].name.assign(kMonitorNameMaxBytes + 1, 'a');
+        CHECK(writeMonitorListResult(listBuf, copyResult) == 0);
+        copyResult = listResult;
+        copyResult.monitors[0].name = "\xC0\x80";
+        CHECK(writeMonitorListResult(listBuf, copyResult) == 0);
+        copyResult = listResult;
+        copyResult.monitors[0].flags = 4;
+        CHECK(writeMonitorListResult(listBuf, copyResult) == 0);
+        copyResult = listResult;
+        copyResult.monitors[0].width = 0;
+        CHECK(writeMonitorListResult(listBuf, copyResult) == 0);
+        copyResult = listResult;
+        copyResult.monitors[0].right = 1921;
+        CHECK(writeMonitorListResult(listBuf, copyResult) == 0);
+        copyResult = listResult;
+        copyResult.monitors[1].index = 0;
+        CHECK(writeMonitorListResult(listBuf, copyResult) == 0);
+        copyResult = listResult;
+        copyResult.monitors.clear();
+        for (int i = 0; i < static_cast<int>(kMonitorMaxCount) + 1; ++i) {
+            auto e = e0;
+            e.index = static_cast<uint8_t>(i);
+            e.left = i * 100;
+            e.right = i * 100 + e.width;
+            e.name = "D" + std::to_string(i);
+            copyResult.monitors.push_back(e);
+        }
+        CHECK(writeMonitorListResult(listBuf, copyResult) == 0);
+
+        CHECK(validUtf8("Display 1") && validUtf8("A\xC3\xA9") && validUtf8("\xE6\x98\xBE\xE7\xA4\xBA"));
+        CHECK(!validUtf8(std::string_view("\0", 1)) && !validUtf8("\xC0\x80") && !validUtf8("\xED\xA0\x80") &&
+              !validUtf8("\xF4\x90\x80\x80") && !validUtf8("\xE6\x98"));
+        CHECK(truncateUtf8("A\xC3\xA9", 2) == "A");
+        CHECK(truncateUtf8("A\xC3\xA9", 3) == "A\xC3\xA9");
+        CHECK(truncateUtf8("\xE6\x98\xBE\xE7\xA4\xBA", 4) == "\xE6\x98\xBE");
+
+        const uint8_t switchRequest[] = {29, 4, 3, 2, 1, 2};
+        MonitorSwitchRequestMsg switchReq{0x01020304, 2};
+        CHECK(writeMonitorSwitchRequest(bytes, switchReq) == sizeof(switchRequest));
+        CHECK(std::memcmp(bytes, switchRequest, sizeof(switchRequest)) == 0);
+        MonitorSwitchRequestMsg parsedSwitchReq;
+        CHECK(readMonitorSwitchRequest(switchRequest, parsedSwitchReq) && parsedSwitchReq.requestId == 0x01020304 &&
+              parsedSwitchReq.index == 2);
+        const uint8_t zeroSwitchRequest[] = {29, 0, 0, 0, 0, 0};
+        CHECK(!readMonitorSwitchRequest(zeroSwitchRequest, parsedSwitchReq));
+        CHECK(!readMonitorSwitchRequest({switchRequest, 5}, parsedSwitchReq));
+        CHECK(writeMonitorSwitchRequest(bytes, {0, 1}) == 0);
+
+        const uint8_t switchResult[] = {30, 4, 3, 2, 1, 5};
+        MonitorSwitchResultMsg switchRes{0x01020304, MonitorSwitchStatus::Conflict};
+        CHECK(writeMonitorSwitchResult(bytes, switchRes) == sizeof(switchResult));
+        CHECK(std::memcmp(bytes, switchResult, sizeof(switchResult)) == 0);
+        MonitorSwitchResultMsg parsedSwitchRes;
+        CHECK(readMonitorSwitchResult(switchResult, parsedSwitchRes) && parsedSwitchRes.requestId == 0x01020304 &&
+              parsedSwitchRes.status == MonitorSwitchStatus::Conflict);
+        const uint8_t badSwitchStatus[] = {30, 4, 3, 2, 1, 6};
+        CHECK(!readMonitorSwitchResult(badSwitchStatus, parsedSwitchRes));
+        CHECK(!readMonitorSwitchResult({switchResult, 5}, parsedSwitchRes));
+        CHECK(writeMonitorSwitchResult(bytes, {0, MonitorSwitchStatus::Ok}) == 0);
+        CHECK(writeMonitorSwitchResult(bytes, {1, static_cast<MonitorSwitchStatus>(6)}) == 0);
     }
 
     // HostStatus fixed wire bytes, validity and local-clock expiry.
@@ -2775,6 +2971,73 @@ static void testMultiClientMediaAggregation() {
         CHECK(res.codecCaps == kCodecCapH264);
         CHECK(res.codecCapsConflict);
     }
+    // Legacy 4:4:4 and a new per-codec bit intersect on effective per-codec
+    // support: the old client covers both codecs while the new one covers
+    // only H.264, so H.264 4:4:4 survives and HEVC 4:4:4 does not.
+    {
+        const std::vector<ClientMediaNeed> clients = {
+            {kCodecCapH264 | kCodecCapHevc | kCodecCapChroma444, 0, 0, kMediaCodecAuto, kMediaChromaYuv444},
+            {kCodecCapH264 | kCodecCapHevc | kCodecCapH264Chroma444, 0, 0, kMediaCodecAuto, kMediaChromaAuto},
+        };
+        const auto res = aggregateMediaNeeds(clients);
+        CHECK((res.codecCaps & (kCodecCapH264 | kCodecCapHevc)) == (kCodecCapH264 | kCodecCapHevc));
+        CHECK(!res.codecCapsConflict);
+        CHECK(codecCapsSupport444(res.codecCaps, Codec::H264));
+        CHECK(!codecCapsSupport444(res.codecCaps, Codec::Hevc));
+    }
+    // Two clients with per-codec claims keep both bits where they agree.
+    {
+        const std::vector<ClientMediaNeed> clients = {
+            {kCodecCapH264 | kCodecCapHevc | kCodecCapH264Chroma444 | kCodecCapHevcChroma444, 0, 0, kMediaCodecAuto,
+             kMediaChromaAuto},
+            {kCodecCapH264 | kCodecCapHevc | kCodecCapH264Chroma444, 0, 0, kMediaCodecAuto, kMediaChromaAuto},
+        };
+        const auto res = aggregateMediaNeeds(clients);
+        CHECK(codecCapsSupport444(res.codecCaps, Codec::H264));
+        CHECK(!codecCapsSupport444(res.codecCaps, Codec::Hevc));
+        CHECK(!res.codecCapsConflict);
+    }
+    // A client without any 4:4:4 claim clears both codec claims even when
+    // another client advertises legacy and per-codec bits.
+    {
+        const std::vector<ClientMediaNeed> clients = {
+            {kCodecCapH264 | kCodecCapHevc | kCodecCapChroma444 | kCodecCapH264Chroma444 | kCodecCapHevcChroma444, 0, 0,
+             kMediaCodecAuto, kMediaChromaYuv444},
+            {kCodecCapH264 | kCodecCapHevc, 0, 0, kMediaCodecAuto, kMediaChromaAuto},
+        };
+        const auto res = aggregateMediaNeeds(clients);
+        CHECK(!codecCapsSupport444(res.codecCaps, Codec::H264));
+        CHECK(!codecCapsSupport444(res.codecCaps, Codec::Hevc));
+    }
+    // Disjoint codec bits still conflict regardless of 4:4:4 claims.
+    {
+        const std::vector<ClientMediaNeed> clients = {
+            {kCodecCapH264 | kCodecCapH264Chroma444, 0, 0, kMediaCodecAuto, kMediaChromaAuto},
+            {kCodecCapHevc | kCodecCapHevcChroma444, 0, 0, kMediaCodecAuto, kMediaChromaAuto},
+        };
+        const auto res = aggregateMediaNeeds(clients);
+        CHECK(res.codecCapsConflict);
+        CHECK((res.codecCaps & (kCodecCapH264 | kCodecCapHevc)) == kCodecCapH264);
+        CHECK(!codecCapsSupport444(res.codecCaps, Codec::H264));
+        CHECK(!codecCapsSupport444(res.codecCaps, Codec::Hevc));
+    }
+}
+
+static void testCodecCaps444() {
+    CHECK(codecCapsSupport444(0, Codec::H264));
+    CHECK(codecCapsSupport444(0, Codec::Hevc));
+    const uint8_t legacy = kCodecCapChroma444;
+    CHECK(codecCapsSupport444(legacy, Codec::H264));
+    CHECK(codecCapsSupport444(legacy, Codec::Hevc));
+    CHECK(codecCapsSupport444(kCodecCapH264Chroma444, Codec::H264));
+    CHECK(!codecCapsSupport444(kCodecCapH264Chroma444, Codec::Hevc));
+    CHECK(!codecCapsSupport444(kCodecCapHevcChroma444, Codec::H264));
+    CHECK(codecCapsSupport444(kCodecCapHevcChroma444, Codec::Hevc));
+    const uint8_t bothCodecs = kCodecCapH264 | kCodecCapHevc;
+    CHECK(!codecCapsSupport444(bothCodecs, Codec::H264));
+    CHECK(!codecCapsSupport444(bothCodecs, Codec::Hevc));
+    CHECK(codecCapsSupport444(bothCodecs | kCodecCapH264Chroma444 | kCodecCapHevcChroma444, Codec::H264));
+    CHECK(codecCapsSupport444(bothCodecs | kCodecCapH264Chroma444 | kCodecCapHevcChroma444, Codec::Hevc));
 }
 
 static void testRewritePacketSeq() {
@@ -3165,6 +3428,185 @@ static void testUtf8Path() {
     CHECK(lastPathComponent("").empty());
 }
 
+static void testHostStatusSoftwareRegression() {
+    // Fixed tag and additive reliable transport: an endpoint that does not
+    // know a tag still receives the intact message at the reliable layer and
+    // ignores it in its application dispatch; HostStatus parsing stays strict
+    // about its own tag and body length.
+    CHECK(static_cast<uint8_t>(ReliableApp::HostStatus) == 24);
+    {
+        ReliableTx tx;
+        ReliableRx rx;
+        const uint8_t futureTag[] = {101, 1, 2, 3};
+        const auto id = tx.queue(futureTag);
+        CHECK(id.has_value());
+        std::optional<std::vector<uint8_t>> delivered;
+        tx.poll(1, 0, [&](uint32_t mid, uint16_t index, uint16_t count, std::span<const uint8_t> payload) {
+            delivered = rx.onChunk(mid, index, count, payload, 2);
+            return true;
+        });
+        CHECK(delivered && *delivered == std::vector<uint8_t>(futureTag, futureTag + sizeof(futureTag)));
+        uint8_t statusBuf[kHostStatusBodySize + 4]{};
+        HostStatusMsg status{7, 2500, 1024, 2048, 90}, parsed;
+        CHECK(buildHostStatus(statusBuf, status) == kHostStatusBodySize + 1);
+        statusBuf[0] = static_cast<uint8_t>(ReliableApp::HostInfo);
+        CHECK(!parseHostStatus({statusBuf, kHostStatusBodySize + 1}, parsed));
+        statusBuf[0] = static_cast<uint8_t>(ReliableApp::HostStatus);
+        CHECK(parseHostStatus({statusBuf, kHostStatusBodySize + 1}, parsed));
+        CHECK(!parseHostStatus({statusBuf, kHostStatusBodySize + 2}, parsed));
+    }
+
+    // Eligibility: activated encrypted sessions get status even in watch mode
+    // (unmanaged or managed with a view-only grant), while managed lease expiry
+    // and missing view permission stop it. Another session's state is independent.
+    {
+        HostStatusGate gate;
+        CHECK(!gate.allowed(100));
+        gate = {true, false, true, true, false, false, 0, 0};
+        CHECK(gate.allowed(100));
+        gate.active = false;
+        CHECK(!gate.allowed(100));
+        gate.active = true;
+        gate.encrypted = false;
+        CHECK(!gate.allowed(100));
+        gate.encrypted = true;
+        gate.dropped = true;
+        CHECK(!gate.allowed(100));
+        gate = {true, false, true, true, true, false, 0, 0};
+        CHECK(!gate.allowed(100));
+        gate = {true, false, true, true, true, true, kGrantView, 500};
+        CHECK(gate.allowed(499));
+        CHECK(!gate.allowed(500));  // lease deadline is exclusive
+        gate.grantPermissions = kGrantInput;
+        CHECK(!gate.allowed(499));
+        gate.grantPermissions = kGrantView | kGrantInput;
+        CHECK(gate.allowed(499));
+        const HostStatusGate secondSession{true, false, true, true, true, true, kGrantView, 900};
+        CHECK(gate.allowed(499) && secondSession.allowed(499));
+        CHECK(!gate.allowed(500) && secondSession.allowed(500));
+    }
+
+    // Shared sampler cadence: one new revision per second, not more often.
+    {
+        HostStatusPoller poller;
+        const HostStatusMsg sample{7, 2500, 1024, 2048, 90};
+        CHECK(!poller.due(0));
+        CHECK(poller.poll(10'000'000, 1, sample));
+        CHECK(!poller.poll(10'020'000, 2, sample));
+        CHECK(poller.revision == 1);
+        CHECK(!poller.poll(10'999'999, 2, sample));
+        CHECK(poller.poll(11'000'000, 2, sample));
+        CHECK(poller.revision == 2);
+    }
+
+    // Continuous download fills the shared eight-message window. Status keeps
+    // retrying on every housekeeping pass, takes a free slot before bulk
+    // refills, updates once per second, and recovers with the newest sample
+    // after being blocked across multiple seconds. Two sessions stay independent.
+    {
+        struct SessionState {
+            ReliableTx tx;
+            HostStatusDelivery delivery;
+            std::vector<uint32_t> bulk;
+        };
+        SessionState a, b;
+        const uint8_t bulkPayload[] = {static_cast<uint8_t>(ReliableApp::FileData), 0};
+        auto fillBulk = [&](SessionState& session) {
+            while (session.tx.inFlight() < 8) {
+                const auto id = session.tx.queue(bulkPayload);
+                CHECK(id.has_value());
+                if (!id)
+                    break;
+                session.bulk.push_back(*id);
+            }
+        };
+        auto ackBulk = [&](SessionState& session) {
+            CHECK(!session.bulk.empty());
+            if (session.bulk.empty())
+                return;
+            session.tx.onAck(session.bulk.front(), 1);
+            session.bulk.erase(session.bulk.begin());
+        };
+        HostStatusPoller poller;
+        const HostStatusMsg sample{7, 2500, 1024, 2048, 90};
+        CHECK(poller.poll(10'000'000, 1, sample));
+        fillBulk(a);
+        fillBulk(b);
+        CHECK(!queueHostStatus(a.delivery, a.tx, poller.revision, poller.sample));  // full window
+        CHECK(!queueHostStatus(b.delivery, b.tx, poller.revision, poller.sample));
+        CHECK(a.delivery.revision == 0 && b.delivery.revision == 0);
+        // Next pass before the next second: no new sample, but a freed slot is
+        // used by the retained revision immediately.
+        CHECK(!poller.poll(10'020'000, 2, sample));
+        ackBulk(a);
+        CHECK(a.tx.inFlight() == 7);
+        CHECK(queueHostStatus(a.delivery, a.tx, poller.revision, poller.sample));
+        CHECK(a.tx.inFlight() == 8);
+        CHECK(a.delivery.revision == 1 && a.delivery.messageId);
+        CHECK(!queueHostStatus(a.delivery, a.tx, poller.revision, poller.sample));  // same sample
+        CHECK(!queueHostStatus(b.delivery, b.tx, poller.revision, poller.sample));  // b still full
+        // Status ACK frees one slot; bulk refills it on the next pass.
+        a.tx.onAck(*a.delivery.messageId, 1);
+        fillBulk(a);
+        CHECK(a.tx.inFlight() == 8);
+        // B becomes free and takes its own status independently.
+        ackBulk(b);
+        CHECK(queueHostStatus(b.delivery, b.tx, poller.revision, poller.sample));
+        CHECK(b.delivery.revision == 1);
+        // A stays full across rev 2, 3 and 4. Retaining revision 1 means once a
+        // slot frees it sends the newest cached revision, not a stale one.
+        CHECK(poller.poll(11'000'000, 2, sample));
+        CHECK(!queueHostStatus(a.delivery, a.tx, poller.revision, poller.sample));
+        CHECK(a.delivery.revision == 1);
+        CHECK(poller.poll(12'000'000, 3, sample));
+        CHECK(!queueHostStatus(a.delivery, a.tx, poller.revision, poller.sample));
+        CHECK(a.delivery.revision == 1);
+        CHECK(poller.poll(13'000'000, 4, sample));
+        CHECK(!queueHostStatus(a.delivery, a.tx, poller.revision, poller.sample));
+        CHECK(a.delivery.revision == 1);
+        ackBulk(a);
+        CHECK(queueHostStatus(a.delivery, a.tx, poller.revision, poller.sample));
+        CHECK(a.tx.inFlight() == 8);
+        CHECK(a.delivery.revision == 4);
+        // B still has rev 1 unacknowledged. Even with its whole window free it
+        // cannot queue a second status; after the ACK it takes rev 4 at once.
+        for (const uint32_t id : b.bulk)
+            b.tx.onAck(id, 1);
+        b.bulk.clear();
+        CHECK(b.tx.pending(*b.delivery.messageId));
+        CHECK(!queueHostStatus(b.delivery, b.tx, poller.revision, poller.sample));
+        CHECK(b.delivery.revision == 1);
+        b.tx.onAck(*b.delivery.messageId, 1);
+        CHECK(queueHostStatus(b.delivery, b.tx, poller.revision, poller.sample));
+        CHECK(b.delivery.revision == 4);
+        // Path switch / reconnect reset: a fresh epoch accepts revision 1 again.
+        a.tx.reset();
+        a.delivery = {};
+        CHECK(queueHostStatus(a.delivery, a.tx, 1, sample));
+    }
+
+    // Client-side cache: local clock expiry and reset on reconnect/path change.
+    {
+        std::optional<HostStatusMsg> status;
+        uint64_t receivedUs = 0;
+        const HostStatusMsg sample{7, 2500, 1024, 2048, 3600};
+        CHECK(!freshHostStatus(status, receivedUs, 100));
+        storeHostStatus(status, receivedUs, sample, 100);
+        CHECK(status && receivedUs == 100);
+        const auto current = freshHostStatus(status, receivedUs, 5'000'099);
+        CHECK(current && current->cpuBasisPoints == 2500 && current->memoryUsedBytes == 1024);
+        CHECK(!freshHostStatus(status, receivedUs, 5'000'100));  // exactly five seconds old
+        CHECK(!freshHostStatus(status, receivedUs, 99));         // clock moved backwards
+        clearHostStatus(status, receivedUs);
+        CHECK(!status && receivedUs == 0);
+        CHECK(!freshHostStatus(status, receivedUs, 5'000'100));
+        const HostStatusMsg next{3, 1200, 5, 10, 2};
+        storeHostStatus(status, receivedUs, next, 1000);
+        const auto refreshed = freshHostStatus(status, receivedUs, 1000);
+        CHECK(refreshed && refreshed->cpuBasisPoints == 1200 && refreshed->memoryUsedBytes == 5);
+    }
+}
+
 int main() {
     testHeaderRoundTrip();
     testPacketizeSizes();
@@ -3207,6 +3649,7 @@ int main() {
     testForwarderHelloExtension();
     testKeyReplySignatureRoundTrip();
     testHelloRoundTrip();
+    testCodecCaps444();
     testKnownHosts();
     testAuthLimiter();
     testRecordFraming();
@@ -3220,6 +3663,7 @@ int main() {
     testFileBatchReplyWire();
     testManagedOpenProof();
     testV3AppMessages();
+    testHostStatusSoftwareRegression();
     testFileBrowserProtocol();
     testUtf8Path();
     testV3PointerAndProbe();

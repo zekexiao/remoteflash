@@ -9,6 +9,14 @@ namespace remoteflash {
 struct InputOpMsg;
 }
 
+// Tag written into dwExtraInfo of every injected input event. A client running
+// on the same desktop as the host (loopback testing) receives the host's own
+// injected clicks and input; without the tag the client would send them
+// straight back and the two sides would ping-pong clicks forever. Avalonia
+// leaves the extra info untouched, so InjectedInput.IsEcho() can recognise
+// and drop the echo.
+inline constexpr uintptr_t kInjectedInputTag = 0x52464C4D;  // 'RFLM'
+
 extern std::atomic<uint64_t> g_inpMoves;
 extern std::atomic<uint64_t> g_inpButtons;
 extern std::atomic<uint64_t> g_inpKeys;

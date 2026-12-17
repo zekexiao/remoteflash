@@ -345,8 +345,11 @@ inline ClientMediaNeed aggregateMediaNeeds(std::span<const ClientMediaNeed> need
         return needs[0];
 
     constexpr uint8_t kCodecBits = kCodecCapH264 | kCodecCapHevc;
+    constexpr uint8_t kPerCodec444Bits = kCodecCapH264Chroma444 | kCodecCapHevcChroma444;
     bool hasCaps = false;
     uint8_t capsIntersect = 0xff;
+    bool everyoneH264_444 = true;
+    bool everyoneHevc_444 = true;
     bool wantH264 = false;
     bool wantHevc = false;
     bool wantYuv420 = false;
@@ -365,6 +368,13 @@ inline ClientMediaNeed aggregateMediaNeeds(std::span<const ClientMediaNeed> need
                 else
                     capsIntersect = next;
             }
+            // Legacy 4:4:4 covers both codecs while the per-codec bits cover
+            // only their own. Intersect the effective claims per codec so an
+            // old client and a new single-codec client still agree on that
+            // codec's 4:4:4 support instead of losing both bit spellings to a
+            // raw bitwise AND.
+            everyoneH264_444 = everyoneH264_444 && codecCapsSupport444(c.codecCaps, Codec::H264);
+            everyoneHevc_444 = everyoneHevc_444 && codecCapsSupport444(c.codecCaps, Codec::Hevc);
         }
         if (c.capBitrateMbps > 0 && (out.capBitrateMbps == 0 || c.capBitrateMbps < out.capBitrateMbps))
             out.capBitrateMbps = c.capBitrateMbps;
@@ -384,7 +394,14 @@ inline ClientMediaNeed aggregateMediaNeeds(std::span<const ClientMediaNeed> need
             wantYuv444 = true;
     }
 
-    out.codecCaps = hasCaps ? capsIntersect : 0;
+    if (hasCaps) {
+        uint8_t caps = static_cast<uint8_t>(capsIntersect & ~kPerCodec444Bits);
+        if (everyoneH264_444)
+            caps |= kCodecCapH264Chroma444;
+        if (everyoneHevc_444)
+            caps |= kCodecCapHevcChroma444;
+        out.codecCaps = caps;
+    }
     if (wantH264)
         out.codecPref = static_cast<uint8_t>(Codec::H264);
     else if (wantHevc)

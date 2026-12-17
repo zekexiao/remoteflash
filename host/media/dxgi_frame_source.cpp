@@ -142,6 +142,8 @@ bool DxgiFrameSource::initialize(const CaptureOptions& options) {
         }
     }
     format_.vendorId = ad.VendorId;
+    format_.monitorIndex = options.monitorIndex;
+    format_.monitorName = narrow(od.DeviceName);
     format_.description = narrow(od.DeviceName) + " on " + narrow(ad.Description);
 
     const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};

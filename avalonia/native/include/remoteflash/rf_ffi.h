@@ -38,7 +38,8 @@ typedef int (*rf_relay_proxy_resolver)(const char* destination, char* proxy_host
 // Connects. `relay` is "host[:port]" (master); `id` selects device-id mode.
 // `session_grant` is the signed Enterprise session grant a device-id lookup
 // presents. `codec_caps` is the kCodecCap* bitmask the platform decoder
-// supports. Returns 0 on failure to start, 1 once the network thread is running.
+// supports (including the legacy and per-codec 4:4:4 bits).
+// Returns 0 on failure to start, 1 once the network thread is running.
 enum rf_deployment_mode {
     RF_DEPLOYMENT_DIRECT_IP = 1,
     RF_DEPLOYMENT_FORWARD = 2,
@@ -173,6 +174,29 @@ RF_API int rf_can_manage_virtual_display(void* h);
 RF_API void rf_set_virtual_display_watch_mode(void* h, int watch);
 RF_API int rf_request_virtual_display(void* h, uint32_t request_id, int add);
 RF_API int rf_fetch_virtual_display_result(void* h, uint32_t* request_id, int* status, int* active);
+
+// Host display listing and switching. Watch mode is shared with the virtual
+// display watch flag (rf_set_virtual_display_watch_mode) and clears queues.
+RF_API int rf_can_manage_monitors(void* h);
+// request_id must be nonzero. Returns 1 when queued.
+RF_API int rf_request_monitor_list(void* h, uint32_t request_id);
+// Takes the latest finished listing. Returns 1 when a list was taken (count may
+// be 0 for error statuses), 0 when none is ready or the handle is null.
+// status: 0 ok, 1 denied, 2 busy, 3 failed. Entry names are read through
+// rf_monitor_entry after this call.
+RF_API int rf_fetch_monitor_list(void* h, uint32_t* request_id, int* status, int* count);
+// Fills entry `index` of the listing last taken by rf_fetch_monitor_list.
+// flags bit0 = primary, bit1 = current. Returns 1 when filled.
+RF_API int rf_monitor_entry(void* h, int index, int* monitor_index, int* flags, int* width, int* height, int* left,
+                            int* top, int* right, int* bottom, char* name, int name_size);
+// Switches the host capture to monitor_index (0..255). Returns 1 when queued.
+RF_API int rf_request_monitor_switch(void* h, uint32_t request_id, int monitor_index);
+// Drops an unfinished list/switch request by id, so a late reply is ignored.
+// Returns 1 when a queued request, outstanding id, or stored result matched.
+RF_API int rf_cancel_monitor_request(void* h, uint32_t request_id);
+// Takes the next switch result. status: 0 ok, 1 denied, 2 busy, 3 failed,
+// 4 not found, 5 conflict. Returns 1 when a result was taken.
+RF_API int rf_fetch_monitor_switch_result(void* h, uint32_t* request_id, int* status);
 
 // Clipboard modes: 1 = UTF-8, 2 = clear (receive only), 3 = PNG.
 // Returns 1 queued, -1 invalid data or over the size limit, 0 unavailable.

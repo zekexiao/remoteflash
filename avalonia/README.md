@@ -39,7 +39,41 @@ keytool -genkeypair -v -keystore remoteflash.keystore \
 base64 -w0 remoteflash.keystore > remoteflash.keystore.b64
 ```
 
-在仓库 Settings → Secrets and variables → Actions 中配置 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`，以及可选的 `ANDROID_CERT_SHA256`（设置后签名校验会比对 `apksigner verify --print-certs` 输出的 `Signer #1 certificate SHA-256 digest`）。本地签名构建把密码经环境变量传入，避免出现在命令行和日志里；`pull_request` 构建不读 secret，继续用 debug 签名。配置签名后需要先卸载旧的 debug 安装包才能覆盖升级。
+在仓库 Settings → Secrets and variables → Actions 中配置 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`，以及可选的 `ANDROID_CERT_SHA256`（设置后签名校验会比对 `apksigner verify --print-certs` 输出中的 `certificate SHA-256 digest`，兼容新旧 build-tools 的 `Signer #1` / `V3.0 Signer` 前缀，比较前忽略大小写、空格和冒号）。本地签名构建把密码经环境变量传入，避免出现在命令行和日志里；`pull_request` 构建不读 secret，继续用 debug 签名。配置签名后需要先卸载旧的 debug 安装包才能覆盖升级。
+
+### 本地构建与验证
+
+用当前源码生成 x86_64 模拟器 APK（`lib/` 被 `.gitignore` 忽略，不要提交生成的 `.so`；`ANDROID_PLATFORM=android-28` 要与 vcpkg 的 Android 依赖一致）：
+
+```sh
+cmake -S avalonia/native/android -B build/android-native-x64 \
+  -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/28.2.13676358/build/cmake/android.toolchain.cmake" \
+  -DANDROID_ABI=x86_64 -DANDROID_PLATFORM=android-28 -DCMAKE_BUILD_TYPE=Release
+cmake --build build/android-native-x64
+mkdir -p avalonia/src/RemoteFlash.Android/lib/x86_64
+cp build/android-native-x64/libremoteflash_ffi.so avalonia/src/RemoteFlash.Android/lib/x86_64/
+dotnet publish avalonia/src/RemoteFlash.Android/RemoteFlash.Android.csproj \
+  -c Release -f net11.0-android37.0 -p:RuntimeIdentifier=android-x64 \
+  -p:AndroidPackageFormat=apk -o build/android-apk-smoke
+```
+
+签名校验复用 CI 的 `tools/android_verify_apk.py`（从输出目录优先选择 `*-Signed.apk` 并用 SDK 的 `apksigner` 验证）：
+
+```sh
+python3 tools/android_verify_apk.py --apk-dir build/android-apk
+python3 tools/android_verify_apk.py --apk-dir build/android-apk --require-release --cert-sha256 <SHA256>
+```
+
+`--require-release` 会拒绝 `CN=Android Debug` 证书，给出 `--cert-sha256` 或 `ANDROID_CERT_SHA256` 时还会比对证书指纹。本地用临时 keystore 发布签名包时传 `-p:AndroidKeyStore=true -p:AndroidSigningKeyStore=<keystore> -p:AndroidSigningKeyAlias=<alias> -p:AndroidSigningStorePass=env:ANDROID_KEYSTORE_PASSWORD -p:AndroidSigningKeyPass=env:ANDROID_KEY_PASSWORD`，密码只经环境变量传入。
+
+模拟器冒烟脚本（不依赖主机或中继服务）：
+
+```sh
+python3 tools/android_smoke.py build/android-apk-smoke/com.remoteflash.avalonia-Signed.apk \
+  --avd Medium_Phone --timeout 300
+```
+
+脚本需要 Android SDK 的 `platform-tools/adb` 和 `emulator`、一个与 APK ABI 匹配的 AVD（这里是 x86_64 system image），以及可用的硬件虚拟化（Linux KVM、Windows WHPX 或 macOS Hypervisor）。它用 `-no-window -no-audio -no-boot-anim -gpu swiftshader_indirect` 启动无头模拟器，重新安装 APK，解析并启动 launcher activity，检查进程存活、`dumpsys activity activities` 当前 resumed 包含 `com.remoteflash.avalonia`、logcat 无本包 `FATAL EXCEPTION`，并在成功、失败或超时后关闭自己启动的模拟器；`--timeout` 是整个流程的总超时。该检查没有加入默认 PR 工作流，CI 如需运行需要具备 KVM、对应 system image 和 AVD 的专用 runner。
 
 ## 界面结构
 

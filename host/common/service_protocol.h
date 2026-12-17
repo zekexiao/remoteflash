@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdlib>
 #include <sstream>
 #include <string>
@@ -71,6 +72,33 @@ void consumeLines(std::string& pending, std::string_view bytes, HandleLine handl
     for (size_t end; (end = pending.find('\n', start)) != std::string::npos; start = end + 1)
         handleLine(pending.substr(start, end - start));
     pending.erase(0, start);
+}
+
+inline constexpr std::uint32_t kInvalidConsoleSession = 0xFFFFFFFFu;
+
+inline bool consoleSessionValid(std::uint32_t session) {
+    return session != kInvalidConsoleSession;
+}
+
+struct HostExitDecision {
+    bool retryScheduled = false;
+    bool wanted = false;
+    bool consoleSessionValid = false;
+    bool consoleUnchanged = false;
+    bool hasClientInSession = false;
+};
+
+// A restart may be announced only when the service has actually scheduled one
+// and a control center on the still-active console session can own it.
+inline bool hostExitPromisesRestart(const HostExitDecision& decision) {
+    return decision.retryScheduled && decision.wanted && decision.consoleSessionValid && decision.consoleUnchanged &&
+           decision.hasClientInSession;
+}
+
+// Value after "@event service ". A bare "exited <code>" is not emitted by this
+// contract: either the service confirms the relaunch or the host is stopped.
+inline std::string hostExitEvent(bool retrying, std::uint32_t exitCode) {
+    return retrying ? "exited " + std::to_string(exitCode) + " retrying" : "stopped";
 }
 
 inline constexpr wchar_t kServiceName[] = L"remoteflash";

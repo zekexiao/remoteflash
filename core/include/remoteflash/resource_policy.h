@@ -157,8 +157,21 @@ struct ResourcePolicy {
     }
     bool clientCompatible(MediaInfoMsg host, unsigned route, uint8_t caps) const {
         const auto available = media(host, route);
-        return available.codecCaps && available.chromaCaps && (!caps || (caps & available.codecCaps)) &&
-               (!caps || (caps & kCodecCapChroma444) || has(Chroma420));
+        if (!available.codecCaps || !available.chromaCaps)
+            return false;
+        if (!caps)
+            return true;
+        const uint8_t codecs = static_cast<uint8_t>(available.codecCaps & caps);
+        if (!codecs)
+            return false;
+        // When the policy permits 4:2:0 the host can avoid sending 4:4:4 to a
+        // client that cannot decode it. If only 4:4:4 is deliverable, the
+        // client must advertise 4:4:4 for a codec the host can actually send
+        // (a legacy claim covers both codecs; per-codec bits do not).
+        if (available.chromaCaps & kChromaCapYuv420)
+            return true;
+        return ((codecs & kCodecCapH264) && codecCapsSupport444(caps, Codec::H264)) ||
+               ((codecs & kCodecCapHevc) && codecCapsSupport444(caps, Codec::Hevc));
     }
     template <class Apply>
     std::optional<bool> applyAuthenticated(std::span<const uint8_t> bytes, const GrantBinding& binding, uint64_t now,

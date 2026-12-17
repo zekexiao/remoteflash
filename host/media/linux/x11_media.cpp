@@ -234,27 +234,35 @@ private:
         const Window root = DefaultRootWindow(dpy_);
         int count = 0;
         XRRMonitorInfo* monitors = XRRGetMonitors(dpy_, root, True, &count);
-        DisplayBounds bounds{0, 0, DisplayWidth(dpy_, DefaultScreen(dpy_)), DisplayHeight(dpy_, DefaultScreen(dpy_))};
+        if (!monitors || count <= 0) {
+            if (monitors)
+                XRRFreeMonitors(monitors);
+            remoteflash::log::error("capture: no XRandR monitors available\n");
+            return false;
+        }
+        if (monitorIndex_ < 0 || monitorIndex_ >= count) {
+            XRRFreeMonitors(monitors);
+            remoteflash::log::error("capture: monitor %d not found (%d available)\n", monitorIndex_, count);
+            return false;
+        }
+        const XRRMonitorInfo& m = monitors[monitorIndex_];
+        const DisplayBounds bounds{m.x, m.y, m.x + m.width, m.y + m.height};
         std::string name = "screen";
         int refresh = 0;
-        if (monitors && count > 0) {
-            const int index = std::clamp(monitorIndex_, 0, count - 1);
-            const XRRMonitorInfo& m = monitors[index];
-            bounds = {m.x, m.y, m.x + m.width, m.y + m.height};
-            if (char* atomName = XGetAtomName(dpy_, m.name)) {
-                name = atomName;
-                XFree(atomName);
-            }
-            if (m.noutput > 0)
-                refresh = outputRefresh(m.outputs[0]);
+        if (char* atomName = XGetAtomName(dpy_, m.name)) {
+            name = atomName;
+            XFree(atomName);
         }
-        if (monitors)
-            XRRFreeMonitors(monitors);
+        if (m.noutput > 0)
+            refresh = outputRefresh(m.outputs[0]);
+        XRRFreeMonitors(monitors);
+        format_.monitorIndex = monitorIndex_;
         format_.bounds = bounds;
         format_.width = bounds.width();
         format_.height = bounds.height();
         format_.refreshHz = refresh > 0 ? refresh : 60;
         format_.vendorId = 0;
+        format_.monitorName = name;
         format_.description = "X11 " + std::string(DisplayString(dpy_)) + " " + name;
         return format_.width > 0 && format_.height > 0;
     }
@@ -640,6 +648,58 @@ EncoderCaps probeEncoderCaps(unsigned vendorId) {
                      (!(caps.codecs & kCodecCapHevc) || canEncode(Codec::Hevc, ChromaMode::Yuv444)) && caps.codecs;
     caps.chromaGray = true;
     return caps;
+}
+
+std::vector<MonitorInfo> enumerateMonitors() {
+    std::vector<MonitorInfo> result;
+    Display* dpy = XOpenDisplay(nullptr);
+    if (!dpy)
+        return result;
+    const Window root = DefaultRootWindow(dpy);
+    int count = 0;
+    XRRMonitorInfo* monitors = XRRGetMonitors(dpy, root, True, &count);
+    if (monitors && count > 0) {
+        for (int i = 0; i < count; ++i) {
+            const XRRMonitorInfo& m = monitors[i];
+            if (m.width <= 0 || m.height <= 0 || m.width > 65535 || m.height > 65535)
+                continue;
+            MonitorInfo info;
+            info.index = i;
+            info.bounds = {m.x, m.y, m.x + m.width, m.y + m.height};
+            info.width = m.width;
+            info.height = m.height;
+            info.primary = m.primary != 0;
+            std::string name;
+            if (char* atomName = XGetAtomName(dpy, m.name)) {
+                name = atomName;
+                XFree(atomName);
+            }
+            if (name.empty())
+                name = "Monitor " + std::to_string(i + 1);
+            info.name = std::move(name);
+            result.push_back(std::move(info));
+            if (result.size() >= kMonitorMaxCount)
+                break;
+        }
+    } else {
+        const int screen = DefaultScreen(dpy);
+        const int width = DisplayWidth(dpy, screen);
+        const int height = DisplayHeight(dpy, screen);
+        if (width > 0 && height > 0 && width <= 65535 && height <= 65535) {
+            MonitorInfo info;
+            info.index = 0;
+            info.name = "screen";
+            info.bounds = {0, 0, width, height};
+            info.width = width;
+            info.height = height;
+            info.primary = true;
+            result.push_back(std::move(info));
+        }
+    }
+    if (monitors)
+        XRRFreeMonitors(monitors);
+    XCloseDisplay(dpy);
+    return result;
 }
 
 }  // namespace remoteflash::media

@@ -174,10 +174,11 @@ void StreamClient::stop() {
         net_.join();
     {
         std::lock_guard lk(runtimeMutex_);
-        runtimeInfo_.hostStatus.reset();
-        runtimeInfo_.hostStatusReceivedUs = 0;
+        clearHostStatus(runtimeInfo_.hostStatus, runtimeInfo_.hostStatusReceivedUs);
     }
     sock_.close();
+    setDisplayAllowed(false);
+    setMonitorAllowed(false);
     queue_.clear();
     {
         std::lock_guard lk(inputMutex_);
@@ -436,8 +437,7 @@ std::optional<MediaInfoMsg> StreamClient::mediaInfo() const {
 StreamClient::RuntimeInfo StreamClient::runtimeInfo() const {
     std::lock_guard lk(runtimeMutex_);
     auto info = runtimeInfo_;
-    if (!hostStatusFresh(info.hostStatusReceivedUs, nowUs()))
-        info.hostStatus.reset();
+    info.hostStatus = freshHostStatus(info.hostStatus, info.hostStatusReceivedUs, nowUs());
     return info;
 }
 
@@ -633,6 +633,15 @@ void StreamClient::clearDisplayQueuesLocked() {
     displayResults_.clear();
 }
 
+void StreamClient::clearMonitorQueuesLocked() {
+    monitorListRequests_.clear();
+    monitorListOutstanding_.clear();
+    monitorListResult_.reset();
+    monitorSwitchRequests_.clear();
+    monitorSwitchOutstanding_.clear();
+    monitorSwitchResults_.clear();
+}
+
 void StreamClient::setDisplayAllowed(bool allowed) {
     std::lock_guard lk(displayMutex_);
     displayAllowed_ = allowed;
@@ -642,13 +651,116 @@ void StreamClient::setDisplayAllowed(bool allowed) {
     }
 }
 
+void StreamClient::setMonitorAllowed(bool allowed) {
+    std::lock_guard lk(displayMutex_);
+    monitorAllowed_ = allowed;
+    if (!allowed)
+        clearMonitorQueuesLocked();
+}
+
 void StreamClient::setVirtualDisplayWatchMode(bool watch) {
     std::lock_guard lk(displayMutex_);
     displayWatch_ = watch;
     if (watch) {
-        displayRevoke_ |= displayAllowed_;
+        displayRevoke_ |= displayAllowed_ || monitorAllowed_;
         clearDisplayQueuesLocked();
+        clearMonitorQueuesLocked();
     }
+}
+
+bool StreamClient::canManageMonitors() const {
+    std::lock_guard lk(displayMutex_);
+    return run_ && monitorAllowed_ && !displayWatch_ && !displayRevoke_;
+}
+
+bool StreamClient::requestMonitorList(uint32_t requestId) {
+    std::lock_guard lk(displayMutex_);
+    if (!run_ || !monitorAllowed_ || displayWatch_ || displayRevoke_ || !requestId ||
+        monitorListOutstanding_.size() >= 8 ||
+        std::find(monitorListOutstanding_.begin(), monitorListOutstanding_.end(), requestId) !=
+            monitorListOutstanding_.end())
+        return false;
+    monitorListOutstanding_.push_back(requestId);
+    monitorListRequests_.push_back({requestId});
+    return true;
+}
+
+bool StreamClient::cancelMonitorRequest(uint32_t requestId) {
+    if (!requestId)
+        return false;
+    std::lock_guard lk(displayMutex_);
+    bool removed = false;
+    auto eraseOutstanding = [&](std::deque<uint32_t>& ids) {
+        for (auto it = ids.begin(); it != ids.end();) {
+            if (*it == requestId) {
+                it = ids.erase(it);
+                removed = true;
+            } else {
+                ++it;
+            }
+        }
+    };
+    eraseOutstanding(monitorListOutstanding_);
+    for (auto it = monitorListRequests_.begin(); it != monitorListRequests_.end();) {
+        if (it->requestId == requestId) {
+            it = monitorListRequests_.erase(it);
+            removed = true;
+        } else {
+            ++it;
+        }
+    }
+    if (monitorListResult_ && monitorListResult_->requestId == requestId) {
+        monitorListResult_.reset();
+        removed = true;
+    }
+    eraseOutstanding(monitorSwitchOutstanding_);
+    for (auto it = monitorSwitchRequests_.begin(); it != monitorSwitchRequests_.end();) {
+        if (it->requestId == requestId) {
+            it = monitorSwitchRequests_.erase(it);
+            removed = true;
+        } else {
+            ++it;
+        }
+    }
+    for (auto it = monitorSwitchResults_.begin(); it != monitorSwitchResults_.end();) {
+        if (it->requestId == requestId) {
+            it = monitorSwitchResults_.erase(it);
+            removed = true;
+        } else {
+            ++it;
+        }
+    }
+    return removed;
+}
+
+std::optional<StreamClient::MonitorListing> StreamClient::fetchMonitorList() {
+    std::lock_guard lk(displayMutex_);
+    if (!run_ || !monitorListResult_)
+        return std::nullopt;
+    auto out = std::move(*monitorListResult_);
+    monitorListResult_.reset();
+    return out;
+}
+
+bool StreamClient::requestMonitorSwitch(uint32_t requestId, uint8_t index) {
+    std::lock_guard lk(displayMutex_);
+    if (!run_ || !monitorAllowed_ || displayWatch_ || displayRevoke_ || !requestId ||
+        monitorSwitchOutstanding_.size() >= 16 ||
+        std::find(monitorSwitchOutstanding_.begin(), monitorSwitchOutstanding_.end(), requestId) !=
+            monitorSwitchOutstanding_.end())
+        return false;
+    monitorSwitchOutstanding_.push_back(requestId);
+    monitorSwitchRequests_.push_back({requestId, index});
+    return true;
+}
+
+std::optional<MonitorSwitchResultMsg> StreamClient::fetchMonitorSwitchResult() {
+    std::lock_guard lk(displayMutex_);
+    if (!run_ || monitorSwitchResults_.empty())
+        return std::nullopt;
+    auto out = monitorSwitchResults_.front();
+    monitorSwitchResults_.pop_front();
+    return out;
 }
 
 bool StreamClient::canManageVirtualDisplay() const {

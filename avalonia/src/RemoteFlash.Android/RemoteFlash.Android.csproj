@@ -13,8 +13,10 @@
     <!-- The only shipped native library is arm64. Override with
          -p:RuntimeIdentifier=android-x64 for an emulator build; do not pass
          RuntimeIdentifiers as a global property, it breaks the net11.0
-         project references. -->
-    <RuntimeIdentifiers Condition="'$(RuntimeIdentifiers)' == ''">android-arm64</RuntimeIdentifiers>
+         project references. Leave RuntimeIdentifiers empty when a singular
+         RuntimeIdentifier was supplied: the Android SDK clears the singular
+         RID when both are set and would silently build arm64. -->
+    <RuntimeIdentifiers Condition="'$(RuntimeIdentifiers)' == '' And '$(RuntimeIdentifier)' == ''">android-arm64</RuntimeIdentifiers>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
     <AndroidManifest>Properties\AndroidManifest.xml</AndroidManifest>
   </PropertyGroup>

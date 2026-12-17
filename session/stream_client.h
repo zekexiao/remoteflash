@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "remoteflash/hid_keyboard.h"
+#include "remoteflash/host_status_state.h"
 #include "remoteflash/protocol.h"
 #include "remoteflash/reassembler.h"
 #include "remoteflash/handshake.h"
@@ -364,6 +365,35 @@ public:
     void setVirtualDisplayWatchMode(bool watch);
     bool requestVirtualDisplay(uint32_t requestId, bool add);
     std::optional<VirtualDisplayResultMsg> fetchVirtualDisplayResult();
+
+    // Host monitor listing and switching (host capability kCapMonitorSwitch).
+    // Gated by active encrypted control permission and watch mode; list
+    // results keep the newest one and switch results are bounded.
+    struct RemoteMonitor {
+        uint8_t index = 0;
+        uint8_t flags = 0;
+        uint16_t width = 0;
+        uint16_t height = 0;
+        int32_t left = 0;
+        int32_t top = 0;
+        int32_t right = 0;
+        int32_t bottom = 0;
+        std::string name;
+    };
+    struct MonitorListing {
+        uint32_t requestId = 0;
+        uint8_t status = 0;
+        std::vector<RemoteMonitor> monitors;
+    };
+    bool canManageMonitors() const;
+    bool requestMonitorList(uint32_t requestId);
+    // Releases an unfinished list/switch request by id (timeouts, panel close,
+    // or a replacement list request). Late results for it are ignored and a
+    // newer request id is never touched.
+    bool cancelMonitorRequest(uint32_t requestId);
+    std::optional<MonitorListing> fetchMonitorList();
+    bool requestMonitorSwitch(uint32_t requestId, uint8_t index);
+    std::optional<MonitorSwitchResultMsg> fetchMonitorSwitchResult();
     // The clipboard clock of the version last published by this client; 0 =
     // never. UI uses it for a "send and paste" flow.
     // Ask the session to paste the version at `clock` (mobile explicit flow).
@@ -462,8 +492,17 @@ private:
     std::deque<VirtualDisplayRequestMsg> displayRequests_;
     std::deque<uint32_t> displayOutstanding_;
     std::deque<VirtualDisplayResultMsg> displayResults_;
+    bool monitorAllowed_ = false;
+    std::deque<MonitorListRequestMsg> monitorListRequests_;
+    std::deque<uint32_t> monitorListOutstanding_;
+    std::optional<MonitorListing> monitorListResult_;
+    std::deque<MonitorSwitchRequestMsg> monitorSwitchRequests_;
+    std::deque<uint32_t> monitorSwitchOutstanding_;
+    std::deque<MonitorSwitchResultMsg> monitorSwitchResults_;
     void setDisplayAllowed(bool allowed);
     void clearDisplayQueuesLocked();
+    void setMonitorAllowed(bool allowed);
+    void clearMonitorQueuesLocked();
     std::atomic<uint64_t> netChangeGeneration_{0};  // bumped by notifyNetworkChanged()
 
     std::mutex fileMutex_;

@@ -90,6 +90,8 @@ bool HostNetwork::configurePolicy(HostSession& s, const ResourcePolicy* previous
         if (!canSwitchDisplay(s))
             revokeDisplay(s.id);
 #endif
+        if (!canManageMonitors(s))
+            revokeMonitor(s.id);
         s.clipPngRx.reset();
         s.clipPngTx.reset();
         // Re-check authorization before any already queued OS clipboard write:
@@ -311,6 +313,7 @@ void HostNetwork::endSession(HostSession& s, const char* why, bool announce, boo
 #ifdef _WIN32
     revokeDisplay(sid);
 #endif
+    revokeMonitor(sid);
     const uint64_t nonce = s.nonce;
     remoteflash::log::info("session %llu closed (%s)\n", static_cast<unsigned long long>(sid), why);
     invalidateClipAuth(s);
@@ -528,7 +531,8 @@ void HostNetwork::housekeeping() {
 #ifdef _WIN32
     pumpDisplay();
 #endif
-    if (!displayPaused)
+    pumpMonitor();
+    if (!inputPaused())
         pollCursor();
 
     for (auto& p : paths) {
@@ -571,11 +575,9 @@ void HostNetwork::housekeeping() {
         }
     }
 
-    if (now - lastStatusPollUs >= 1'000'000) {
-        lastStatusPollUs = now;
+    if (statusPoller.due(now)) {
         const auto snapshot = systemStatus.snapshot();
-        statusRevision = snapshot.first;
-        statusSample = snapshot.second;
+        statusPoller.poll(now, snapshot.first, snapshot.second);
     }
     // Take a free slot before bulk producers refill the shared eight-message
     // window. A full window is retried next tick, not delayed another second.
@@ -583,14 +585,19 @@ void HostNetwork::housekeeping() {
     // the remaining slots. All sessions use the same cached sample.
     for (auto& s : sessions) {
         auto* p = s->activePath;
-        if (!p || p->drop || !p->isActive() || !p->ch.encrypted || (managed && !s->grant) ||
-            (s->grant && (!(s->grant->permissions & kGrantView) || now >= s->leaseDeadlineUs)) ||
-            !s->hostStatusDelivery.ready(p->ch.rtx, statusRevision))
+        if (!p)
             continue;
-        uint8_t bytes[kHostStatusBodySize + 1];
-        const auto size = buildHostStatus(bytes, statusSample);
-        if (size)
-            s->hostStatusDelivery.queue(p->ch.rtx, statusRevision, {bytes, size});
+        const HostStatusGate gate{true,
+                                  p->drop,
+                                  p->isActive(),
+                                  p->ch.encrypted,
+                                  managed.has_value(),
+                                  s->grant.has_value(),
+                                  s->grant ? s->grant->permissions : uint8_t{0},
+                                  s->leaseDeadlineUs};
+        if (!gate.allowed(now))
+            continue;
+        queueHostStatus(s->hostStatusDelivery, p->ch.rtx, statusPoller.revision, statusPoller.sample);
     }
 
     pumpClipboard();

@@ -16,7 +16,8 @@
 FfiSession::FfiSession() {
 #ifndef __ANDROID__
     client.setCodecCaps(static_cast<uint8_t>(remoteflash::kCodecCapH264 | remoteflash::kCodecCapHevc |
-                                             remoteflash::kCodecCapChroma444));
+                                             remoteflash::kCodecCapChroma444 | remoteflash::kCodecCapH264Chroma444 |
+                                             remoteflash::kCodecCapHevcChroma444));
 #endif
 }
 
@@ -87,6 +88,28 @@ void forgetDirEntries(void* h) {
     lastDirListings.erase(h);
 }
 
+std::mutex monitorListingMutex;
+std::unordered_map<void*, std::vector<remoteflash::StreamClient::RemoteMonitor>> lastMonitorListings;
+
+void rememberMonitorEntries(void* h, std::vector<remoteflash::StreamClient::RemoteMonitor> entries) {
+    std::lock_guard lock(monitorListingMutex);
+    lastMonitorListings[h] = std::move(entries);
+}
+
+bool lastMonitorEntry(void* h, int index, remoteflash::StreamClient::RemoteMonitor& out) {
+    std::lock_guard lock(monitorListingMutex);
+    const auto found = lastMonitorListings.find(h);
+    if (found == lastMonitorListings.end() || index < 0 || static_cast<size_t>(index) >= found->second.size())
+        return false;
+    out = found->second[static_cast<size_t>(index)];
+    return true;
+}
+
+void forgetMonitorEntries(void* h) {
+    std::lock_guard lock(monitorListingMutex);
+    lastMonitorListings.erase(h);
+}
+
 // Looks up one transfer in the snapshot; returns false for an unknown id.
 bool findTransfer(remoteflash::StreamClient& client, uint32_t id, remoteflash::StreamClient::TransferInfo& out) {
     const auto list = client.transfers();
@@ -125,6 +148,7 @@ RF_API void rf_destroy(void* h) {
         removed = sessions.extract(h);
     }
     forgetDirEntries(h);
+    forgetMonitorEntries(h);
 }
 
 RF_API int rf_start_v2(void* h, const char* host, int port, const char* password, const char* relay,
@@ -600,6 +624,81 @@ RF_API int rf_fetch_virtual_display_result(void* h, uint32_t* request_id, int* s
     *request_id = result->requestId;
     *status = static_cast<int>(result->status);
     *active = result->active;
+    return 1;
+}
+
+RF_API int rf_can_manage_monitors(void* h) {
+    auto s = acquireSession(h);
+    return s && s->client.canManageMonitors();
+}
+
+RF_API int rf_request_monitor_list(void* h, uint32_t request_id) {
+    auto s = acquireSession(h);
+    return s && request_id != 0 && s->client.requestMonitorList(request_id);
+}
+
+RF_API int rf_fetch_monitor_list(void* h, uint32_t* request_id, int* status, int* count) {
+    auto s = acquireSession(h);
+    if (!s || !request_id || !status || !count)
+        return 0;
+    auto listing = s->client.fetchMonitorList();
+    if (!listing)
+        return 0;
+    *request_id = listing->requestId;
+    *status = listing->status;
+    *count = static_cast<int>(listing->monitors.size());
+    rememberMonitorEntries(h, std::move(listing->monitors));
+    return 1;
+}
+
+RF_API int rf_monitor_entry(void* h, int index, int* monitor_index, int* flags, int* width, int* height, int* left,
+                            int* top, int* right, int* bottom, char* name, int name_size) {
+    auto s = acquireSession(h);
+    if (!s || index < 0)
+        return 0;
+    remoteflash::StreamClient::RemoteMonitor entry;
+    if (!lastMonitorEntry(h, index, entry))
+        return 0;
+    if (monitor_index)
+        *monitor_index = entry.index;
+    if (flags)
+        *flags = entry.flags;
+    if (width)
+        *width = entry.width;
+    if (height)
+        *height = entry.height;
+    if (left)
+        *left = entry.left;
+    if (top)
+        *top = entry.top;
+    if (right)
+        *right = entry.right;
+    if (bottom)
+        *bottom = entry.bottom;
+    copyToBuffer(name, name_size, entry.name);
+    return 1;
+}
+
+RF_API int rf_request_monitor_switch(void* h, uint32_t request_id, int monitor_index) {
+    auto s = acquireSession(h);
+    return s && request_id != 0 && monitor_index >= 0 && monitor_index <= 255 &&
+           s->client.requestMonitorSwitch(request_id, static_cast<uint8_t>(monitor_index));
+}
+
+RF_API int rf_cancel_monitor_request(void* h, uint32_t request_id) {
+    auto s = acquireSession(h);
+    return s && request_id != 0 && s->client.cancelMonitorRequest(request_id);
+}
+
+RF_API int rf_fetch_monitor_switch_result(void* h, uint32_t* request_id, int* status) {
+    auto s = acquireSession(h);
+    if (!s || !request_id || !status)
+        return 0;
+    const auto result = s->client.fetchMonitorSwitchResult();
+    if (!result)
+        return 0;
+    *request_id = result->requestId;
+    *status = static_cast<int>(result->status);
     return 1;
 }
 

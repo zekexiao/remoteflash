@@ -272,9 +272,30 @@ struct ClientState {
         remoteflash::media::DisplayBounds bounds{};
         uint64_t retryUs = 0;
     } display;
+#endif
+    // Single monitor-switch slot, same reservation pattern as DisplaySwitch
+    // but platform independent. Bumped for every display/monitor transition so
+    // frames from the previous picture are discarded by sender and capture.
+    struct MonitorSwitch {
+        uint64_t owner = 0;
+        bool revoked = false;
+        int targetIndex = -1;
+        std::string targetName;  // Linux expected XRandR monitor name
+        std::string targetId;    // Windows expected monitor device ID (UTF-8)
+        std::optional<MonitorSwitchRequestMsg> request;
+        std::optional<MonitorSwitchResultMsg> result;
+        remoteflash::media::DisplayBounds bounds{};
+    } monitor;
+    struct CurrentMonitor {
+        int index = 0;
+        std::string name;
+#ifdef _WIN32
+        std::wstring monitorId;
+#endif
+        bool known = false;
+    } currentMonitor;
     std::atomic<uint64_t> displayGeneration{0};
     std::optional<remoteflash::media::DisplayBounds> updatedBounds;
-#endif
     std::vector<VideoTarget> targets;
     bool keyRequested = false;
     HostInfoMsg hostInfo;

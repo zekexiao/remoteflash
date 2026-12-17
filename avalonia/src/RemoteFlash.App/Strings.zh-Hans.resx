@@ -1747,6 +1747,25 @@
   <data name="DisplayPending" xml:space="preserve"><value>主机暂未识别出新增屏幕，可重新识别或切回原屏并撤回。</value></data>
   <data name="DisplayConflict" xml:space="preserve"><value>显示配置冲突，请检查主机的显示设置后重试。</value></data>
   <data name="DisplayFailed" xml:space="preserve"><value>主机未能完成屏幕操作，请检查主机的显示设置后重试。</value></data>
+  <data name="Monitors" xml:space="preserve"><value>显示器</value></data>
+  <data name="MonitorHint" xml:space="preserve"><value>切换本次会话控制的主机显示器。需要控制权限且仅有一个会话连接；Windows 主机请先撤回虚拟屏。</value></data>
+  <data name="MonitorRefresh" xml:space="preserve"><value>刷新显示器</value></data>
+  <data name="MonitorLoading" xml:space="preserve"><value>正在获取主机显示器…</value></data>
+  <data name="MonitorSelect" xml:space="preserve"><value>选择要切换的显示器。</value></data>
+  <data name="MonitorNone" xml:space="preserve"><value>主机未报告任何显示器。</value></data>
+  <data name="MonitorWaiting" xml:space="preserve"><value>正在等待主机切换显示器…</value></data>
+  <data name="MonitorSwitched" xml:space="preserve"><value>已切换到所选显示器。</value></data>
+  <data name="MonitorSendFailed" xml:space="preserve"><value>显示器请求发送失败，请重试。</value></data>
+  <data name="MonitorTimeout" xml:space="preserve"><value>等待主机响应超时，请刷新显示器列表后重试。</value></data>
+  <data name="MonitorDenied" xml:space="preserve"><value>主机拒绝了显示器请求，请检查控制权限。</value></data>
+  <data name="MonitorBusy" xml:space="preserve"><value>主机正忙。切换显示器时只允许一个会话连接主机。</value></data>
+  <data name="MonitorNotFound" xml:space="preserve"><value>该显示器已不可用，请刷新列表。</value></data>
+  <data name="MonitorConflict" xml:space="preserve"><value>请先在主机上完成虚拟屏操作，再切换显示器。</value></data>
+  <data name="MonitorFailed" xml:space="preserve"><value>主机未能切换显示器，请检查主机的显示设置后重试。</value></data>
+  <data name="MonitorSwitchTimeout" xml:space="preserve"><value>等待主机响应超时，显示器可能已切换，请刷新确认。</value></data>
+  <data name="MonitorListFailed" xml:space="preserve"><value>主机未能列出显示器，请重试。</value></data>
+  <data name="MonitorPrimary" xml:space="preserve"><value>主显示器</value></data>
+  <data name="MonitorCurrent" xml:space="preserve"><value>当前</value></data>
   <data name="MyPlan" xml:space="preserve"><value>我的套餐</value></data>
   <data name="DevicePlan" xml:space="preserve"><value>本设备生效套餐</value></data>
   <data name="PlanUsage" xml:space="preserve"><value>实际用量与策略下发</value></data>

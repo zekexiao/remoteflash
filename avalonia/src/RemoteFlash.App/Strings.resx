@@ -1747,6 +1747,25 @@ RTT {3} ms · {4} · quality {5}/1000 · loss {6:F1}%
   <data name="DisplayPending" xml:space="preserve"><value>The host has not identified the new display yet. Retry detection or switch back.</value></data>
   <data name="DisplayConflict" xml:space="preserve"><value>Display settings conflict. Check the host’s displays before retrying.</value></data>
   <data name="DisplayFailed" xml:space="preserve"><value>The host could not complete the display change. Check its display settings and try again.</value></data>
+  <data name="Monitors" xml:space="preserve"><value>Displays</value></data>
+  <data name="MonitorHint" xml:space="preserve"><value>Switch the display this session controls. Requires control permission and one connected session; on Windows, restore the virtual display first.</value></data>
+  <data name="MonitorRefresh" xml:space="preserve"><value>Refresh displays</value></data>
+  <data name="MonitorLoading" xml:space="preserve"><value>Loading the host's displays…</value></data>
+  <data name="MonitorSelect" xml:space="preserve"><value>Select a display to switch to.</value></data>
+  <data name="MonitorNone" xml:space="preserve"><value>The host did not report any displays.</value></data>
+  <data name="MonitorWaiting" xml:space="preserve"><value>Waiting for the host to switch displays…</value></data>
+  <data name="MonitorSwitched" xml:space="preserve"><value>Switched to the selected display.</value></data>
+  <data name="MonitorSendFailed" xml:space="preserve"><value>Could not send the display request. Try again.</value></data>
+  <data name="MonitorTimeout" xml:space="preserve"><value>The host did not reply in time. Refresh the display list before trying again.</value></data>
+  <data name="MonitorDenied" xml:space="preserve"><value>The host denied the display request. Check control permissions.</value></data>
+  <data name="MonitorBusy" xml:space="preserve"><value>The host is busy. Only one session can be connected when switching displays.</value></data>
+  <data name="MonitorNotFound" xml:space="preserve"><value>That display is no longer available. Refresh the list.</value></data>
+  <data name="MonitorConflict" xml:space="preserve"><value>Finish virtual display changes on the host before switching displays.</value></data>
+  <data name="MonitorFailed" xml:space="preserve"><value>The host could not switch displays. Check its display settings and try again.</value></data>
+  <data name="MonitorSwitchTimeout" xml:space="preserve"><value>The host did not reply in time. The display may have changed; refresh to check.</value></data>
+  <data name="MonitorListFailed" xml:space="preserve"><value>The host could not list its displays. Try again.</value></data>
+  <data name="MonitorPrimary" xml:space="preserve"><value>Primary</value></data>
+  <data name="MonitorCurrent" xml:space="preserve"><value>Current</value></data>
   <data name="MyPlan" xml:space="preserve"><value>My plan</value></data>
   <data name="DevicePlan" xml:space="preserve"><value>This device’s effective plan</value></data>
   <data name="PlanUsage" xml:space="preserve"><value>Usage and policy delivery</value></data>
