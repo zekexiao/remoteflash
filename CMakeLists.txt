@@ -9,6 +9,17 @@ if(REMOTEFLASH_PROJECT_VERSION STREQUAL "")
 elseif(NOT REMOTEFLASH_PROJECT_VERSION MATCHES "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$")
   message(FATAL_ERROR "REMOTEFLASH_RELEASE_VERSION='$ENV{REMOTEFLASH_RELEASE_VERSION}' is not MAJOR.MINOR.PATCH")
 endif()
+
+# Tests need Catch2 v3, provided by the manifest's non-default 'tests' feature.
+# The vcpkg toolchain runs its manifest install while project() enables CXX, so
+# the feature must be derived here (not cached in a preset) to survive any
+# configure/reconfigure and to keep tests-off builds free of Catch2.
+option(REMOTEFLASH_BUILD_TESTS "Build unit tests" ON)
+if(REMOTEFLASH_BUILD_TESTS)
+  list(APPEND VCPKG_MANIFEST_FEATURES tests)
+  list(REMOVE_DUPLICATES VCPKG_MANIFEST_FEATURES)
+endif()
+
 project(remoteflash VERSION ${REMOTEFLASH_PROJECT_VERSION} LANGUAGES CXX)
 add_compile_definitions(REMOTEFLASH_VERSION="${PROJECT_VERSION}")
 
@@ -46,7 +57,6 @@ else()
   set(REMOTEFLASH_DESKTOP_DEFAULT OFF)
 endif()
 option(REMOTEFLASH_BUILD_HOST "Build the host (controlled side)" ${REMOTEFLASH_DESKTOP_DEFAULT})
-option(REMOTEFLASH_BUILD_TESTS "Build unit tests" ON)
 # Avalonia client: the native C ABI library the .NET UI loads.
 if(APPLE OR REMOTEFLASH_DESKTOP_DEFAULT)
   set(REMOTEFLASH_AVALONIA_FFI_DEFAULT ON)

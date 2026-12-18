@@ -1,6 +1,7 @@
 #include <cstdint>
-#include <cstdio>
 #include <string>
+
+#include <catch2/catch_test_macros.hpp>
 
 #include "common/secure_attention.h"
 #include "common/service_protocol.h"
@@ -9,28 +10,18 @@ using namespace remoteflash::service;
 
 namespace {
 
-int failures = 0;
-
-#define CHECK(cond)                                                     \
-    do {                                                                \
-        if (!(cond)) {                                                  \
-            std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
-            ++failures;                                                 \
-        }                                                               \
-    } while (0)
-
 bool isRetryExitEvent(const std::string& event) {
     return event.starts_with("exited ") && event.ends_with(" retrying");
 }
 
-void testConsoleSessionValidity() {
+TEST_CASE("ConsoleSessionValidity", "[service]") {
     CHECK(!consoleSessionValid(kInvalidConsoleSession));
     CHECK(consoleSessionValid(0));
     CHECK(consoleSessionValid(1));
     CHECK(consoleSessionValid(0xFFFFFFFEu));
 }
 
-void testRestartPromiseRequiresEveryCondition() {
+TEST_CASE("RestartPromiseRequiresEveryCondition", "[service]") {
     const HostExitDecision allTrue{
         .retryScheduled = true,
         .wanted = true,
@@ -77,7 +68,7 @@ void testRestartPromiseRequiresEveryCondition() {
     CHECK(!hostExitPromisesRestart(HostExitDecision{}));
 }
 
-void testExitEventTextKeepsExitCode() {
+TEST_CASE("ExitEventTextKeepsExitCode", "[service]") {
     CHECK(hostExitEvent(true, 0) == "exited 0 retrying");
     CHECK(hostExitEvent(true, 46) == "exited 46 retrying");
     CHECK(hostExitEvent(true, 3221225477u) == "exited 3221225477 retrying");
@@ -90,7 +81,7 @@ void testExitEventTextKeepsExitCode() {
     CHECK(hostExitEvent(false, 0xFFFFFFFFu) == "stopped");
 }
 
-void testEventTextMatchesConsumerBoundary() {
+TEST_CASE("EventTextMatchesConsumerBoundary", "[service]") {
     for (std::uint32_t code : {0u, 1u, 255u, 3221225477u, 0xFFFFFFFFu}) {
         const std::string retrying = hostExitEvent(true, code);
         CHECK(isRetryExitEvent(retrying));
@@ -110,7 +101,7 @@ void testEventTextMatchesConsumerBoundary() {
     CHECK(!isRetryExitEvent("retrying exited 1"));
 }
 
-void testSecureAttentionDecision() {
+TEST_CASE("SecureAttentionDecision", "[service]") {
     using namespace remoteflash::host;
     // SoftwareSASGeneration: 0 none, 1 services, 2 Ease of Access, 3 both.
     CHECK(!softwareSasPolicyAllowsServices(0));
@@ -126,12 +117,3 @@ void testSecureAttentionDecision() {
 }
 
 }  // namespace
-
-int main() {
-    testConsoleSessionValidity();
-    testRestartPromiseRequiresEveryCondition();
-    testExitEventTextKeepsExitCode();
-    testEventTextMatchesConsumerBoundary();
-    testSecureAttentionDecision();
-    return failures ? 1 : 0;
-}

@@ -272,7 +272,7 @@ dotnet publish avalonia/src/RemoteFlash.Desktop/RemoteFlash.Desktop.csproj `
 macOS 目前只作为控制端连接 Windows 主机，不能共享本机。本机开发安装 .NET 11 SDK、Xcode 命令行工具和 Homebrew 依赖：
 
 ```bash
-brew install cmake ninja pkg-config libsodium libuv spdlog fmt ffmpeg
+brew install cmake ninja pkg-config libsodium libuv spdlog fmt ffmpeg catch2
 cmake --preset mac-release
 cmake --build --preset mac-release
 ctest --preset mac-release --output-on-failure

@@ -5,9 +5,10 @@
 #include <wrl/client.h>
 
 #include <algorithm>
-#include <cstdio>
 #include <cstring>
 #include <vector>
+
+#include <catch2/catch_test_macros.hpp>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -23,15 +24,6 @@ using namespace remoteflash::media;
 using namespace remoteflash::media::windows;
 
 namespace {
-
-int failures = 0;
-#define CHECK(cond)                                                     \
-    do {                                                                \
-        if (!(cond)) {                                                  \
-            std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
-            ++failures;                                                 \
-        }                                                               \
-    } while (0)
 
 class TextureFrame final : public Frame {
 public:
@@ -121,8 +113,8 @@ bool paddingIntact(const ffmpeg::Frame& frame, int width, int height, uint8_t va
 
 void checkColorFrame(const ffmpeg::Frame& frame, int width, int height) {
     const AVFrame* av = frame.get();
-    CHECK(av->width == width && av->height == height);
-    CHECK(av->linesize[0] >= width && av->linesize[1] >= width / 2 && av->linesize[2] >= width / 2);
+    CHECK((av->width == width && av->height == height));
+    CHECK((av->linesize[0] >= width && av->linesize[1] >= width / 2 && av->linesize[2] >= width / 2));
     // Left half is red, right half is blue: luma varies across the row and the
     // split NV12 U/V planes must reflect the opposite chroma polarity.
     const uint8_t* yRow = av->data[0] + static_cast<ptrdiff_t>(height / 2) * av->linesize[0];
@@ -160,20 +152,16 @@ void checkGrayFrame(const ffmpeg::Frame& frame, int width, int height) {
 
 }  // namespace
 
-int main() {
+TEST_CASE("CpuReadbackPaths", "[d3d11]") {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    if (!createDevice(device, context)) {
-        std::printf("SKIP: no D3D11 device available\n");
-        return 0;
-    }
+    if (!createDevice(device, context))
+        SKIP("no D3D11 device available");
     constexpr UINT kWidth = 130;
     constexpr UINT kHeight = 74;
     auto texture = makeBgraTexture(device.Get(), context.Get(), kWidth, kHeight);
-    if (!texture) {
-        std::printf("FAIL: cannot create synthetic BGRA texture\n");
-        return 1;
-    }
+    if (!texture)
+        FAIL("cannot create synthetic BGRA texture");
     TextureFrame source(texture.Get());
 
     // 4:2:0 CPU path (software AV1/VP9): NV12 staging split into YUV420P.
@@ -181,18 +169,13 @@ int main() {
         D3d11VideoConverter converter;
         if (!converter.initializeForDevice(device.Get(), context.Get(), kWidth, kHeight, kWidth, kHeight, 60,
                                            ChromaMode::Yuv420)) {
-            std::printf("SKIP: D3D11 video processor unavailable\n");
-            return 0;
+            SKIP("D3D11 video processor unavailable");
         }
-        if (!converter.prepareForEncoder(true, ChromaMode::Yuv420)) {
-            std::printf("SKIP: video processor NV12 CPU output unavailable\n");
-            return 0;
-        }
+        if (!converter.prepareForEncoder(true, ChromaMode::Yuv420))
+            SKIP("video processor NV12 CPU output unavailable");
         auto framePtr = ffmpeg::acquireCpuFrame(AV_PIX_FMT_YUV420P, kWidth, kHeight);
         auto* frame = dynamic_cast<ffmpeg::Frame*>(framePtr.get());
-        CHECK(frame != nullptr);
-        if (!frame)
-            return 1;
+        REQUIRE(frame != nullptr);
         fillFramePadding(*frame, 0x5a);
         CHECK(converter.convert(source, *frame));
         CHECK(paddingIntact(*frame, kWidth, kHeight, 0x5a));
@@ -233,11 +216,7 @@ int main() {
                 CHECK(av->data[2][left] > av->data[2][right] + 40);
             }
         } else {
-            std::printf("note: AYUV 4:4:4 output unavailable on this device\n");
+            WARN("note: AYUV 4:4:4 output unavailable on this device");
         }
     }
-
-    if (failures == 0)
-        std::printf("D3D11 converter CPU read-back passed\n");
-    return failures == 0 ? 0 : 1;
 }

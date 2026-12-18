@@ -1,5 +1,6 @@
 #include <array>
-#include <cstdio>
+
+#include <catch2/catch_test_macros.hpp>
 
 #include "media/detail_refresh.h"
 
@@ -7,17 +8,7 @@ using namespace remoteflash::media;
 
 namespace {
 
-int failures = 0;
-
-#define CHECK(...)                                                             \
-    do {                                                                       \
-        if (!(__VA_ARGS__)) {                                                  \
-            std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #__VA_ARGS__); \
-            ++failures;                                                        \
-        }                                                                      \
-    } while (false)
-
-void testRefresh() {
+TEST_CASE("Refresh", "[detail_refresh]") {
     DetailRefresh refresh;
     refresh.captured(1, true);
     CHECK(!refresh.take(500'000, true));
@@ -46,7 +37,7 @@ void testRefresh() {
     CHECK(!refresh.take(7'000'000, true));
 }
 
-void testRoi() {
+TEST_CASE("Roi", "[detail_refresh]") {
     const std::array damage{
         DamageRect{-5, -7, 29, 31},  DamageRect{25, 6, 36, 31},      DamageRect{630, 462, 702, 520},
         DamageRect{640, 0, 672, 31}, DamageRect{300, 310, 299, 330}, DamageRect{0, 0, 640, 480},
@@ -56,7 +47,7 @@ void testRoi() {
     if (roi.size() == 2) {
         CHECK(roi[0].rect == DamageRect{304, 224, 318, 238});
         CHECK(roi[1].rect == DamageRect{0, 0, 32, 16});
-        CHECK(roi[0].qpOffset == -3 && roi[1].qpOffset == -3);
+        CHECK((roi[0].qpOffset == -3 && roi[1].qpOffset == -3));
     }
     CHECK(makeDesktopRoi(damage, 0, 480, 318, 238).empty());
     CHECK(makeDesktopRoi({}, 640, 480, 318, 238).empty());
@@ -65,18 +56,18 @@ void testRoi() {
     const auto still = makeStillRoi(roi, 318, 238);
     CHECK(still.size() == roi.size() + 1);
     CHECK(still.back().rect == DamageRect{0, 0, 318, 238});
-    CHECK(still.back().qpOffset == -3 && still.front().qpOffset == -6);
-    CHECK(roi.empty() || still.front().rect == roi.front().rect);
+    CHECK((still.back().qpOffset == -3 && still.front().qpOffset == -6));
+    CHECK((roi.empty() || still.front().rect == roi.front().rect));
 }
 
-void testRefreshBitrate() {
+TEST_CASE("RefreshBitrate", "[detail_refresh]") {
     CHECK(canRefreshAtBitrate(4'200'000, 4'000'000, 5'000'000));
     CHECK(canRefreshAtBitrate(3'600'000, 4'000'000, 5'000'000));
     CHECK(!canRefreshAtBitrate(3'599'999, 4'000'000, 5'000'000));
     CHECK(!canRefreshAtBitrate(3'900'000, 4'000'000, 3'900'000));
 }
 
-void testDeferredBitrateKey() {
+TEST_CASE("DeferredBitrateKey", "[detail_refresh]") {
     DetailRefresh refresh;
     refresh.captured(100'000, true);
     refresh.captured(200'000, true);
@@ -94,10 +85,10 @@ void testDeferredBitrateKey() {
     CHECK(refresh.take(2'900'000, true));
 }
 
-void testMergeAndBudget() {
+TEST_CASE("MergeAndBudget", "[detail_refresh]") {
     const std::array damage{DamageRect{0, 0, 16, 16}, DamageRect{32, 0, 48, 16}, DamageRect{14, 1, 33, 20}};
     const auto merged = makeDesktopRoi(damage, 256, 256, 256, 256);
-    CHECK(merged.size() == 1 && merged.front().rect == DamageRect{0, 0, 48, 32});
+    CHECK((merged.size() == 1 && merged.front().rect == DamageRect{0, 0, 48, 32}));
 
     std::array<DamageRect, 12> lines{};
     for (int i = 0; i < 12; ++i)
@@ -112,12 +103,3 @@ void testMergeAndBudget() {
 }
 
 }  // namespace
-
-int main() {
-    testRefresh();
-    testRefreshBitrate();
-    testDeferredBitrateKey();
-    testRoi();
-    testMergeAndBudget();
-    return failures ? 1 : 0;
-}

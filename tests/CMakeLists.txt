@@ -1,10 +1,22 @@
+find_package(Catch2 3 CONFIG QUIET)
+if(NOT Catch2_FOUND)
+  message(FATAL_ERROR "C++ tests need Catch2 v3. Provide a system Catch2 v3 installation, "
+                      "or use the vcpkg toolchain (which enables the manifest 'tests' feature "
+                      "when REMOTEFLASH_BUILD_TESTS is ON), or configure with "
+                      "-DREMOTEFLASH_BUILD_TESTS=OFF.")
+endif()
+include(Catch)
+
 add_executable(remoteflash_tests core_tests.cpp)
-target_link_libraries(remoteflash_tests PRIVATE remoteflash_core)
-add_test(NAME remoteflash_tests COMMAND remoteflash_tests)
+target_link_libraries(remoteflash_tests PRIVATE remoteflash_core Catch2::Catch2WithMain)
+# Tests use fixed loopback ports and temp paths; keep each discovered case serial.
+catch_discover_tests(remoteflash_tests TEST_PREFIX "remoteflash_tests."
+  PROPERTIES RESOURCE_LOCK remoteflash_core_tests)
 
 add_executable(remoteflash_log_tests log_tests.cpp)
-target_link_libraries(remoteflash_log_tests PRIVATE remoteflash_core)
-add_test(NAME remoteflash_log_tests COMMAND remoteflash_log_tests)
+target_link_libraries(remoteflash_log_tests PRIVATE remoteflash_core Catch2::Catch2WithMain)
+catch_discover_tests(remoteflash_log_tests TEST_PREFIX "remoteflash_log_tests."
+  PROPERTIES RESOURCE_LOCK remoteflash_log_tests)
 
 if(TARGET remoteflash_host)
   # Manual CPU benchmark, no desktop or network required.
@@ -16,20 +28,21 @@ endif()
 add_executable(remoteflash_host_state_tests host_state_tests.cpp ../host/input_state.cpp ../host/file_browser.cpp
                                            ../host/file_receiver.cpp ../host/passwords.cpp)
 target_include_directories(remoteflash_host_state_tests PRIVATE ../host ../host/common)
-target_link_libraries(remoteflash_host_state_tests PRIVATE remoteflash_core)
+target_link_libraries(remoteflash_host_state_tests PRIVATE remoteflash_core Catch2::Catch2WithMain)
 if(WIN32)
   # The file browser impersonates the console user of the session.
   target_link_libraries(remoteflash_host_state_tests PRIVATE wtsapi32)
 endif()
-add_test(NAME remoteflash_host_state_tests COMMAND remoteflash_host_state_tests)
+catch_discover_tests(remoteflash_host_state_tests TEST_PREFIX "remoteflash_host_state_tests."
+  PROPERTIES RESOURCE_LOCK remoteflash_host_state_tests)
 
 if(TARGET remoteflash_ffmpeg)
   # Real FFmpeg encode/decode round-trip for the AV1/VP9 host backends and
   # desktop decoders; needs no capture, display or network.
   add_executable(remoteflash_codec_tests codec_roundtrip_test.cpp)
   target_include_directories(remoteflash_codec_tests PRIVATE ../host/media)
-  target_link_libraries(remoteflash_codec_tests PRIVATE remoteflash_ffmpeg remoteflash_core)
-  add_test(NAME remoteflash_codec_tests COMMAND remoteflash_codec_tests)
+  target_link_libraries(remoteflash_codec_tests PRIVATE remoteflash_ffmpeg remoteflash_core Catch2::Catch2WithMain)
+  catch_discover_tests(remoteflash_codec_tests TEST_PREFIX "remoteflash_codec_tests.")
 endif()
 
 if(WIN32 AND TARGET remoteflash_windows_media)
@@ -38,32 +51,34 @@ if(WIN32 AND TARGET remoteflash_windows_media)
   add_executable(remoteflash_d3d11_converter_test d3d11_converter_test.cpp)
   target_include_directories(remoteflash_d3d11_converter_test PRIVATE ../host ../host/media)
   target_link_libraries(remoteflash_d3d11_converter_test PRIVATE remoteflash_windows_media remoteflash_ffmpeg
-                                                             remoteflash_core)
-  add_test(NAME remoteflash_d3d11_converter_test COMMAND remoteflash_d3d11_converter_test)
+                                                             remoteflash_core Catch2::Catch2WithMain)
+  catch_discover_tests(remoteflash_d3d11_converter_test TEST_PREFIX "remoteflash_d3d11_converter_test.")
 endif()
 
 add_executable(remoteflash_service_restart_tests service_restart_tests.cpp)
 target_include_directories(remoteflash_service_restart_tests PRIVATE ../host)
-add_test(NAME remoteflash_service_restart_tests COMMAND remoteflash_service_restart_tests)
+target_link_libraries(remoteflash_service_restart_tests PRIVATE Catch2::Catch2WithMain)
+catch_discover_tests(remoteflash_service_restart_tests TEST_PREFIX "remoteflash_service_restart_tests.")
 
 add_executable(remoteflash_detail_refresh_test detail_refresh_test.cpp)
 target_include_directories(remoteflash_detail_refresh_test PRIVATE ../host)
 target_compile_features(remoteflash_detail_refresh_test PRIVATE cxx_std_20)
-add_test(NAME remoteflash_detail_refresh_test COMMAND remoteflash_detail_refresh_test)
+target_link_libraries(remoteflash_detail_refresh_test PRIVATE Catch2::Catch2WithMain)
+catch_discover_tests(remoteflash_detail_refresh_test TEST_PREFIX "remoteflash_detail_refresh_test.")
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET remoteflash_host)
   add_executable(remoteflash_host_scale_test host_scale_test.cpp)
   target_include_directories(remoteflash_host_scale_test PRIVATE ../host/media/linux)
-  target_link_libraries(remoteflash_host_scale_test PRIVATE remoteflash_ffmpeg)
-  add_test(NAME remoteflash_host_scale_test COMMAND remoteflash_host_scale_test)
+  target_link_libraries(remoteflash_host_scale_test PRIVATE remoteflash_ffmpeg Catch2::Catch2WithMain)
+  catch_discover_tests(remoteflash_host_scale_test TEST_PREFIX "remoteflash_host_scale_test.")
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET remoteflash_avalonia_ffi)
   add_executable(remoteflash_cursor_overlay_test cursor_overlay_test.cpp
     ../avalonia/native/common/cursor_overlay.cpp)
   target_include_directories(remoteflash_cursor_overlay_test PRIVATE ../avalonia/native/common)
-  target_link_libraries(remoteflash_cursor_overlay_test PRIVATE remoteflash_core)
-  add_test(NAME remoteflash_cursor_overlay_test COMMAND remoteflash_cursor_overlay_test)
+  target_link_libraries(remoteflash_cursor_overlay_test PRIVATE remoteflash_core Catch2::Catch2WithMain)
+  catch_discover_tests(remoteflash_cursor_overlay_test TEST_PREFIX "remoteflash_cursor_overlay_test.")
 endif()
 
 # Manual loopback probe: connects to a running host, waits for activation,

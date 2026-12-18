@@ -18,5 +18,11 @@
     "libuv",
     "spdlog"
   ],
+  "features": {
+    "tests": {
+      "description": "C++ unit tests built with Catch2 v3",
+      "dependencies": ["catch2"]
+    }
+  },
   "builtin-baseline": "940f58770cee8e2011bfb4847fb2bd70057301a8"
 }

@@ -4,6 +4,9 @@
 #include <climits>
 #include <cstdio>
 #include <cstring>
+#include <vector>
+
+#include <catch2/catch_test_macros.hpp>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -16,16 +19,6 @@ using namespace remoteflash;
 using namespace remoteflash::media;
 
 namespace {
-
-int failures = 0;
-
-#define CHECK(cond)                                                     \
-    do {                                                                \
-        if (!(cond)) {                                                  \
-            std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
-            ++failures;                                                 \
-        }                                                               \
-    } while (0)
 
 AVFrame* makeFrame(int width, int height, int tick) {
     AVFrame* frame = av_frame_alloc();
@@ -58,11 +51,10 @@ AVFrame* makeFrame(int width, int height, int tick) {
 
 bool testCodec(Codec codec, const char* encoderName, AVCodecID id) {
     const AVCodec* encoder = avcodec_find_encoder_by_name(encoderName);
-    CHECK(encoder && encoder->id == id);
+    REQUIRE(encoder != nullptr);
+    CHECK(encoder->id == id);
     const AVCodec* decoder = avcodec_find_decoder(id);
-    CHECK(decoder != nullptr);
-    if (!encoder || !decoder)
-        return false;
+    REQUIRE(decoder != nullptr);
 
     constexpr int kWidth = 160;
     constexpr int kHeight = 96;
@@ -75,9 +67,7 @@ bool testCodec(Codec codec, const char* encoderName, AVCodecID id) {
     cfg.chroma = ChromaMode::Yuv420;
 
     AVCodecContext* ec = avcodec_alloc_context3(encoder);
-    CHECK(ec != nullptr);
-    if (!ec)
-        return false;
+    REQUIRE(ec != nullptr);
     ffmpeg::configureVideo(ec, cfg, AV_PIX_FMT_YUV420P, INT16_MAX);
     ffmpeg::configureSoftwareEncoder(ec->priv_data, codec);
     int err = avcodec_open2(ec, encoder, nullptr);
@@ -89,10 +79,9 @@ bool testCodec(Codec codec, const char* encoderName, AVCodecID id) {
     }
 
     AVCodecContext* dc = avcodec_alloc_context3(decoder);
-    CHECK(dc != nullptr);
     if (!dc) {
         avcodec_free_context(&ec);
-        return false;
+        REQUIRE(dc != nullptr);
     }
     dc->flags |= AV_CODEC_FLAG_LOW_DELAY;
     err = avcodec_open2(dc, decoder, nullptr);
@@ -106,7 +95,8 @@ bool testCodec(Codec codec, const char* encoderName, AVCodecID id) {
 
     AVPacket* pkt = av_packet_alloc();
     AVFrame* decoded = av_frame_alloc();
-    CHECK(pkt && decoded);
+    REQUIRE(pkt != nullptr);
+    REQUIRE(decoded != nullptr);
     int decodedCount = 0;
     int packetsTotal = 0;
     bool sawKey = false, sawDelta = false;
@@ -178,7 +168,7 @@ bool testCodec(Codec codec, const char* encoderName, AVCodecID id) {
     }
     CHECK(packetsTotal == 3);
     CHECK(decodedCount == packetsTotal);
-    CHECK(packetPts.size() == 3 && packetPts[0] == 0 && packetPts[1] == 1 && packetPts[2] == 2);
+    CHECK((packetPts.size() == 3 && packetPts[0] == 0 && packetPts[1] == 1 && packetPts[2] == 2));
     CHECK(sawKey);
     CHECK(sawDelta);
 
@@ -191,12 +181,12 @@ bool testCodec(Codec codec, const char* encoderName, AVCodecID id) {
 
 }  // namespace
 
-int main() {
-    const bool av1 = testCodec(Codec::Av1, "libaom-av1", AV_CODEC_ID_AV1);
-    const bool vp9 = testCodec(Codec::Vp9, "libvpx-vp9", AV_CODEC_ID_VP9);
-    CHECK(av1);
-    CHECK(vp9);
-    if (failures == 0)
-        std::printf("AV1/VP9 codec round-trip passed\n");
-    return failures == 0 ? 0 : 1;
+TEST_CASE("Av1RoundTrip", "[codec]") {
+    const bool ok = testCodec(Codec::Av1, "libaom-av1", AV_CODEC_ID_AV1);
+    CHECK(ok);
+}
+
+TEST_CASE("Vp9RoundTrip", "[codec]") {
+    const bool ok = testCodec(Codec::Vp9, "libvpx-vp9", AV_CODEC_ID_VP9);
+    CHECK(ok);
 }

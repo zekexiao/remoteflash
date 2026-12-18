@@ -1,38 +1,52 @@
 #include <chrono>
-#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
+
+#include <catch2/catch_test_macros.hpp>
 
 #include "remoteflash/log.h"
 
 namespace fs = std::filesystem;
 using namespace remoteflash;
 
-static int g_failures = 0;
+namespace {
 
-#define CHECK(...)                                                             \
-    do {                                                                       \
-        if (!(__VA_ARGS__)) {                                                  \
-            std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #__VA_ARGS__); \
-            ++g_failures;                                                      \
-        }                                                                      \
-    } while (0)
+fs::path makeTempRoot() {
+    return fs::temp_directory_path() /
+           ("remoteflash_log_tests_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+}
 
-static void writeFile(const fs::path& path, const std::string& text = "x") {
+struct TempRoot {
+    fs::path path;
+    ~TempRoot() {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+};
+
+void writeFile(const fs::path& path, const std::string& text = "x") {
     std::ofstream out(path, std::ios::binary);
     out << text;
 }
 
-static std::string readFile(const fs::path& path) {
+std::string readFile(const fs::path& path) {
     std::ifstream in(path, std::ios::binary);
     std::ostringstream out;
     out << in.rdbuf();
     return out.str();
 }
 
-static void testNames() {
+fs::path createTempRoot() {
+    auto root = makeTempRoot();
+    std::error_code ec;
+    fs::create_directories(root, ec);
+    REQUIRE_FALSE(ec);
+    return root;
+}
+
+TEST_CASE("Names", "[log]") {
     std::chrono::year_month_day date{};
     CHECK(log::detail::parseLogFileName("host_2026-12-17.log", "host", &date));
     CHECK(date == std::chrono::year_month_day{std::chrono::year{2026}, std::chrono::month{12}, std::chrono::day{17}});
@@ -47,7 +61,9 @@ static void testNames() {
     CHECK(!log::detail::parseLogFileName("host_2026-12-08.log", ""));
 }
 
-static void testRetentionAndFiltering(const fs::path& root) {
+TEST_CASE("RetentionAndFiltering", "[log]") {
+    const auto root = createTempRoot();
+    TempRoot cleanup{root};
     const auto dir = root / "host";
     fs::create_directories(dir);
     // 31 calendar days inclusive of 2026-12-17: cutoff is 2026-11-17.
@@ -97,7 +113,12 @@ static void testRetentionAndFiltering(const fs::path& root) {
     CHECK(log::detail::pruneLogs(dir, "host", 31, 2026, 13, 1) == 0);
 }
 
-static void testInitFormatAndClear(const fs::path& root) {
+TEST_CASE("InitFormatAndClear", "[log]") {
+    const auto root = createTempRoot();
+    TempRoot cleanup{root};
+    struct LogShutdown {
+        ~LogShutdown() { log::shutdown(); }
+    } logShutdown;
     const auto dir = root / "live";
     fs::create_directories(dir);
     writeFile(dir / "host_2000-01-01.log");
@@ -130,7 +151,7 @@ static void testInitFormatAndClear(const fs::path& root) {
         if (line.empty())
             continue;
         ++lineCount;
-        CHECK(!line.empty() && line.front() == '[');
+        CHECK((!line.empty() && line.front() == '['));
     }
     CHECK(lineCount >= 2);
 
@@ -139,24 +160,6 @@ static void testInitFormatAndClear(const fs::path& root) {
     CHECK(!fs::exists(dir / "host_2000-01-03.log"));
     CHECK(fs::exists(dir / "client_2000-01-01.log"));
     CHECK(fs::is_directory(dir / "host_2000-01-02.log"));
-    log::shutdown();
 }
 
-int main() {
-    const auto root =
-        fs::temp_directory_path() /
-        ("remoteflash_log_tests_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-    std::error_code ec;
-    fs::create_directories(root, ec);
-    if (ec) {
-        std::printf("FAIL could not create temp dir: %s\n", ec.message().c_str());
-        return 1;
-    }
-    testNames();
-    testRetentionAndFiltering(root);
-    testInitFormatAndClear(root);
-    if (g_failures == 0)
-        std::printf("remoteflash_log_tests: PASS\n");
-    fs::remove_all(root, ec);
-    return g_failures == 0 ? 0 : 1;
-}
+}  // namespace
