@@ -78,7 +78,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: vcpkg_installed
-          key: vcpkg-${{ hashFiles('vcpkg.json') }}-x64-windows
+          key: vcpkg-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'tools/vcpkg/ports/**') }}-x64-windows
 
       - name: Configure
         shell: pwsh

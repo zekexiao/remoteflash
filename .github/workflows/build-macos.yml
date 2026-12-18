@@ -60,7 +60,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: vcpkg_installed
-          key: vcpkg-${{ hashFiles('vcpkg.json') }}-arm64-osx
+          key: vcpkg-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'tools/vcpkg/ports/**') }}-arm64-osx
 
       # The arm64-osx triplet links dependencies statically, so the published app
       # does not depend on Homebrew or vendored FFmpeg/libuv/libsodium dylibs.

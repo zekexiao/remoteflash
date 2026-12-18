@@ -67,7 +67,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: vcpkg_installed
-          key: vcpkg-x64-linux-${{ hashFiles('vcpkg.json') }}
+          key: vcpkg-x64-linux-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'tools/vcpkg/ports/**') }}
 
       - name: Configure
         run: cmake --preset linux-release -DREMOTEFLASH_BUILD_MASTER=OFF

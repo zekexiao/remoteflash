@@ -11,3 +11,6 @@
 *.md text eol=crlf
 .clang-format text eol=crlf
 CMakeLists.txt text eol=crlf
+
+# vcpkg overlay ports carry source patches that must keep LF line endings.
+tools/vcpkg/** text eol=lf
