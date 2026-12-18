@@ -27,8 +27,9 @@
 #include "passwords.h"
 #include "state_dir.h"
 #include "video_send_queue.h"
+#include "remoteflash/os.h"
 
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
 #include <objidl.h>
 #include <ole2.h>
 #include <shellapi.h>
@@ -1718,7 +1719,7 @@ TEST_CASE("ClipboardWorkerFiles", "[host_state]") {
     CHECK(!bridge->acquire(1, data));  // out of range never blocks
 }
 
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
 class TestClipSource final : public ClipFileContentSource {
 public:
     explicit TestClipSource(std::string path) : path_(std::move(path)) {}

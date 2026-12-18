@@ -13,6 +13,7 @@
 #include "remoteflash/host_status_state.h"
 #include "remoteflash/log.h"
 #include "remoteflash/media_info_order.h"
+#include "remoteflash/os.h"
 
 namespace remoteflash {
 
@@ -21,7 +22,7 @@ namespace detail {
 std::string knownHostsPath(const std::string& stateDir) {
     if (!stateDir.empty())
         return stateDir + "/known_hosts";
-#if defined(_WIN32)
+#if defined(RF_OS_WINDOWS)
     if (const char* appdata = std::getenv("APPDATA"))
         return std::string(appdata) + "\\remoteflash\\known_hosts";
 #endif

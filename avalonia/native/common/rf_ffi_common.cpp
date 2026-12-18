@@ -9,6 +9,7 @@
 
 #include "remoteflash/hid_keyboard.h"
 #include "remoteflash/log.h"
+#include "remoteflash/os.h"
 #include "remoteflash/protocol.h"
 #include "remoteflash/rf_ffi.h"
 #include "remoteflash/utf8_path.h"
@@ -16,7 +17,7 @@
 #include "rf_ffi_session.h"
 
 FfiSession::FfiSession() {
-#ifndef __ANDROID__
+#ifndef RF_OS_ANDROID
     client.setCodecCaps(static_cast<uint8_t>(remoteflash::kCodecCapH264 | remoteflash::kCodecCapHevc |
                                              remoteflash::kCodecCapH264Chroma444 | remoteflash::kCodecCapHevcChroma444 |
                                              remoteflash::kCodecCapAv1 | remoteflash::kCodecCapVp9));
@@ -29,7 +30,7 @@ std::mutex sessionsMutex;
 uintptr_t nextHandle = 1;
 std::unordered_map<void*, FfiSessionOwner> sessions;
 
-#ifdef __ANDROID__
+#ifdef RF_OS_ANDROID
 using SessionRef = FfiSessionOwner;
 #else
 using SessionRef = FfiSession*;
@@ -40,7 +41,7 @@ SessionRef acquireSession(void* h) {
     const auto found = sessions.find(h);
     if (found == sessions.end())
         return nullptr;
-#ifdef __ANDROID__
+#ifdef RF_OS_ANDROID
     return found->second;
 #else
     return found->second.get();
@@ -121,7 +122,7 @@ bool transferFinished(const remoteflash::StreamClient::TransferInfo& info) {
 extern "C" {
 
 RF_API int rf_init_logging(const char* dir) {
-#ifndef __ANDROID__
+#ifndef RF_OS_ANDROID
     if (!dir || !*dir)
         return 0;
     const auto path = remoteflash::pathFromUtf8(dir);
@@ -135,7 +136,7 @@ RF_API int rf_init_logging(const char* dir) {
 }
 
 RF_API int rf_write_log(int level, const char* message) {
-#ifndef __ANDROID__
+#ifndef RF_OS_ANDROID
     if (!message)
         return 0;
     switch (level) {
@@ -153,7 +154,7 @@ RF_API int rf_write_log(int level, const char* message) {
 }
 
 RF_API void rf_shutdown_logging() {
-#ifndef __ANDROID__
+#ifndef RF_OS_ANDROID
     remoteflash::log::shutdown();
 #endif
 }
@@ -175,7 +176,7 @@ RF_API void rf_destroy(void* h) {
     }
     dirListings.forget(h);
     monitorListings.forget(h);
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     remoteflash::winClipboardClearFilesIfOwned();
 #endif
 }
@@ -196,7 +197,7 @@ RF_API int rf_start_v2(void* h, const char* host, int port, const char* password
     auto s = acquireSession(h);
     if (!s)
         return 0;
-#ifndef __ANDROID__
+#ifndef RF_OS_ANDROID
     std::lock_guard lock(s->lifecycleMutex);
 #endif
     auto& client = s->client;
@@ -212,7 +213,7 @@ RF_API int rf_start_v2(void* h, const char* host, int port, const char* password
                                  {proxy_host ? proxy_host : "", static_cast<uint16_t>(proxy_port), proxy_socks5 != 0},
                                  relay_proxy_resolver, deployment, deployment_id ? deployment_id : "");
     if (ok) {
-#ifndef __ANDROID__
+#ifndef RF_OS_ANDROID
         s->started = true;
 #endif
         s->onStarted();
@@ -222,13 +223,13 @@ RF_API int rf_start_v2(void* h, const char* host, int port, const char* password
 
 RF_API void rf_stop(void* h) {
     if (auto s = acquireSession(h)) {
-#ifndef __ANDROID__
+#ifndef RF_OS_ANDROID
         std::lock_guard lock(s->lifecycleMutex);
         s->started = false;
 #endif
         s->onStopping();
         s->client.dropIncomingClipboardFiles();
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
         remoteflash::winClipboardClearFilesIfOwned();
 #endif
         s->client.stop();
@@ -268,7 +269,7 @@ RF_API int rf_prepare_managed_controller(void* h, void* public_key, int public_k
     auto s = acquireSession(h);
     if (!s || !public_key || public_key_len != remoteflash::kIdentityPublicKeySize)
         return 0;
-#ifndef __ANDROID__
+#ifndef RF_OS_ANDROID
     std::lock_guard lock(s->lifecycleMutex);
     if (s->started)
         return 0;
@@ -473,7 +474,7 @@ RF_API int rf_file_progress(void* h, int64_t* out) {
 }
 
 // Not part of the existing macOS C ABI.
-#ifndef __APPLE__
+#ifndef RF_OS_MACOS
 RF_API int rf_file_fail_reason(void* h) {
     auto s = acquireSession(h);
     return s ? s->client.fileFailReason.load() : 0;
@@ -799,7 +800,7 @@ RF_API int rf_post_local_clipboard_files(void* h) {
     auto s = acquireSession(h);
     if (!s)
         return 0;
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     remoteflash::WinClipboardFileSnapshot snapshot;
     std::string error;
     if (!remoteflash::winClipboardReadLocalFiles(snapshot, error)) {
@@ -821,7 +822,7 @@ RF_API int rf_apply_clipboard_files(void* h, uint64_t clock, const void* data, i
     auto bridge = s->client.prepareIncomingClipboardFiles(clock, bytes);
     if (!bridge)
         return -1;
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     std::string error;
     if (!remoteflash::winClipboardPublishFiles(bridge->descriptors(), bridge, error)) {
         remoteflash::log::warn("clipboard: cannot publish received files (%s)\n", error.c_str());
@@ -838,7 +839,7 @@ RF_API int rf_apply_clipboard_files(void* h, uint64_t clock, const void* data, i
 RF_API void rf_clear_clipboard_files(void* h) {
     if (auto s = acquireSession(h))
         s->client.dropIncomingClipboardFiles();
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     remoteflash::winClipboardClearFilesIfOwned();
 #endif
 }
@@ -851,7 +852,7 @@ RF_API int rf_apply_clipboard_html(void* h, const void* data, int size) {
     std::string html;
     if (!remoteflash::parseClipHtmlPayload({static_cast<const uint8_t*>(data), static_cast<size_t>(size)}, plain, html))
         return -1;
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     std::string error;
     if (!remoteflash::winClipboardWriteHtml(plain, html, error)) {
         remoteflash::log::warn("clipboard: cannot write received HTML (%s)\n", error.c_str());

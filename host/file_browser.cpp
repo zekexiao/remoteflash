@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <chrono>
 
-#ifdef __linux__
+#include "remoteflash/os.h"
+
+#if defined(RF_OS_LINUX) || defined(RF_OS_ANDROID)
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -14,7 +16,7 @@
 #define RENAME_NOREPLACE (1u << 0)
 #endif
 #endif
-#ifdef __APPLE__
+#ifdef RF_OS_MACOS
 #include <cerrno>
 #include <cstdio>
 #ifndef RENAME_EXCL
@@ -97,7 +99,7 @@ FileOpStatus runRename(const std::string& path, const std::string& arg) {
     if (parent.empty())
         parent = resolved.path;
     const std::filesystem::path target = parent / nativePath(arg);
-#if defined(_WIN32)
+#if defined(RF_OS_WINDOWS)
     // MoveFileExW without MOVEFILE_REPLACE_EXISTING fails atomically when the
     // target already exists; there is no precheck-to-rename race.
     if (MoveFileExW(resolved.path.c_str(), target.c_str(), 0))
@@ -108,7 +110,7 @@ FileOpStatus runRename(const std::string& path, const std::string& arg) {
     if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
         return FileOpStatus::NotFound;
     return FileOpStatus::Failed;
-#elif defined(__linux__)
+#elif defined(RF_OS_LINUX) || defined(RF_OS_ANDROID)
     // renameat2(RENAME_NOREPLACE) performs the no-overwrite check in the
     // kernel, so another process creating the target between a precheck and
     // the rename can no longer be silently replaced.
@@ -140,7 +142,7 @@ FileOpStatus runRename(const std::string& path, const std::string& arg) {
         return existsEc ? FileOpStatus::Failed : FileOpStatus::Exists;
     std::filesystem::rename(resolved.path, target, ec);
     return ec ? FileOpStatus::Failed : FileOpStatus::Ok;
-#elif defined(__APPLE__)
+#elif defined(RF_OS_MACOS)
     if (renamex_np(resolved.path.c_str(), target.c_str(), RENAME_EXCL) == 0)
         return FileOpStatus::Ok;
     if (errno == EEXIST)
@@ -194,7 +196,7 @@ void FileBrowser::onDirList(const DirListMsg& msg, uint64_t sessionId, FileBrows
     listings_.erase(sessionId);
 
     std::string requested = msg.path;
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     if (requested.empty()) {
         // The root view of a Windows host is the list of its drives. The
         // drives of the console user are the ones the client may use, so the

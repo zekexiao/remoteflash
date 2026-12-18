@@ -12,7 +12,8 @@
 #include "common/state_dir.h"
 #include "media/media_backend.h"
 #include "monitor_list.h"
-#ifdef _WIN32
+#include "remoteflash/os.h"
+#ifdef RF_OS_WINDOWS
 #include "utf8_conv.h"
 #endif
 #include "remoteflash/log.h"
@@ -477,7 +478,7 @@ bool HostNetwork::canManageMonitors(const HostSession& s) const {
            (!managed || (s.grant && (s.grant->permissions & kGrantView))) && (effective(s) & required) == required;
 }
 
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
 bool HostNetwork::canSwitchDisplay(const HostSession& s) const {
     return canManageMonitors(s) && host::localVirtualDisplayAllowed(s.localPermissions);
 }
@@ -578,7 +579,7 @@ namespace {
 bool monitorIsCurrent(const media::MonitorInfo& info, const ClientState::CurrentMonitor& current) {
     if (!current.known)
         return false;
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     if (!current.monitorId.empty() && !info.monitorId.empty())
         return _wcsicmp(info.monitorId.c_str(), current.monitorId.c_str()) == 0;
 #else
@@ -646,7 +647,7 @@ void HostNetwork::handleMonitorSwitch(HostSession& s, MonitorSwitchRequestMsg re
         if (sessions.size() != 1 || state.monitor.owner) {
             status = MonitorSwitchStatus::Busy;
         }
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
         else if (state.display.request || state.display.owner) {
             status = MonitorSwitchStatus::Busy;
         } else if (state.display.active || state.display.switched || state.display.recovering ||
@@ -661,7 +662,7 @@ void HostNetwork::handleMonitorSwitch(HostSession& s, MonitorSwitchRequestMsg re
             m.owner = s.id;
             m.revoked = false;
             m.targetIndex = request.index;
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
             m.targetName.clear();
             m.targetId = wideToUtf8(target.monitorId);
 #else
@@ -819,7 +820,7 @@ void HostNetwork::handleSessionOpen(HostPath& p, std::vector<uint8_t>& msg) {
             return;
         }
     }
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     // Reject explicitly, since the reliable SessionOpen is already ACKed.
     {
         std::unique_lock lk(state.m);
@@ -1049,7 +1050,7 @@ void HostNetwork::dispatchApp(HostPath& p, std::vector<uint8_t>& msg) {
     if (!s)
         return;  // candidates may handshake, but never execute business
     switch (tag) {
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     case ReliableApp::VirtualDisplayRequest: {
         VirtualDisplayRequestMsg request;
         if (readVirtualDisplayRequest(msg, request) && s->activePath == &p)

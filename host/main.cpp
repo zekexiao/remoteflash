@@ -23,7 +23,8 @@
 #include "desktop.h"
 #include "device_id.h"
 #include "host_network.h"
-#ifdef _WIN32
+#include "remoteflash/os.h"
+#ifdef RF_OS_WINDOWS
 #include "virtual_display.h"
 #endif
 #include "input_backend.h"
@@ -34,7 +35,7 @@
 #include "media_negotiation.h"
 #include "monitor_list.h"
 #include "platform.h"
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
 #include "utf8_conv.h"
 #endif
 #include "remoteflash/known_hosts.h"
@@ -178,7 +179,7 @@ void waitUntilUs(uint64_t deadlineUs) {
     if (deadlineUs <= now || deadlineUs - now < 1000)
         return;
     const uint64_t waitUs = deadlineUs - now;
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     static const HANDLE timer =
         CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     if (timer) {
@@ -253,7 +254,7 @@ struct HostPipeline {
     std::atomic<uint64_t> lastSendUsAtomic{0};
     uint64_t lastHealUs = 0, nextCaptureUs = 0;
     EncoderCaps encoderCaps;
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     HostVirtualDisplay virtualDisplay;
     int originalIndex = opt.monitor;
     std::wstring originalMonitor = capture->format().monitorId;
@@ -492,7 +493,7 @@ struct HostPipeline {
         current.known = true;
         current.index = currentMonitorIndex;
         current.name = format.monitorName.empty() ? format.description : format.monitorName;
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
         current.monitorId = format.monitorId;
 #endif
     }
@@ -511,7 +512,7 @@ struct HostPipeline {
         if (targetFormat.width <= 0 || targetFormat.height <= 0)
             return false;
         std::string actualId;
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
         actualId = wideToUtf8(targetFormat.monitorId);
 #endif
         if (!host::monitorSelectionMatches(index, targetFormat.monitorIndex, expectedName, targetFormat.monitorName,
@@ -567,7 +568,7 @@ struct HostPipeline {
         }
         std::string previousName, previousId;
         if (capture) {
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
             previousId = wideToUtf8(capture->format().monitorId);
 #else
             previousName = capture->format().monitorName;
@@ -583,7 +584,7 @@ struct HostPipeline {
                 auto& m = state.monitor;
                 revokedNow = m.revoked || !m.request || m.request->requestId != request.requestId;
                 if (!revokedNow) {
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
                     originalIndex = request.index;
                     if (capture)
                         originalMonitor = capture->format().monitorId;
@@ -605,7 +606,7 @@ struct HostPipeline {
                 std::lock_guard lk(state.m);
                 auto& m = state.monitor;
                 if (!restored && capture) {
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
                     originalIndex = request.index;
                     originalMonitor = capture->format().monitorId;
 #endif
@@ -622,7 +623,7 @@ struct HostPipeline {
         return true;
     }
 
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     bool selectDisplay(int index, bool added) {
         if (index < 0)
             return false;
@@ -755,7 +756,7 @@ struct HostPipeline {
         std::vector<VideoTarget> targets;
         sender = std::thread([this] { senderRun(); });
         while (g_shared.run) {
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
             if (processDisplay())
                 continue;
 #endif
@@ -775,7 +776,7 @@ struct HostPipeline {
         sendStop.store(true);
         sendCv.notify_one();
         sender.join();
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
         if (virtualDisplay.pending() && !relinquishSettings) {
             discardDisplayFrames();
             resetEncoder();
@@ -886,7 +887,7 @@ struct HostPipeline {
         targets.clear();
         {
             std::unique_lock lk(state.m);
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
             const auto& d = state.display;
             if (d.request || (d.revoked && d.switched) || !d.ready) {
                 lk.unlock();
@@ -913,7 +914,7 @@ struct HostPipeline {
                 sendQueue.markChainBroken();
             }
             for (const auto& t : state.targets) {
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
                 if (d.owner && d.owner != t.sessionId)
                     continue;
 #endif
@@ -1199,7 +1200,7 @@ struct HostPipeline {
     }
 
     bool keyRequestBypassesCooldown() const {
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
         return keyRequest.forced();
 #else
         return false;
@@ -1452,7 +1453,7 @@ struct HostPipeline {
                 sleepMs(1000);
                 return false;
             }
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
             {
                 std::lock_guard lk(state.m);
                 state.updatedBounds = captureFormat.bounds;
@@ -1893,11 +1894,11 @@ int main(int argc, char** argv) {
     }
     remoteflash::log::initWithRetention("host", logDir, 31);
     input_backend::setSecureAttentionRelay(opt.serviceSas);
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     remoteflash::log::info("secure attention: %s\n",
                            input_backend::secureAttentionAvailable() ? "available" : "unavailable");
 #endif
-#ifndef _WIN32
+#ifndef RF_OS_WINDOWS
     // After log::init so the logs directory it creates is covered too.
     remoteflash::state::restrictToOwner(remoteflash::state::dir());
 #endif
@@ -2125,7 +2126,7 @@ int main(int argc, char** argv) {
         state.currentMonitor.known = true;
         state.currentMonitor.index = opt.monitor;
         state.currentMonitor.name = format.monitorName.empty() ? format.description : format.monitorName;
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
         state.currentMonitor.monitorId = format.monitorId;
 #endif
     }

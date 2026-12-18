@@ -1,8 +1,9 @@
 #include "remoteflash/uv_socket.h"
+#include "remoteflash/os.h"
 
 #include <uv.h>
 
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
 using socklen_type = int;
 #else
 #include <sys/socket.h>

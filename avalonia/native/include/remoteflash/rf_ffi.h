@@ -13,7 +13,9 @@
 
 #include <stdint.h>
 
-#if defined(_WIN32)
+#include "remoteflash/os.h"
+
+#if defined(RF_OS_WINDOWS)
 #define RF_API __declspec(dllexport)
 #else
 #define RF_API __attribute__((visibility("default")))

@@ -1,4 +1,5 @@
 #include "remoteflash/log.h"
+#include "remoteflash/os.h"
 
 #include <spdlog/sinks/daily_file_sink.h>
 #include <spdlog/sinks/stdout_sinks.h>
@@ -33,7 +34,7 @@ std::filesystem::path g_dirOverride;
 std::filesystem::path baseDir() {
     if (!g_dirOverride.empty())
         return g_dirOverride;
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     if (const char* appdata = std::getenv("APPDATA"); appdata && *appdata)
         return std::filesystem::path(appdata) / "remoteflash" / "logs";
     return std::filesystem::temp_directory_path() / "remoteflash" / "logs";
@@ -63,7 +64,7 @@ std::chrono::year_month_day localToday() {
     const auto now = std::chrono::system_clock::now();
     const std::time_t time = std::chrono::system_clock::to_time_t(now);
     std::tm tm{};
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     if (localtime_s(&tm, &time) != 0)
         return {};
 #else

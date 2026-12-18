@@ -4,7 +4,9 @@
 #include <filesystem>
 #include <string>
 
-#ifdef _WIN32
+#include "remoteflash/os.h"
+
+#ifdef RF_OS_WINDOWS
 #include <windows.h>
 #include <aclapi.h>
 #include <sddl.h>
@@ -31,7 +33,7 @@ inline void setDir(std::string dir) {
 inline std::string dir() {
     if (!overrideDir().empty())
         return overrideDir();
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     const char* appdata = std::getenv("APPDATA");
     if (appdata && *appdata)
         return std::string(appdata) + "\\remoteflash";
@@ -48,7 +50,7 @@ inline std::string file(const char* name) {
     const std::string base = dir();
     if (base.empty())
         return {};
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     return base + "\\" + name;
 #else
     return base + "/" + name;
@@ -61,7 +63,7 @@ inline std::string file(const char* name) {
 // the temporary password, which must not be readable by ordinary users. The
 // directory is created if it does not exist yet.
 inline void hardenAcl(const std::string& path) {
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     if (path.empty())
         return;
     std::error_code ec;
@@ -89,7 +91,7 @@ inline void hardenAcl(const std::string& path) {
 // or the permissions of $HOME. Mode 0700 on the directory covers files written
 // later; existing files are tightened to 0600 as well.
 inline void restrictToOwner(const std::string& path) {
-#ifndef _WIN32
+#ifndef RF_OS_WINDOWS
     if (path.empty())
         return;
     namespace fs = std::filesystem;

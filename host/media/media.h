@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "detail_refresh.h"
+#include "remoteflash/os.h"
 #include "remoteflash/protocol.h"
 
 namespace remoteflash::media {
@@ -86,7 +87,7 @@ struct CaptureFormat {
     std::string description;
     std::string monitorName;  // Short platform name used to mark the current monitor in listings.
     DisplayBounds bounds;
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     std::wstring monitorId;  // Monitor device interface, stable across DXGI index changes.
 #endif
 };
@@ -100,7 +101,7 @@ struct MonitorInfo {
     int width = 0;
     int height = 0;
     bool primary = false;
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     std::wstring monitorId;
 #endif
 };

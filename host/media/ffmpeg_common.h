@@ -11,6 +11,7 @@ extern "C" {
 
 #include "media.h"
 #include "remoteflash/log.h"
+#include "remoteflash/os.h"
 
 namespace remoteflash::media::ffmpeg {
 
@@ -29,7 +30,7 @@ public:
 
     AVFrame* get() const { return frame_; }
     void* nativeHandle() noexcept override {
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
         return frame_ && frame_->hw_frames_ctx ? frame_->data[0] : nullptr;
 #else
         return frame_;

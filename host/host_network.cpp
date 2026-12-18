@@ -14,6 +14,7 @@
 #include "input_inject.h"
 #include "remoteflash/clock.h"
 #include "remoteflash/log.h"
+#include "remoteflash/os.h"
 #include "shared_state.h"
 #include "common/state_dir.h"
 #include "remoteflash/relay_auth.h"
@@ -117,7 +118,7 @@ MediaInfoMsg HostNetwork::sessionMediaInfo(const HostSession& s) const {
 
 void HostNetwork::revokeUnauthorizedResources(HostSession& s) {
     onInputAuthorizationChanged(s);
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     if (!canSwitchDisplay(s))
         revokeDisplay(s.id);
 #endif
@@ -255,7 +256,7 @@ void HostNetwork::applyLocalPermission(HostSession& s, uint32_t group, bool enab
     }
     const bool displayRestricted = localDisplayRestricted(s);
     const bool displayChanged = displayRestricted != oldDisplayRestricted;
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     if (displayChanged && !canSwitchDisplay(s))
         revokeDisplay(s.id);
 #endif
@@ -408,7 +409,7 @@ void HostNetwork::revokeGrant(std::span<const uint8_t> record) {
 void HostNetwork::endSession(HostSession& s, const char* why, bool announce, bool keepFiles) {
     const auto closingGrant = keepFiles ? std::nullopt : s.grant;
     const uint64_t sid = s.id;
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     revokeDisplay(sid);
 #endif
     revokeMonitor(sid);
@@ -558,7 +559,7 @@ void HostNetwork::publishIncomingSessions(uint64_t now, bool force) {
         if (!snapshot.empty())
             snapshot += ' ';
         auto allow = effective(*s);
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
         if (canSwitchDisplay(*s))
             allow |= kCapVirtualDisplay;
 #endif
@@ -655,7 +656,7 @@ void HostNetwork::housekeeping() {
     // lock/UAC desktop this thread has to be attached to it or every
     // SendInput silently lands nowhere. Throttled internally.
     followInputDesktop();
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     pumpDisplay();
 #endif
     pumpMonitor();

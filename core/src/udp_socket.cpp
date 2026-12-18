@@ -1,6 +1,7 @@
 #include "remoteflash/udp_socket.h"
+#include "remoteflash/os.h"
 
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <mswsock.h>
@@ -21,7 +22,7 @@ namespace remoteflash {
 namespace {
 
 void ensureNetInit() {
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     static const bool once = [] {
         WSADATA d;
         return WSAStartup(MAKEWORD(2, 2), &d) == 0;
@@ -48,7 +49,7 @@ bool UdpSocket::open(uint16_t bindPort, int bufferBytes) {
     ensureNetInit();
     close();
     const auto s = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     if (s == INVALID_SOCKET)
         return false;
     // Without this, an ICMP port-unreachable for a previous send makes
@@ -78,7 +79,7 @@ bool UdpSocket::open(uint16_t bindPort, int bufferBytes) {
 void UdpSocket::close() {
     if (fd_ < 0)
         return;
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     closesocket(static_cast<SOCKET>(fd_));
 #else
     ::close(static_cast<int>(fd_));
@@ -100,7 +101,7 @@ int UdpSocket::recvFrom(Endpoint& from, std::span<uint8_t> buf, int timeoutMs) {
     pollfd pfd{};
     pfd.fd = s;
     pfd.events = POLLIN;
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     if (WSAPoll(&pfd, 1, timeoutMs) <= 0)
         return -1;
 #else

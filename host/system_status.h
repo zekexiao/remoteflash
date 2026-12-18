@@ -8,9 +8,10 @@
 #include <sstream>
 #include <thread>
 #include <vector>
+#include "remoteflash/os.h"
 #include "remoteflash/protocol.h"
 #include "remoteflash/system_cpu_counter.h"
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
 #include <windows.h>
 #else
 #include <sys/sysinfo.h>
@@ -35,7 +36,7 @@ public:
     }
 
 private:
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     // Actual active masks cover sparse groups and identify topology changes.
     static std::vector<KAFFINITY> processorTopology() {
         DWORD bytes = 0;
@@ -101,7 +102,7 @@ private:
         using namespace remoteflash;
         HostStatusMsg sample;
         std::optional<uint16_t> cpu;
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
         cpu = collectWindowsCpu();
         MEMORYSTATUSEX memory{};
         memory.dwLength = sizeof(memory);
@@ -170,7 +171,7 @@ private:
         }
     }
     remoteflash::SystemCpuCounter counter_;
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     std::vector<KAFFINITY> cpuTopology_;
 #endif
     std::mutex mutex_;

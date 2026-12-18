@@ -16,6 +16,7 @@
 #include "remoteflash/clock.h"
 #include "remoteflash/crypto.h"
 #include "remoteflash/handshake.h"
+#include "remoteflash/os.h"
 #include "remoteflash/resource_policy.h"
 #include "remoteflash/packetizer.h"
 #include "remoteflash/protocol.h"
@@ -257,7 +258,7 @@ struct ClientState {
         return mediaResult(active, timedOut);
     }
     std::mutex m;
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     // Single slot protected by m. The network loop reserves the global source
     // until the capture thread has restored it and discarded its frame history.
     struct DisplaySwitch {
@@ -289,7 +290,7 @@ struct ClientState {
     struct CurrentMonitor {
         int index = 0;
         std::string name;
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
         std::wstring monitorId;
 #endif
         bool known = false;

@@ -26,6 +26,7 @@
 #include "remoteflash/mailbox.h"
 #include "remoteflash/media_info_order.h"
 #include "remoteflash/nat_probe.h"
+#include "remoteflash/os.h"
 #include "remoteflash/packetizer.h"
 #include "remoteflash/path_quality.h"
 #include "remoteflash/protocol.h"
@@ -4394,7 +4395,7 @@ TEST_CASE("Utf8Path", "[core]") {
     const std::string name = "\xE4\xB8\xAD\xE6\x96\x87.txt";
     const std::filesystem::path nativeName = pathFromUtf8(name);
     CHECK(!nativeName.empty());
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     CHECK(nativeName.wstring() == L"\u4E2D\u6587.txt");
 #endif
     CHECK(pathToUtf8(nativeName) == name);
@@ -4417,7 +4418,7 @@ TEST_CASE("Utf8Path", "[core]") {
     CHECK(saw);
     std::filesystem::remove_all(dir, ec);
 
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     CHECK(pathFromUtf8(std::string("\xFF\xFE", 2)).empty());
 #endif
     CHECK(lastPathComponent("C:\\a\\b.txt") == "b.txt");

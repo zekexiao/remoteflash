@@ -6,7 +6,10 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
-#ifdef _WIN32
+
+#include "remoteflash/os.h"
+
+#ifdef RF_OS_WINDOWS
 #include <io.h>
 #include <windows.h>
 #else
@@ -22,14 +25,14 @@ inline bool replaceStateFile(const std::string& checkpoint, const std::string& t
     if (!out)
         return false;
     bool ok = std::fwrite(text.data(), 1, text.size(), out) == text.size() && std::fflush(out) == 0;
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     ok = ok && _commit(_fileno(out)) == 0;
 #else
     ok = ok && fsync(fileno(out)) == 0;
 #endif
     if (std::fclose(out) || !ok)
         return false;
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     if (!MoveFileExA(temp.c_str(), checkpoint.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
         return false;
 #else

@@ -4,9 +4,10 @@
 #include <memory>
 #include <mutex>
 
+#include "remoteflash/os.h"
 #include "stream_client.h"
 
-#ifndef _WIN32
+#ifndef RF_OS_WINDOWS
 #define RF_INTERNAL __attribute__((visibility("hidden")))
 #else
 #define RF_INTERNAL
@@ -24,7 +25,7 @@ struct RF_INTERNAL FfiSession {
     virtual void setRemoteCursorVisible(bool) {}
 
     remoteflash::StreamClient client;
-#ifndef __ANDROID__
+#ifndef RF_OS_ANDROID
     std::atomic<bool> started{false};
     // Serializes desktop start/stop with renderer attachment.
     std::mutex lifecycleMutex;
@@ -33,7 +34,7 @@ struct RF_INTERNAL FfiSession {
 
 // An Android call retains the session in case the UI removes its handle while
 // a worker is still using it. Desktop calls are serialized by their callers.
-#ifdef __ANDROID__
+#ifdef RF_OS_ANDROID
 using FfiSessionOwner = std::shared_ptr<FfiSession>;
 #else
 using FfiSessionOwner = std::unique_ptr<FfiSession>;

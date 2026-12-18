@@ -39,6 +39,7 @@
 #include "remoteflash/media_info_order.h"
 #include "remoteflash/nat_probe.h"
 #include "remoteflash/net_path.h"
+#include "remoteflash/os.h"
 #include "remoteflash/path_quality.h"
 #include "remoteflash/protocol.h"
 #include "remoteflash/relay_protocol.h"
@@ -303,9 +304,9 @@ private:
     // ------------------------------------------------------------------
     // Local authorization / sequencing state
     // ------------------------------------------------------------------
-#ifdef __ANDROID__
+#ifdef RF_OS_ANDROID
     const uint32_t myCaps = clientPlatformCaps(true, false);
-#elif defined(_WIN32)
+#elif defined(RF_OS_WINDOWS)
     const uint32_t myCaps = clientPlatformCaps(false, true);
 #else
     const uint32_t myCaps = clientPlatformCaps(false, false);

@@ -11,6 +11,7 @@
 #include <sstream>
 
 #include "remoteflash/crypto.h"
+#include "remoteflash/os.h"
 #include "remoteflash/protocol.h"
 #include "state_dir.h"
 
@@ -40,7 +41,7 @@ uint64_t Passwords::nowSeconds() {
 std::string Passwords::todayString() {
     std::time_t t = std::time(nullptr);
     std::tm tm{};
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     localtime_s(&tm, &t);
 #else
     localtime_r(&t, &tm);

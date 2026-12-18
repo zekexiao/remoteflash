@@ -7,7 +7,9 @@
 #include <fstream>
 #include <vector>
 
-#ifdef _WIN32
+#include "remoteflash/os.h"
+
+#ifdef RF_OS_WINDOWS
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <sddl.h>
@@ -30,7 +32,7 @@ constexpr size_t kEntrySize = wire::kIdSize + wire::kIdentityKeySize;
 constexpr size_t kMaxBindings = 16384;
 constexpr size_t kMaxSize = kHeaderSize + kEntrySize * kMaxBindings;
 
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
 HANDLE openPrivate(const path& name, DWORD disposition) {
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;GA;;;OW)(A;;GA;;;SY)", SDDL_REVISION_1,
@@ -61,7 +63,7 @@ bool privateRegularFile(int fd) {
 
 BindingStore::~BindingStore() {
     if (lock_ != -1) {
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
         CloseHandle(reinterpret_cast<HANDLE>(lock_));
 #else
         close(static_cast<int>(lock_));
@@ -73,7 +75,7 @@ bool BindingStore::open(const path& name) {
     path_ = name;
     path lockName = name;
     lockName += ".lock";
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     lock_ = reinterpret_cast<std::intptr_t>(openPrivate(lockName, OPEN_ALWAYS));
     if (lock_ == -1)
         return false;
@@ -150,7 +152,7 @@ bool BindingStore::save(const std::map<std::string, IdentityKey>& bindings) {
     }
     path temp = path_;
     temp += ".tmp-" + std::to_string(randombytes_random()) + "-" + std::to_string(randombytes_random());
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     const HANDLE file = openPrivate(temp, CREATE_NEW);
     if (file == INVALID_HANDLE_VALUE)
         return false;

@@ -37,6 +37,7 @@
 #include "passwords.h"
 #include "system_status.h"
 #include "remoteflash/host_status_delivery.h"
+#include "remoteflash/os.h"
 #include "remoteflash/auth_limiter.h"
 #include "remoteflash/clipboard_file_bridge.h"
 #include "remoteflash/clipboard_transfer.h"
@@ -78,7 +79,7 @@ constexpr uint64_t kPrincipalSwapIntervalUs = 10'000'000;
 // client's local switch still has to be on for its own bits.
 std::filesystem::path clipboardStageDir();
 constexpr uint32_t kHostAllow = remoteflash::kCapsDefined;
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
 constexpr uint32_t kHostCaps = kHostAllow | remoteflash::kCapClipPng | remoteflash::kCapVirtualDisplay |
                                remoteflash::kCapMonitorSwitch | remoteflash::kCapClipFiles | remoteflash::kCapClipHtml;
 #else
@@ -117,7 +118,7 @@ struct HostSession {
     uint32_t localPermissions = host::kLocalPermissionsDefault;
     uint64_t localPermissionsRev = 0;  // advances for every accepted local switch command
     uint64_t lastConfigRev = 0;
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     std::deque<VirtualDisplayResultMsg> displayReplies;
 #endif
     std::deque<MonitorListResultMsg> monitorListReplies;
@@ -274,7 +275,7 @@ private:
     bool queueReconnectCredential(HostSession& s);
     void pumpReconnectCredentials(uint64_t now);
     bool canManageMonitors(const HostSession& s) const;
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     bool canSwitchDisplay(const HostSession& s) const;
     void requestDisplay(HostSession& s, VirtualDisplayRequestMsg request);
     void revokeDisplay(uint64_t sid);

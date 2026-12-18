@@ -12,9 +12,10 @@
 #include <string>
 #include <vector>
 
+#include "remoteflash/os.h"
 #include "remoteflash/protocol.h"
 
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
 struct IDataObject;
 #endif
 
@@ -39,7 +40,7 @@ struct WinClipboardFileSnapshot {
     uint64_t sequence = 0;  // Windows clipboard sequence number of this snapshot
 };
 
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
 
 // True when this thread was initialized for OLE clipboard use (reference
 // counted per thread by the caller). Pair every success with uninitialize.

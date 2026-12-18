@@ -14,9 +14,10 @@
 #include <string_view>
 #include <vector>
 
+#include "remoteflash/os.h"
 #include "remoteflash/protocol.h"
 
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
 #include <windows.h>
 #include <wtsapi32.h>
 
@@ -27,7 +28,7 @@
 inline std::atomic<int> g_impersonationRequiredOverride{-1};
 inline bool impersonationRequired();
 
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
 
 // The service-launched host runs as SYSTEM inside the user's session. Its own
 // process token resolves Downloads to the system profile, so every received
@@ -84,7 +85,7 @@ public:
 
 inline bool impersonationRequired() {
     const int required = g_impersonationRequiredOverride.load();
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     if (required != -1)
         return required != 0;
     static const bool systemProcess = [] {
@@ -113,7 +114,7 @@ inline bool impersonationRequired() {
 // Native path from a UTF-8 wire path. Windows paths are UTF-16, every other
 // platform uses the bytes as they are.
 inline std::filesystem::path nativePath(std::string_view utf8) {
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     return std::filesystem::path(utf8ToWide(std::string(utf8)));
 #else
     return std::filesystem::path(std::string(utf8));
@@ -122,7 +123,7 @@ inline std::filesystem::path nativePath(std::string_view utf8) {
 
 // Native path back to UTF-8 for the wire.
 inline std::string utf8Path(const std::filesystem::path& p) {
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     return wideToUtf8(p.wstring());
 #else
     return p.string();
@@ -150,7 +151,7 @@ inline std::optional<std::filesystem::path> validatedHostNativePath(const std::s
         return std::nullopt;
     if (utf8.find('\0') != std::string::npos)
         return std::nullopt;
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     // The device namespaces are not directories a user browses: "\\?\" skips
     // the path parser and "\\.\" names devices. A client has no business in
     // either, and canonicalizing them yields paths that look ordinary later.

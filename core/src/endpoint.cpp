@@ -1,6 +1,7 @@
 #include "remoteflash/endpoint.h"
+#include "remoteflash/os.h"
 
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #else
@@ -16,7 +17,7 @@ namespace remoteflash {
 namespace {
 
 void ensureNetInit() {
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
     static const bool once = [] {
         WSADATA d;
         return WSAStartup(MAKEWORD(2, 2), &d) == 0;
@@ -49,7 +50,7 @@ std::string Endpoint::toString() const {
 std::string Endpoint::localIpFor(const Endpoint& peer) {
     ensureNetInit();
     auto probe = [](uint32_t targetIp, uint16_t targetPort) -> std::string {
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
         const SOCKET fd = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
         if (fd == INVALID_SOCKET)
             return {};
@@ -66,7 +67,7 @@ std::string Endpoint::localIpFor(const Endpoint& peer) {
         std::string result;
         if (::connect(fd, reinterpret_cast<const sockaddr*>(&dst), sizeof(dst)) == 0) {
             sockaddr_in local{};
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
             int len = sizeof(local);
 #else
             socklen_t len = sizeof(local);
@@ -77,7 +78,7 @@ std::string Endpoint::localIpFor(const Endpoint& peer) {
                     result = buf;
             }
         }
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
         ::closesocket(fd);
 #else
         ::close(fd);

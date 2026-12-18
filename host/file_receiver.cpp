@@ -1,6 +1,8 @@
 #include "file_receiver.h"
 
-#ifdef _WIN32
+#include "remoteflash/os.h"
+
+#ifdef RF_OS_WINDOWS
 #include <windows.h>
 #include <shlobj.h>
 #include <wtsapi32.h>
@@ -24,7 +26,7 @@ using namespace remoteflash;
 
 namespace {
 
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
 std::filesystem::path receiveDir(HANDLE token) {
     wchar_t* wide = nullptr;
     std::filesystem::path dir;

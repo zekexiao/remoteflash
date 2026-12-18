@@ -1,6 +1,7 @@
 #include "remoteflash/win_file_clipboard.h"
+#include "remoteflash/os.h"
 
-#ifdef _WIN32
+#ifdef RF_OS_WINDOWS
 
 #include <windows.h>
 #include <objidl.h>
@@ -1008,4 +1009,4 @@ bool winClipboardReadLocalHtml(std::string& plain, std::string& html) {
 
 }  // namespace remoteflash
 
-#endif  // _WIN32
+#endif  // RF_OS_WINDOWS
